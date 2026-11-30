@@ -7,6 +7,7 @@ import { signOut } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-aut
 import { loginWithPin, watchAuth, warmUpLogin } from "./auth.js";
 import { setPerms, can, refreshAccess } from "./perms.js";
 import { mountScanner } from "./scanner.js";
+import { mountReceivePo } from "./receive-po.js";
 import { getInitials } from "./utils.js";
 import { forgetSession } from "./appointments.js";
 import { queueState } from "./scanner-queue.js";
@@ -165,10 +166,33 @@ function startTimers() {
   }, 30000));
 }
 
-// Receiving a delivery happens in the full portal (same device, still logged in, with the docket filled in)
+// Receiving a delivery: here in the app, one item at a time, with the scanned docket filled in
+const escH = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 window.addEventListener("hashchange", () => {
-  if (/^#\/inventory\/receive\//.test(location.hash)) location.replace(`index.html${location.hash}`);
+  const m = /^#\/inventory\/receive\/([^/?#]+)/.exec(location.hash);
+  if (m && staff) openReceive(decodeURIComponent(m[1]));
 });
+function openReceive(poId) {
+  const main = $("sa-main");
+  main.innerHTML = `<section class="page sa-rcv">
+    <button type="button" class="sa-backcam" data-sa="cam">← Back to the camera</button><div data-role="rcv"></div></section>`;
+  main.querySelector('[data-sa="cam"]').addEventListener("click", () => openScanner());
+  mountReceivePo(main.querySelector('[data-role="rcv"]'), poId, staff, {
+    guided: true, onBack: () => openScanner(), onDone: (res, done) => receivedScreen(res, done),
+  });
+}
+function receivedScreen(res, done = []) {
+  const main = $("sa-main");
+  const all = res.status === "received";
+  main.innerHTML = `<section class="page sa-rcv"><div class="sa-done">
+      <span class="sa-done-tick" aria-hidden="true">✓</span>
+      <h2>${all ? "Order fully received" : "Stock received"}</h2>
+      <p>${escH(res.number)}${all ? ": everything on it has arrived." : ". The rest is still to come."}${
+        res.extras ? ` ${res.extras} extra item${res.extras === 1 ? "" : "s"} added too.` : ""}${
+        done.length ? ` ${done.length} request${done.length === 1 ? "" : "s"} marked Received.` : ""}</p>
+      <button type="button" class="sa-big is-pri" data-sa="next">Scan the next one</button></div></section>`;
+  main.querySelector('[data-sa="next"]').addEventListener("click", () => openScanner());
+}
 
 /* ---------- Start ---------- */
 if (remembered()) keepStorage();

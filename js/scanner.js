@@ -503,13 +503,17 @@ export function mountScanner(container, { staff = null, kindPicker = true } = {}
          <button type="button" class="sa-pill is-quiet" data-act="q-drop">Discard</button>`
       : `<span class="sa-pill">${esc([q.busy && `Saving ${q.busy}…`, st.today && `✓ ${st.today.length} scanned today`]
           .filter(Boolean).join(" · ") || "Ready")}</span>`;
-    return left + (c ? `<button type="button" class="sa-pill is-warn" data-act="sa-checks">${c} to check ›</button>` : "");
+    const j = (st.jobs || []).length;
+    return left + (c ? `<button type="button" class="sa-pill is-warn" data-act="sa-checks">${c} to check ›</button>` : "")
+      + (j ? `<button type="button" class="sa-pill is-warn" data-act="sa-jobs">${j} to finish ›</button>` : "");
   };
   function drawStatus() {
     const s = root.querySelector('[data-role="sa-status"]');
     if (s) s.innerHTML = appStatusHtml();
     const b = root.querySelector('[data-role="sa-sheet-body"]');
     if (b) b.innerHTML = checksBody();
+    const jb = root.querySelector('[data-role="sa-jobs-body"]');
+    if (jb) jb.innerHTML = readyBody();
   }
   // After each photo: a green tick over the camera for a moment, nothing to tap
   let gotTimer = 0;
@@ -548,7 +552,12 @@ export function mountScanner(container, { staff = null, kindPicker = true } = {}
       <div class="sa-sheet-head"><strong>To check</strong>
         <button type="button" class="ib-tool" data-act="sa-sheet-x" aria-label="Close">×</button></div>
       <div class="sa-sheet-body" data-role="sa-sheet-body">${checksBody()}</div>
-    </dialog>` : ""}`;
+    </dialog>` : ""}
+    <dialog class="sa-sheet" data-role="sa-jobs" aria-label="Scans to finish">
+      <div class="sa-sheet-head"><strong>To finish</strong>
+        <button type="button" class="ib-tool" data-act="sa-sheet-x" aria-label="Close">×</button></div>
+      <div class="sa-sheet-body" data-role="sa-jobs-body">${readyBody()}</div>
+    </dialog>`;
 
   const cameraHtml = () => (app ? appCameraHtml() : deskCameraHtml());
   const deskCameraHtml = () => `${headHtml()}
@@ -774,7 +783,7 @@ export function mountScanner(container, { staff = null, kindPicker = true } = {}
     if (st.mode === "docket") {   // the docket screen draws itself
       root.innerHTML = `${headHtml()}${bannerHtml()}<div data-role="docket"></div>`;
       mountDocketResult(root.querySelector('[data-role="docket"]'),
-        { photo: st.photo, photoUrl: st.photoUrl, result: st.result, products: docketProducts, staff, onAgain: again,
+        { photo: st.photo, photoUrl: st.photoUrl, result: st.result, products: docketProducts, staff, onAgain: again, app,
           onSaved: () => {
             const job = st.openJob;
             st.openJob = "";
@@ -1543,7 +1552,7 @@ export function mountScanner(container, { staff = null, kindPicker = true } = {}
       render();
       return;
     }
-    if (e.target.matches && e.target.matches('[data-role="sa-sheet"]')) { e.target.close(); return; }   // tap outside the sheet
+    if (e.target.matches && e.target.matches('[data-role="sa-sheet"], [data-role="sa-jobs"]')) { e.target.close(); return; }   // tap outside the sheet
     const tb = e.target.closest("[data-sidetab]");
     if (tb) { st.side = tb.dataset.sidetab; drawSide(); return; }
     const ck = e.target.closest("[data-checkkind]");
@@ -1636,6 +1645,10 @@ export function mountScanner(container, { staff = null, kindPicker = true } = {}
       const d = root.querySelector('[data-role="sa-sheet"]');
       if (d && !d.open) { drawStatus(); d.showModal(); loadChecks(true); }
     }
+    else if (act === "sa-jobs") {
+      const d = root.querySelector('[data-role="sa-jobs"]');
+      if (d && !d.open) { drawStatus(); d.showModal(); loadJobs(true); }
+    }
     else if (act === "sa-sheet-x") { const d = b.closest("dialog"); if (d) d.close(); }
     else if (act === "full") setFull(!st.full, true);   // remembered on this device
     else if (act === "lists") {   // out of full screen until the next scan, then down to the lists
@@ -1696,6 +1709,42 @@ export function mountScanner(container, { staff = null, kindPicker = true } = {}
     }
     else if (act === "big") { const big = root.querySelector('[data-role="big"]'); if (big) big.hidden = !big.hidden; }
   });
+
+  /* ===================== Scan app: a docket was just read ===================== */
+  const canRecv = () => can("inventory.receive") || can("inventory.order") || can("inventory.manage");
+  function docketPrompt(id, photo) {
+    const url = photo ? URL.createObjectURL(photo) : "";
+    const recv = canRecv();
+    const dlg = document.createElement("dialog");
+    dlg.className = "sa-ask";
+    dlg.innerHTML = `${url ? `<img class="sa-ask-img" src="${url}" alt="The docket" />` : ""}
+      <h3>Delivery docket read</h3>
+      <p>${recv ? "Receive it now, while the delivery is in front of you? It takes about a minute."
+        : "Check it now, and it's saved for the ordering team to receive."}</p>
+      <button type="button" class="sa-big is-pri" data-a="now">${recv ? "Receive it now" : "Check it now"}</button>
+      <button type="button" class="sa-big" data-a="later">Later</button>`;
+    document.body.appendChild(dlg);
+    dlg.addEventListener("close", () => { if (url) URL.revokeObjectURL(url); dlg.remove(); });
+    dlg.addEventListener("click", (ev) => {
+      const b = ev.target.closest("[data-a]");
+      if (!b) return;
+      dlg.close();
+      if (b.dataset.a === "now") openJob(id);
+      else showToast("Kept for later. It's at the bottom of the screen under “to finish”.");
+    });
+    dlg.showModal();
+  }
+  const onDocket = (e) => {
+    if (!app || !root.isConnected) return;
+    const { id, photo } = e.detail || {};
+    loadJobs(true);
+    if (!id || st.mode !== "camera" || document.querySelector("dialog[open]")) {
+      showToast("Delivery docket read. It's at the bottom of the screen under “to finish”.");
+      return;
+    }
+    docketPrompt(id, photo);
+  };
+  window.addEventListener("scan:docket", onDocket);
 
   // Remembers whether Today is open
   root.addEventListener("toggle", (e) => {
@@ -1795,6 +1844,7 @@ export function mountScanner(container, { staff = null, kindPicker = true } = {}
     clearTimeout(jobsTimer);
     window.removeEventListener("dragover", onWinDrag);
     window.removeEventListener("drop", onWinDrag);
+    window.removeEventListener("scan:docket", onDocket);
   };
   const onVis = () => {
     if (!root.isConnected) { cleanup(); return; }

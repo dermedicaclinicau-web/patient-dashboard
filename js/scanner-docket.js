@@ -12,6 +12,7 @@ import {
 import { callApi } from "./appointments.js";
 import { confirmDialog } from "./dialog.js";
 import { showToast } from "./utils.js";
+import { can } from "./perms.js";
 
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 const pad2 = (n) => String(n).padStart(2, "0");
@@ -36,8 +37,11 @@ const fullExpiry = (e) => {
   return m ? `${m[1]}-${m[2]}-${pad2(new Date(+m[1], +m[2], 0).getDate())}` : "";
 };
 
-export function mountDocketResult(el, { photo, photoUrl, result, products, staff, onAgain, onSaved }) {
+// app: the Dermedica Scan app (the order first, then the items one at a time on the next screen)
+export function mountDocketResult(el, { photo, photoUrl, result, products, staff, onAgain, onSaved, app = false }) {
   const myUid = (auth.currentUser && auth.currentUser.uid) || "";
+  const canRecv = can("inventory.receive") || can("inventory.order") || can("inventory.manage");
+  const saveLabel = () => (app && !canRecv ? "Save it for the ordering team" : "Save docket only");
   const byId = new Map(products.map((p) => [p.id, p]));
   const review = reviewDocket(result, products);
   const s = { review, pos: [], ranked: [], people: [], poId: "", showAll: false,
@@ -184,7 +188,9 @@ export function mountDocketResult(el, { photo, photoUrl, result, products, staff
   };
 
   // Two lines on the button: what it does, then which order
-  const receiveLabel = (po) => `<span>Receive stock</span><small>${esc(po ? po.number || "this order" : "Choose an order")}</small>`;
+  const receiveLabel = (po) => (app
+    ? `<span>Next: check the items</span><small>${esc(po ? po.number || "this order" : "Choose the order first")}</small>`
+    : `<span>Receive stock</span><small>${esc(po ? po.number || "this order" : "Choose an order")}</small>`);
 
   function deliveryBody(po) {
     const r = s.review;
@@ -210,14 +216,20 @@ export function mountDocketResult(el, { photo, photoUrl, result, products, staff
             or anything you don't stock.</p>
           <div class="dk-list dk-list-extra">${extra.map(({ l, i }) => lineHtml(l, i, true)).join("")}</div>` : ""}`;
     })();
-    return `${lines}
-      <h3 class="dk-h">Which purchase order is it for?</h3>
+    const waiting = po && splitLines(po).extra.some(({ l }) => !l.skip && !l.productId && l.qty > 0);
+    const posSec = `<h3 class="dk-h">${app ? "Which order is it?" : "Which purchase order is it for?"}</h3>
+      ${app ? '<p class="dk-muted dk-hint">The best match is picked for you. Tap another one if it\'s wrong.</p>' : ""}
       ${s.posError ? `<p class="scan-err">${esc(s.posError)}</p>`
         : !s.ranked.length ? '<p class="dk-muted">There are no open purchase orders (sent or part received).</p>'
         : `<div class="dk-pos">${list.map(poHtml).join("")}</div>
            ${list.length < s.ranked.length ? `<button type="button" class="scan-pat-btn dk-more" data-dk="all">Show all ${s.ranked.length} open orders</button>` : ""}`}
       ${toCome.length ? `<p class="dk-muted dk-tocome"><strong>Still to come on ${esc(po.number || "this order")}:</strong> ${toCome.map((l) =>
           esc(l.name || l.productName || (byId.get(l.productId) || {}).name || "a product")).join(", ")}</p>` : ""}`;
+    return app
+      ? `${posSec}<details class="dk-app-lines"${waiting ? " open" : ""}><summary>What the docket says (${r.lines.length} line${
+          r.lines.length === 1 ? "" : "s"})</summary>${lines}</details>
+        ${canRecv ? '<p class="dk-muted dk-hint">You check each item, its batch and expiry on the next screen.</p>' : ""}`
+      : `${lines}${posSec}`;
   }
 
   /* ---------- Internal transfer: JT storage → Shelf ---------- */
@@ -407,9 +419,10 @@ export function mountDocketResult(el, { photo, photoUrl, result, products, staff
         <textarea class="dk-input" data-dknote rows="2" maxlength="1000" placeholder="e.g. 1 box damaged">${esc(s.note)}</textarea></label>
       <div class="dk-acts">
         <button type="button" class="lh-btn" data-dk="again">Scan again</button>
-        <button type="button" class="lh-btn" data-dk="save">Save docket only</button>
+        <button type="button" class="lh-btn${app && !canRecv && !transfer ? " is-primary" : ""}" data-dk="save">${saveLabel()}</button>
         ${transfer
           ? `<button type="button" class="lh-btn is-primary dk-receive" data-dk="move"${canMove(plans) ? "" : " disabled"}>${moveLabel(plans)}</button>`
+          : app && !canRecv ? ""
           : `<button type="button" class="lh-btn is-primary dk-receive" data-dk="receive"${po ? "" : " disabled"}>${receiveLabel(po)}</button>`}
       </div>`;
   }
@@ -493,7 +506,7 @@ export function mountDocketResult(el, { photo, photoUrl, result, products, staff
       console.error("Save docket failed:", err);
       showToast(err && err.message && !err.code ? err.message : "Couldn't save the docket. Try again.");
       btn.disabled = false;
-      if (receive) btn.innerHTML = receiveLabel(po); else btn.textContent = "Save docket only";
+      if (receive) btn.innerHTML = receiveLabel(po); else btn.textContent = saveLabel();
     } finally {
       s.busy = false;
     }

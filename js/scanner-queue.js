@@ -196,15 +196,22 @@ async function finish(it, prep, read) {
   // A docket, not sure what it is, or not read: kept under Ready to check, to open and finish
   await parkScan(it.id, prep.base64, it.kind, it.kind === "auto" ? read.kind : "");
   emit("parked");
+  // The Scan app asks straight away for a docket ("Receive it now?"); its other scans wait under "to finish"
+  const inApp = document.body.classList.contains("scan-app");
+  if (ok && read.kind === "docket" && inApp) {
+    window.dispatchEvent(new CustomEvent("scan:docket", { detail: { id: it.id, photo: prep.blob } }));
+    return;
+  }
+  const where = inApp ? "Tap “to finish” at the bottom of the camera screen" : "In the Scanner, find it under “Ready to check”";
   // These need someone to do something, so they're a pop-up with the photo, not a message that disappears
   okPopup(ok && read.kind === "docket"
     ? { tone: "ok", photo: prep.blob, title: "Delivery docket read",
-        text: ["It still needs receiving into stock.", "In the Scanner, find it under “Ready to check” and tap Open."] }
+        text: ["It still needs receiving into stock.", `${where} and tap Open.`] }
     : read.problem
       ? { tone: "warn", photo: prep.blob, title: "This photo couldn't be read",
           text: ["Nothing has been saved from it yet.",
-            "In the Scanner, find it under “Ready to check”. Tap Open to try again, or Discard and take a clearer photo."] }
+            `${where}. Tap Open to try again, or Discard and take a clearer photo.`] }
       : { tone: "warn", photo: prep.blob, title: "What is this photo?",
           text: ["The scanner couldn't tell if it's a billing sheet, docket or prescription.",
-            "In the Scanner, find it under “Ready to check”, tap Open and choose which it is."] });
+            `${where}, tap Open and choose which it is.`] });
 }

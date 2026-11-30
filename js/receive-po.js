@@ -65,7 +65,8 @@ function toast(msg, bad = false) {
   setTimeout(() => t.remove(), bad ? 6000 : 4000);
 }
 
-export async function mountReceivePo(root, poId, staff) {
+// opts.guided: the Scan app, one item at a time. opts.onDone(res, requestsDone) and opts.onBack() replace leaving the page.
+export async function mountReceivePo(root, poId, staff, opts = {}) {
   if (!poId) return mountPicker(root);
   root.innerHTML = `<div class="rcv"><p class="muted">Loading order…</p></div>`;
 
@@ -420,6 +421,7 @@ export async function mountReceivePo(root, poId, staff) {
       toast(`${res.status === "received" ? `${res.number} is fully received` : "Delivery received"}.${
         done.length ? ` ${done.length} request${done.length === 1 ? "" : "s"} marked Received.` : ""}`);
       if (docketUrl) URL.revokeObjectURL(docketUrl);
+      if (opts.onDone) { opts.onDone(res, done); return; }
       location.hash = back;
     } catch (err) {
       console.error(err);
@@ -594,10 +596,96 @@ export async function mountReceivePo(root, poId, staff) {
       ? `<p class="rcv-banner is-bad">${notes.map(esc).join("<br>")}</p>` : ""}`);
   }
 
+  // The Scan app: one item at a time, then a short summary with Receive stock
+  function guided() {
+    const wrap = $(".rcv");
+    wrap.classList.add("is-guided");
+    let i = 0;
+    const photo = uploaded && uploaded.url ? uploaded.url : "";
+    const cards = () => [...root.querySelectorAll(".rcv-line")].filter((c) => !c.classList.contains("is-done"));
+    wrap.insertAdjacentHTML("afterbegin", `<div class="rcv-gd-top">
+        ${photo ? `<button type="button" class="rcv-gd-photo" data-gd="photo" aria-label="See the docket"><img src="${esc(photo)}" alt="" /></button>` : ""}
+        <div><strong>${esc(po.supplier.name || "Delivery")}</strong><small>${esc(po.number)}${photo ? " · tap the photo to see the docket" : ""}</small></div></div>
+      ${photo ? `<div class="rcv-gd-big" data-role="gdbig" hidden><img src="${esc(photo)}" alt="The docket" data-gd="photo" /></div>` : ""}
+      <div class="rcv-gd-steps" data-role="gdsteps"></div>
+      <h2 class="rcv-gd-title" data-role="gdtitle"></h2>`);
+    const main = $(".rcv-main");
+    main.insertAdjacentHTML("afterbegin", '<div data-role="gdsum"></div>');
+    main.insertAdjacentHTML("beforeend", `<div class="rcv-gd-nav">
+        <button type="button" class="rcv-btn" data-gd="back">Back</button>
+        <button type="button" class="rcv-btn rcv-btn--primary" data-gd="next">Next</button></div>`);
+
+    const problem = (l) => {
+      const s = state.get(l.key);
+      if (!s || !s.arrived || !l.productId) return "";
+      const need = s.arrived * l.packSize, put = sumOf(s);
+      if (put !== need) return `${plural(need, l.stockUnit)} arrived, but ${put} have been put away. Fix the Shelf and JT storage numbers.`;
+      if (tracked(l)) {
+        const bn = batchName(prod.get(l.productId)).toLowerCase();
+        const card = cardOf(l);
+        if (card && [...card.querySelectorAll('[data-f="expiry"]')].some((x) => x.validity && x.validity.badInput)) {
+          return "An expiry date doesn't exist. Check the day.";
+        }
+        if (s.rows.some((r) => rowQty(r) && !String(r.batch).trim())) return `Type the ${bn} number from the box.`;
+        if (s.rows.some((r) => rowQty(r) && !r.expiry)) return "Enter the expiry date from the box.";
+      }
+      return "";
+    };
+    const summary = () => {
+      const got = allLines().filter((l) => (state.get(l.key) || {}).arrived > 0);
+      const none = po.lines.filter((l) => left(l) > 0 && !(state.get(l.key) || {}).arrived);
+      return `<div class="rcv-gd-sum">${got.map((l) => {
+        const s = state.get(l.key);
+        const where = LOCATIONS.map((o) => [o.label, s.rows.reduce((a, r) => a + int(r.q[o.key]), 0)])
+          .filter(([, q]) => q).map(([lab, q]) => `${lab} ${q}`).join(" · ");
+        const b = [...new Set(s.rows.map((r) => r.batch).filter(Boolean))].join(", ");
+        return `<div class="rcv-gd-row"><span><strong>${esc(l.name)}</strong>${l.extra ? " <em>extra</em>" : ""}
+          <small>${esc([b, where].filter(Boolean).join(" · "))}</small></span><b>${esc(plural(s.arrived * l.packSize, l.stockUnit))}</b></div>`;
+      }).join("") || '<p class="muted">Nothing is being received yet. Go back and enter what arrived.</p>'}
+        ${none.length ? `<p class="muted">Still to come: ${esc(none.map((l) => l.name).join(", "))}</p>` : ""}</div>`;
+    };
+    const showStep = () => {
+      const list = cards();
+      i = Math.max(0, Math.min(i, list.length));
+      const sum = i === list.length;
+      list.forEach((c, k) => c.classList.toggle("is-cur", k === i));
+      wrap.classList.toggle("is-sum", sum);
+      $('[data-role="gdsteps"]').innerHTML = [...list, null].map((_, k) => `<i class="${k <= i ? "on" : ""}"></i>`).join("");
+      $('[data-role="gdtitle"]').textContent = sum ? "All correct?" : `Check item ${i + 1} of ${list.length}`;
+      $('[data-role="gdsum"]').innerHTML = sum ? summary() : "";
+      $('[data-gd="next"]').hidden = sum;
+      $('[data-gd="back"]').textContent = i === 0 && opts.onBack ? "Back to the camera" : "Back";
+      wrap.scrollIntoView({ block: "start" });
+    };
+    root.addEventListener("click", (e) => {
+      if (e.target.closest('[data-act="drop-extra"]')) { showStep(); return; }   // the extras were just drawn again
+      const b = e.target.closest("[data-gd]");
+      if (!b) return;
+      const act = b.dataset.gd;
+      if (act === "photo") { const g = $('[data-role="gdbig"]'); if (g) g.hidden = !g.hidden; return; }
+      if (act === "back") {
+        if (i === 0) { if (opts.onBack) opts.onBack(); return; }
+        i--;
+        showStep();
+        return;
+      }
+      if (act === "next") {
+        const c = cards()[i];
+        const l = c && allLines().find((x) => x.key === c.dataset.key);
+        const p = l && problem(l);
+        if (p) { toast(`${l.name}: ${p}`, true); return; }
+        i++;
+        showStep();
+      }
+    });
+    showStep();
+  }
+
   const pre = takeDocketPrefill(po.id);
   if (pre && open) applyPrefill(pre);
   drawDocket();
   po.lines.forEach((l) => drawCheck(l));
+  if (opts.guided && open) guided();
 }
 
 async function mountPicker(root) {
