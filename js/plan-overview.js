@@ -126,6 +126,14 @@ function amountOf(c, l, lt) {
   return lt && lt.total ? { n: n * lt.total, part: false } : { n, part: true };
 }
 
+const money = (n) => `$${Math.round(n).toLocaleString("en-AU")}`;
+const shortPhase = (name) => String(name || "").split("·").pop().trim();   // "Priority 1 · Now" → "Now"
+// "2026-12-04" → "Thu 4 Dec"
+function visitDay(k) {
+  const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(k || "");
+  return m ? new Date(+m[1], +m[2] - 1, +m[3]).toLocaleDateString("en-AU", { weekday: "short", day: "numeric", month: "short" }) : "";
+}
+
 // The words under a session circle
 function sessLabel(s) {
   switch (s.state) {
@@ -166,6 +174,8 @@ export function createPlanOverview(el, ctx) {
   const st = {
     master: null, settings: { concerns: [], services: [] }, loaded: false, error: "", busy: false, autoFor: -1,
     filter: "",   // List view: show one concern's treatments ("" = all)
+    needOnly: false,   // List view: only the treatments that need someone
+    needOpen: null,    // Details under the "need you" line (null = open by itself when it holds something the cards don't)
     wf: cleanWorkflow({}),
     view: (() => { try { return localStorage.getItem(VIEW_KEY) === "cal" ? "cal" : "list"; } catch { return "list"; } })(),
     calStart: addMonths(thisMonth(), -1),
@@ -494,11 +504,15 @@ export function createPlanOverview(el, ctx) {
     </div>`;
   }
 
-  // Booking reminders are one line that opens; it opens by itself when something is overdue or clashes
-  function needsHtml(list, booking, eff) {
+  // One line for everything that needs someone. "Show only these" filters the cards to those treatments;
+  // Details lists every item, including the ones that aren't about one treatment (a concern finished, ready to move up).
+  function needLineHtml(list, booking, eff, cardKeys, hasLines) {
     const quiet = !booking && ["proposed", "sent"].includes(eff)
       ? '<p class="pv-quiet">Waiting for the patient to agree. Booking reminders appear once the plan is accepted.</p>' : "";
-    if (!list.length) return quiet;
+    if (!list.length) {
+      return quiet || (booking && hasLines
+        ? `<div class="tpx-need is-ok">${TICK}<span class="tpx-need-t">Nothing needs booking or rebooking right now.</span></div>` : "");
+    }
     const count = (f) => list.filter(f).length;
     const clash = count((x) => x.clash);
     const book = count((x) => !x.clash && !x.complete && !x.promote);
@@ -506,17 +520,25 @@ export function createPlanOverview(el, ctx) {
     const up = count((x) => x.promote);
     const parts = [
       clash && `${clash} too close to a patient event`,
-      book && `${book} treatment${book === 1 ? "" : "s"} need${book === 1 ? "s" : ""} booking`,
+      book && `${book} need${book === 1 ? "s" : ""} booking`,
       fin && `${fin} concern${fin === 1 ? "" : "s"} finished`,
       up && `${up} ready to move up`,
     ].filter(Boolean);
-    const open = list.some((x) => x.clash || x.promote || (x.s && x.s.state === "overdue"));
-    return `${quiet}<details class="pv-needs"${open ? " open" : ""}>
-      <summary><span class="pv-needs-dot"></span>${esc(parts.join(" · "))}</summary>
-      <div class="pv-needs-list">${list.map(needRowHtml).join("")}</div>
-    </details>`;
+    const n = list.length;
+    const open = st.needOpen === null ? list.some((x) => x.complete || x.promote) : st.needOpen;
+    const bad = list.some((x) => x.clash || (x.s && x.s.state === "overdue"));
+    const filterBtn = !cardKeys.size ? ""
+      : st.needOnly && st.view === "list"
+        ? '<button type="button" class="tpx-need-b is-on" data-po="need-all">Show all</button>'
+        : '<button type="button" class="tpx-need-b" data-po="need-only">Show only these</button>';
+    return `${quiet}<div class="tpx-need${bad ? " is-bad" : ""}">
+      ${ICON_WARN}
+      <span class="tpx-need-t"><strong>${n} need${n === 1 ? "s" : ""} you</strong> · ${esc(parts.join(" · "))}</span>
+      ${filterBtn}
+      <button type="button" class="tpx-need-b is-quiet" data-po="need-more" aria-expanded="${open}">${open ? "Hide details" : "Details"}</button>
+    </div>
+    ${open ? `<div class="pv-needs-list tpx-need-list">${list.map(needRowHtml).join("")}</div>` : ""}`;
   }
-
   /* ---------- Drawing: List (one card per treatment) ---------- */
 
   // The first session of this treatment that's too close to a patient event (clashes: key → clash)
@@ -696,12 +718,12 @@ export function createPlanOverview(el, ctx) {
   }
 
   // List view: every treatment in booking order, under Now / Next / Later, with each priority's quoted total
-  function phasesHtml(track, clashes, booking) {
+  function phasesHtml(track, clashes, booking, needKeys = new Set()) {
     const m = st.master;
     const all = planItems(track);
     const going = all.filter((x) => x.going);
     if (st.filter && !m.concerns.some((c) => c.id === st.filter)) st.filter = "";
-    const show = (x) => !st.filter || x.c.id === st.filter;
+    const show = (x) => (!st.filter || x.c.id === st.filter) && (!st.needOnly || needKeys.has(`${x.c.id}|${x.l.id}`));
     const many = st.wf.phases.length > 1;
     const short = (name) => String(name || "").split("·").pop().trim();   // "Priority 1 · Now" → "Now"
     const money = (n) => `$${Math.round(n).toLocaleString("en-AU")}`;
@@ -737,7 +759,8 @@ export function createPlanOverview(el, ctx) {
         ? `<p class="po-unmatched">${n} visit${n === 1 ? "" : "s"} for ${esc(con(c.key).label)} couldn't be matched to a treatment. Edit a treatment to link its services.</p>` : "";
     }).join("");
 
-    return `${filters}<div class="tpx">${sections || (offHtml ? "" : '<p class="tb-none">No treatments yet.</p>')}${offHtml}</div>${unmatched}`;
+    const none = st.needOnly ? '<p class="tb-none">Nothing here needs you.</p>' : '<p class="tb-none">No treatments yet.</p>';
+    return `${filters}<div class="tpx">${sections || (offHtml ? "" : none)}${offHtml}</div>${unmatched}`;
   }
 
   function draw() {
@@ -755,13 +778,19 @@ export function createPlanOverview(el, ctx) {
     const list = needsList(track, clashes, booking);
     const txCount = m.concerns.reduce((n, c) => n + c.lines.length, 0);
     if (hint) hint.textContent = `${PLAN_STATUS[eff]} · ${txCount} treatment${txCount === 1 ? "" : "s"}`;
+    // The treatments the "need you" line is about (clashes and booking reminders; not whole-concern items)
+    const cardKeys = new Set(list.filter((x) => x.l).map((x) => `${x.c.id}|${x.l.id}`));
+    if (!cardKeys.size) st.needOnly = false;   // everything's been dealt with: back to all
+    const hasLines = m.concerns.some((c) => ACTIVE.includes(c.status) && c.lines.some((l) => !lineOff(l)));
     el.innerHTML = `<div class="po pv">
-      ${barHtml(m, eff, track)}
+      ${barHtml(m, eff)}
+      ${tilesHtml(m, eff, track)}
       ${todayHtml(track)}
-      ${needsHtml(list, booking, eff)}
+      ${st.view === "cal" ? "" : stripHtml(m, track, clashKeys)}
+      ${needLineHtml(list, booking, eff, cardKeys, hasLines)}
       ${st.view === "cal"
         ? `${calendarHtml(track, clashKeys)}${ADD_CONCERN_BTN}`
-        : `${phasesHtml(track, clashKeys, booking)}<div class="pt-foot">${ADD_CONCERN_BTN}</div>${eventsHtml(m)}`}
+        : `${phasesHtml(track, clashKeys, booking, cardKeys)}<div class="pt-foot">${ADD_CONCERN_BTN}</div>${eventsHtml(m)}`}
     </div>`;
     if (eff !== m.status) setTimeout(() => saveAutoStatus(eff), 0);
   }
@@ -793,7 +822,7 @@ export function createPlanOverview(el, ctx) {
 
   // The "Saved …" line lights up for a moment after each change
   function flashSaved() {
-    const s = el.querySelector(".pt-saved");
+    const s = el.querySelector(".tpx-saved");
     if (!s) return;
     s.classList.add("is-fresh");
     setTimeout(() => s.classList.remove("is-fresh"), 2500);
@@ -1721,6 +1750,12 @@ export function createPlanOverview(el, ctx) {
     if (d.po === "cal-next") { st.calStart = addMonths(st.calStart, 3); draw(); return; }
     if (d.po === "cal-today") { st.calStart = addMonths(thisMonth(), -1); draw(); return; }
     if (d.po === "filter") { st.filter = d.c || ""; draw(); return; }
+    if (d.po === "need-only") { st.needOnly = true; st.view = "list"; draw(); return; }   // from Calendar too
+    if (d.po === "need-all") { st.needOnly = false; draw(); return; }
+    if (d.po === "need-more") { st.needOpen = b.getAttribute("aria-expanded") !== "true"; draw(); return; }
+    if (d.po === "need-only") { st.needOnly = true; st.view = "list"; draw(); return; }   // from Calendar too
+    if (d.po === "need-all") { st.needOnly = false; draw(); return; }
+    if (d.po === "need-more") { st.needOpen = b.getAttribute("aria-expanded") !== "true"; draw(); return; }
     const [c, l] = findLine(d.c, d.l);
     if (!c) return;
     if (d.po === "set-concern") setConcernStatus(c, d.v);
