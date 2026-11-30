@@ -8,7 +8,9 @@ import {
 } from "./inventory-api.js";
 import {
   reviewDocket, rankPos, listOpenPos, poSupplier, staffList, matchStaff, saveDocketScan, markDocketTransferred,
+  getScan, updateDocketScan,
 } from "./scanner-api.js";
+import { listProducts } from "./inventory-api.js";
 import { callApi } from "./appointments.js";
 import { confirmDialog } from "./dialog.js";
 import { showToast } from "./utils.js";
@@ -38,7 +40,8 @@ const fullExpiry = (e) => {
 };
 
 // app: the Dermedica Scan app (the order first, then the items one at a time on the next screen)
-export function mountDocketResult(el, { photo, photoUrl, result, products, staff, onAgain, onSaved, app = false }) {
+// existing: a docket already saved (from the Scan app), finished here. It's updated rather than saved again.
+export function mountDocketResult(el, { photo, photoUrl, result, products, staff, onAgain, onSaved, app = false, existing = null }) {
   const myUid = (auth.currentUser && auth.currentUser.uid) || "";
   const canRecv = can("inventory.receive") || can("inventory.order") || can("inventory.manage");
   const saveLabel = () => (app && !canRecv ? "Save it for the ordering team" : "Save docket only");
@@ -53,6 +56,10 @@ export function mountDocketResult(el, { photo, photoUrl, result, products, staff
   const anyFromJt = review.lines.some((l) => l.fromJt);
   const setSkips = () => review.lines.forEach((l) => { l.skip = s.mode === "delivery" ? !!l.fromJt : anyFromJt && !l.fromJt; });
   setSkips();
+  if (existing) {
+    s.saved = { id: existing.id, photoUrl: existing.photoUrl || "", photoPath: existing.photoPath || "" };
+    s.scanId = existing.id;
+  }
 
   const selected = () => (s.ranked.find((r) => r.po.id === s.poId) || {}).po || null;
   const idsOn = (po) => new Set(((po && po.lines) || []).map((l) => l.productId).filter(Boolean));
@@ -93,6 +100,14 @@ export function mountDocketResult(el, { photo, photoUrl, result, products, staff
       const v = `${s.review.receivedDate}T${t}`;
       const days = (Date.now() - new Date(v)) / 864e5;
       if (days > -1 && days < 60) s.recvAt = v;
+    }
+    // A saved docket: what was chosen when it was scanned
+    if (existing) {
+      if (existing.poId && s.ranked.some((r) => r.po.id === existing.poId)) s.poId = existing.poId;
+      if (existing.receivedByUid) s.recvUid = existing.receivedByUid;
+      const at = new Date(existing.receivedAt);
+      if (!isNaN(at)) s.recvAt = localDT(at);
+      s.note = existing.note || "";
     }
     draw();
   }
@@ -453,6 +468,12 @@ export function mountDocketResult(el, { photo, photoUrl, result, products, staff
 
   // Saved once: trying again after a problem uses the same scan (and so the same transfer id)
   async function saveScanOnce(po) {
+    if (existing) {   // already saved: updated with the order and details chosen now
+      const w = who();
+      await updateDocketScan(existing.id, { review: s.review, lines: scanLines(po), po,
+        receivedBy: w ? w.name : (staff && staff.name) || "", receivedByUid: s.recvUid, receivedAt: recvDate(), note: s.note });
+      return s.saved;
+    }
     if (s.saved) return s.saved;
     const w = who();
     const saved = await saveDocketScan({ photo, result, review: s.review, lines: scanLines(po), po,
@@ -466,7 +487,7 @@ export function mountDocketResult(el, { photo, photoUrl, result, products, staff
     if (s.busy) return;
     const po = s.mode === "transfer" ? null : selected();
     if (receive && !po) return;
-    if (!receive && s.scanId) { showToast("Docket saved."); onAgain(); return; }
+    if (!receive && s.scanId && !existing) { showToast("Docket saved."); onAgain(); return; }
     if (receive) {
       const waiting = splitLines(po).extra.filter(({ l }) => !l.skip && !l.productId && l.qty > 0);
       if (waiting.length) {
@@ -663,4 +684,43 @@ export function mountDocketResult(el, { photo, photoUrl, result, products, staff
   });
 
   init();
+}
+
+/* ---------- Inventory → Dockets → Receive this delivery (#/inventory/docket/<scanId>) ---------- */
+export async function mountSavedDocket(container, { id, staff }) {
+  const root = document.createElement("section");
+  root.className = "page wide scan";
+  root.innerHTML = `<a class="back-link" href="#/inventory/dockets">← Dockets</a>
+    <div data-role="dk"><div class="skeleton" style="height:320px;border-radius:14px"></div></div>`;
+  container.replaceChildren(root);
+  const box = root.querySelector('[data-role="dk"]');
+  const stop = (title, msg) => { box.innerHTML = `<div class="state"><strong>${esc(title)}</strong>${esc(msg)}</div>`; };
+  try {
+    const [scan, list, pos] = await Promise.all([getScan(id), listProducts(), listOpenPos().catch(() => [])]);
+    if (!root.isConnected) return;
+    if (!scan || scan.kind !== "docket" || scan.status === "deleted") { stop("Docket not found", "It may have been deleted."); return; }
+    if (scan.status === "received" || scan.status === "transferred") {
+      stop("Already done", scan.status === "received"
+        ? `This delivery was received${scan.poNumber ? ` against ${scan.poNumber}` : ""}. Nothing more to do.`
+        : "This was moved from JT storage to the Shelf. Nothing more to do.");
+      return;
+    }
+    let result = null;
+    try { result = JSON.parse(scan.raw || "null"); } catch { result = null; }
+    if (!result) { stop("Can't open this docket", "What was read from it wasn't kept. Scan it again."); return; }
+    const onOrder = new Set(pos.flatMap((po) => (po.lines || []).map((l) => l.productId)).filter(Boolean));
+    mountDocketResult(box, {
+      photo: null, photoUrl: scan.photo ? scan.photo.url : "", result, staff,
+      products: list.filter((p) => p.active || onOrder.has(p.id)),
+      existing: {
+        id: scan.id, photoUrl: scan.photo ? scan.photo.url : "", photoPath: scan.photo ? scan.photo.path : "",
+        poId: scan.poId || "", receivedByUid: scan.receivedByUid || "", receivedAt: scan.receivedAt || "", note: scan.note || "",
+      },
+      onAgain: () => { location.hash = "#/inventory/dockets"; },
+    });
+  } catch (err) {
+    console.error("Saved docket not opened:", err);
+    stop("Couldn't open this docket", err && err.code === "permission-denied"
+      ? "Your access doesn't include receiving deliveries." : "Check your connection and try again.");
+  }
 }

@@ -6,7 +6,8 @@
 import { db, auth } from "./firebase-config.js";
 import { doc, getDoc, setDoc, collection, serverTimestamp } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
 import { reviewRx, findRxPatient, rxScanExists, saveRxScan, staffList,
-  startReview, reviewBilling, findBooking, earlierScans, saveBillingScan } from "./scanner-api.js";
+  startReview, reviewBilling, findBooking, earlierScans, saveBillingScan,
+  reviewDocket, rankPos, listOpenPos, matchStaff, saveDocketScan } from "./scanner-api.js";
 import { rxProductList } from "./rx-products.js";
 import { dayKey } from "./inventory-api.js";
 
@@ -127,4 +128,41 @@ export async function autoBilling({ photo, result, products, staff }) {
   await taskOrNothing(makeTask(taskRef, { reviewer, staff, patientName: name,
     text: checkText("billing sheet", name, reasons) }));
   return { saved: false, id: saved.id, name, reasons, reviewer, review };
+}
+
+/* ---------- Delivery dockets (the Scan app): saved by themselves for Reception to receive ---------- */
+// Linked to its order only when it's clear (the PO number is on it, or it's that supplier's only open order).
+// → { id, po, review }
+export async function autoDocket({ photo, result, products, staff }) {
+  const review = reviewDocket(result, products);
+  const [pos, people] = await Promise.all([listOpenPos().catch(() => []), staffList().catch(() => [])]);
+  const ranked = rankPos(review, pos);
+  const top = ranked[0];
+  const sameSupplier = ranked.filter((r) => r.supplierMatch);
+  const po = top && (top.numberMatch || (top.supplierMatch && sameSupplier.length === 1)) ? top.po : null;
+  const who = matchStaff(review.receivedByText, people);
+  let at = new Date();
+  if (/^\d{4}-\d{2}-\d{2}$/.test(review.receivedDate || "")) {
+    const d = new Date(`${review.receivedDate}T${/^\d{2}:\d{2}$/.test(review.receivedTime || "") ? review.receivedTime : "12:00"}`);
+    const days = (Date.now() - d) / 864e5;
+    if (!isNaN(d) && days > -1 && days < 60) at = d;
+  }
+  const byId = new Map(products.map((p) => [p.id, p]));
+  const onPo = new Set(po ? (po.lines || []).map((l) => l.productId).filter(Boolean) : []);
+  const lines = review.lines.map((l) => {
+    const p = byId.get(l.productId);
+    const tracked = !!(p && p.tracked);
+    return {
+      productId: l.productId, productName: p ? p.name : "", text: l.text, code: l.code, qty: l.qty, unit: l.unit,
+      batch: tracked ? String(l.batch || "").trim() : "", expiry: tracked ? String(l.expiry || "") : "", edited: false,
+      formQty: l.formQty ?? null, toShelf: l.toShelf ?? null, toJt: l.toJt ?? null,
+      toShelfTick: !!l.toShelfTick, toJtTick: !!l.toJtTick, fromJt: !!l.fromJt,
+      extra: !!po && !(l.productId && onPo.has(l.productId)), skip: !!l.fromJt,
+    };
+  });
+  const saved = await saveDocketScan({
+    photo, result, review, lines, po,
+    receivedBy: who ? who.name : (staff && staff.name) || "", receivedByUid: who ? who.id : "", receivedAt: at, note: "",
+  }, staff);
+  return { id: saved.id, po, review };
 }

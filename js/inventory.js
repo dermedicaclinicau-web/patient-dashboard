@@ -33,6 +33,7 @@ import { enableUiText } from "./ui-text.js";
 import { openInvoiceLinks } from "./invoice-links.js";
 import { renderBillingCheck } from "./billing-check.js";
 import { renderDockets } from "./inventory-dockets.js";
+import { mountSavedDocket } from "./scanner-docket.js";
 
 
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) =>
@@ -389,6 +390,11 @@ export function mountInventory(container, { param = "", staff = null } = {}) {
   };
 
   if (parts[0] === "po" && parts[1]) { mountPurchaseOrder(container, { id: parts[1], staff }); return; }
+  if (parts[0] === "docket" && parts[1]) {   // a saved docket, to choose its order and receive it
+    if (!canReceive) { noAccess(); return; }
+    mountSavedDocket(container, { id: decodeURIComponent(parts[1]), staff });
+    return;
+  }
   if (parts[0] === "investigations" && parts[1]) { mountInvestigation(container, { id: decodeURIComponent(parts[1]), staff }); return; }
   if (parts[0] === "receive" && parts[1]) {          // receiving one purchase order: its own page
     if (!canReceive) { noAccess(); return; }

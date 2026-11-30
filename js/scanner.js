@@ -545,11 +545,11 @@ export function mountScanner(container, { staff = null, kindPicker = true } = {}
       <p class="scan-tip" data-role="tip">${esc(tipText())}</p>
       <div class="scan-got" data-role="got" hidden aria-live="polite">
         <span class="scan-got-tick" aria-hidden="true">✓</span><strong>Got it</strong>
-        <p>Reading it now.<br>Delivery docket? Please wait here for a moment.</p>
+        <p>Saving in the background.<br>Take the next one when you're ready.</p>
       </div>
       <div class="scan-reading" data-role="reading"${queueState().busy ? "" : " hidden"} aria-live="polite">
         <strong><span class="scan-reading-spin" aria-hidden="true"></span><span data-role="readtext">Reading the photo…</span></strong>
-        <small>Delivery docket? Please wait here. You'll be asked to receive it.</small>
+        <small>Delivery dockets are sent to Reception by themselves.</small>
       </div>
     </div>
     <div class="scan-bar">

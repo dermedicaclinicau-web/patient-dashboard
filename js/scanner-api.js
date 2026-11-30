@@ -958,3 +958,15 @@ export const parkScan = (jobId, base64, kind, readAs) =>
 export const scanJobs = () => jobCall("jobList", {}).then((r) => (r && r.jobs) || []);
 export const openScanJob = (jobId) => jobCall("jobOpen", { jobId });
 export const finishScanJob = (jobId) => jobCall("jobDone", { jobId }).catch(() => {});
+
+// A saved docket finished later (Inventory → Dockets → Receive this delivery): the order and details chosen now
+export async function updateDocketScan(id, { review, lines, po, receivedBy, receivedByUid, receivedAt, note }) {
+  await updateDoc(doc(db, "scans", id), {
+    status: po ? "linked" : "unlinked",
+    supplierName: po ? poSupplier(po) || review.supplier : review.supplier,
+    poId: po ? po.id : "", poNumber: po ? String(po.number || "") : "",
+    receivedBy: String(receivedBy || "").slice(0, 120), receivedByUid: String(receivedByUid || ""),
+    receivedAt: receivedAt.toISOString(), lines, note: String(note || "").trim().slice(0, 1000),
+    updatedAt: serverTimestamp(),
+  });
+}

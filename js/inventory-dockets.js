@@ -3,6 +3,7 @@
 // Apps Script: action "scanInbox", ops "dockets", "docketFile" and "docketThumbs" (ScanInbox.gs).
 import { callApi } from "./appointments.js";
 import { listPos } from "./inventory-api.js";
+import { can } from "./perms.js";
 import { db } from "./firebase-config.js";
 import { collection, getDocs, query, where } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
 
@@ -198,6 +199,8 @@ export async function renderDockets(body, { canScanInbox = false } = {}) {
           <p>${esc([d.docNo && `No. ${d.docNo}`, d.date && `Dated ${niceDate(d.date)}`, d.createdKey && `Scanned ${niceDate(d.createdKey)}`,
             d.by && `by ${d.by}`].filter(Boolean).join(" · "))}</p></div>
         <div class="dk-dlg-acts">
+          ${stt[2] === "wait" && (can("inventory.receive") || can("inventory.order") || can("inventory.manage"))
+            ? `<a class="lh-btn is-primary" href="#/inventory/docket/${encodeURIComponent(d.id.replace(/^scan:/, ""))}" data-dk-x>Receive this delivery</a>` : ""}
           ${d.poId ? `<a class="lh-btn" href="#/inventory/po/${encodeURIComponent(d.poId)}" data-dk-x>Open ${esc(d.poNumber || "the order")}</a>` : ""}
           ${d.photo ? `<a class="lh-btn" href="${esc(d.photo.url)}" target="_blank" rel="noopener">Open photo</a>` : ""}
           <button type="button" class="ib-tool" data-dk-x aria-label="Close" title="Close">×</button></div></div>

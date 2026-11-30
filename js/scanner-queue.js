@@ -4,7 +4,7 @@
 // couldn't read are kept under Ready to check for the person who took them.
 import { auth } from "./firebase-config.js";
 import { preparePhoto, readAuto, readForQueue, setScanJob, newScanJobId, parkScan, openScanJob, finishScanJob } from "./scanner-api.js";
-import { autoRx, autoBilling } from "./scanner-rx-auto.js";
+import { autoRx, autoBilling, autoDocket } from "./scanner-rx-auto.js";
 import { listProducts } from "./inventory-api.js";
 import { rxProductList } from "./rx-products.js";
 import { showToast } from "./utils.js";
@@ -193,16 +193,21 @@ async function finish(it, prep, read) {
     emit("saved");
     return;
   }
+  // The Scan app: a delivery docket is saved and goes to Reception, nobody is asked
+  if (ok && read.kind === "docket" && document.body.classList.contains("scan-app")) {
+    const d = await autoDocket({ photo: prep.blob, result: read.result, products: await products(), staff: staffNow });
+    finishScanJob(it.id);
+    emit("saved");
+    okPopup({ tone: "ok", photo: prep.blob, title: "Sent to Reception",
+      text: [`Delivery docket${d.review.supplier ? ` from ${d.review.supplier}` : ""} saved${d.po ? ` against ${d.po.number}` : ""}.`,
+        "Reception receives it into stock from the portal. You can take the next photo."] });
+    return;
+  }
   // A docket, not sure what it is, or not read: kept under Ready to check, to open and finish
   await parkScan(it.id, prep.base64, it.kind, it.kind === "auto" ? read.kind : "");
   emit("parked");
   // The Scan app asks straight away for a docket ("Receive it now?"); its other scans wait under "to finish"
   const inApp = document.body.classList.contains("scan-app");
-  if (ok && read.kind === "docket" && inApp) {
-    window.dispatchEvent(new CustomEvent("scan:docket", {
-      detail: { id: it.id, photo: prep.blob, base64: prep.base64, result: read.result } }));
-    return;
-  }
   const where = inApp ? "Tap “to finish” at the bottom of the camera screen" : "In the Scanner, find it under “Ready to check”";
   // These need someone to do something, so they're a pop-up with the photo, not a message that disappears
   okPopup(ok && read.kind === "docket"
