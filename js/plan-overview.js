@@ -1,6 +1,6 @@
 // Treatment Plan section: the patient's master plan, tracked against their appointments (List and Calendar views).
 import { db, auth } from "./firebase-config.js";
-import { collection, addDoc } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
+import { collection, addDoc, doc as fsDoc, onSnapshot } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
 import {
   getMasterPlan, saveMasterPlan, listPlanHistory, PLAN_STATUS,   matchServices, sharesWord, newId, LINE_STATUS, lineOff, savedLine, lineNote, startsText, CONCERN_STATUS, patternText, monthLabel, cleanLine, cleanEvent,
 } from "./master-plan-api.js";
@@ -1681,6 +1681,29 @@ export function createPlanOverview(el, ctx) {
     draw();
   });
 
+  // Live: a plan saved somewhere else (the consultation notes in another tab, another staff member)
+  // shows here within a second, without reloading the page
+  let liveFirst = true;
+  let liveTimer = 0;
+  const stopLive = onSnapshot(fsDoc(db, "treatment_plans", patient.id), (snap) => {
+    if (!el.isConnected) { stopLive(); return; }
+    if (liveFirst) { liveFirst = false; return; }               // the page's own first load covers this one
+    if (snap.metadata.hasPendingWrites) return;                // our own save, still on its way
+    const had = !!st.master;
+    if (!snap.exists() && !had) return;                        // still no plan
+    if (had && snap.exists() && Number(snap.get("version")) === st.master.version) return;   // already on screen
+    clearTimeout(liveTimer);
+    liveTimer = setTimeout(() => { if (el.isConnected && !st.busy) load(); }, 400);
+  }, (err) => console.warn("Live plan updates are off:", err));
+  window.addEventListener("hashchange", function off() {
+    setTimeout(() => {
+      if (el.isConnected) return;
+      clearTimeout(liveTimer);
+      stopLive();
+      window.removeEventListener("hashchange", off);
+    }, 0);
+  });
+
   draw();
-  return { load, redraw: draw };
+  return { load, redraw: draw, stop: stopLive };
 }
