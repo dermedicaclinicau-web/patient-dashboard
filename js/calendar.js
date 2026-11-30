@@ -11,7 +11,7 @@ import {
 import { can } from "./perms.js";
 import { confirmDialog } from "./dialog.js";
 import { openBookingDialog } from "./booking-dialog.js";
-import { openConcierge } from "./concierge-panel.js";
+import { openConcierge, loadConciergeDay } from "./concierge-panel.js";
 import { removeManualAppt } from "./manual-appts.js";
 import { openBillingSheets } from "./billing-sheets.js";
 import { openApptEdit, changeClass, changeTagsHtml } from "./appt-edit.js";
@@ -36,6 +36,7 @@ export function mountCalendar(container, param) {
   const cache = new Map(); // dateKey -> data, for this visit only
   const badgeCache = new Map(); // dateKey -> badgesFor(), for this visit only
   const soonCache = new Map();  // dateKey -> Map(patient ID -> their visits), for the "! Too soon" badges
+  const ccCache = new Map();    // dateKey -> the Concierge's day (or null), for the "! Check Concierge" badges
   let seq = 0;
 
   container.innerHTML = `
@@ -92,7 +93,7 @@ export function mountCalendar(container, param) {
 
   async function load(force = false) {
     const mySeq = ++seq;
-    if (force) { badgeCache.delete(dateKey); soonCache.delete(dateKey); }
+    if (force) { badgeCache.delete(dateKey); soonCache.delete(dateKey); ccCache.delete(dateKey); }
     renderHeader();
 
     if (!force && cache.has(dateKey)) {
@@ -207,7 +208,10 @@ export function mountCalendar(container, param) {
     } catch (err) {
       console.warn("Calendar badges failed:", err);
     }
-    if (mySeq === seq && board.isConnected) paintSoon(appts, key, mySeq);
+    if (mySeq === seq && board.isConnected) {
+      paintSoon(appts, key, mySeq);
+      paintConcierge(appts, key, mySeq);
+    }
   }
 
   // Each card's live bookings: who and which services (cancelled and no-show left out)
@@ -255,6 +259,45 @@ export function mountCalendar(container, param) {
       if (res.stop || res.check) slot.insertAdjacentHTML("beforeend", tooSoonHtml(res));
     });
   }
+
+  // "! Check Concierge": patients booked this day who the Concierge suggests adding something for (today and later)
+  async function paintConcierge(appts, key, mySeq) {
+    if (key < toDateKey()) return;
+    let day = ccCache.get(key);
+    if (day === undefined) {
+      try { day = await loadConciergeDay(key); } catch (err) { console.warn("Concierge badges not read:", err); day = null; }
+      ccCache.set(key, day);
+    }
+    if (!day || mySeq !== seq || !board.isConnected) return;
+    const byId = new Map();
+    (day.coming || []).forEach((x) => [x.pid, x.ptt, ...(x.ptts || [])].forEach((id) => {
+      const k = String(id || "").trim().toLowerCase();
+      if (k && !byId.has(k)) byId.set(k, x);
+    }));
+    board.querySelectorAll(".appt[data-i]").forEach((card) => {
+      const slot = card.querySelector(".appt-badges");
+      if (!slot) return;
+      slot.querySelectorAll(".cb-cc").forEach((n) => n.remove());
+      const a = appts[Number(card.dataset.i)];
+      const x = a && byId.get(String(a.patientId || "").trim().toLowerCase());
+      if (!x) return;
+      const tip = [
+        `Concierge: add ${x.cat} ${x.side === "before" ? "before" : "after"} this visit, with ${x.staff} at ${x.start}.`,
+        (x.ai && x.ai.why) || x.say || "",
+        "Tap to open the Concierge.",
+      ].filter(Boolean).join("\n");
+      slot.insertAdjacentHTML("beforeend", `<button type="button" class="cb cb-cc" data-action="concierge"
+        data-pid="${escapeHtml(x.pid)}" title="${escapeHtml(tip)}">! Check Concierge</button>`);
+    });
+  }
+  // Refresh pressed in the Concierge: this day's badges are read again
+  const onConcierge = (e) => {
+    if (!board.isConnected) { window.removeEventListener("concierge:changed", onConcierge); return; }
+    const d = e.detail && e.detail.date;
+    ccCache.delete(d);
+    if (d === dateKey && shown.length) paintConcierge(shown, dateKey, seq);
+  };
+  window.addEventListener("concierge:changed", onConcierge);
 
   // Navigation
   container.querySelectorAll("[data-nav]").forEach((btn) =>
@@ -346,6 +389,12 @@ export function mountCalendar(container, param) {
     if (btn.dataset.action === "relogin") logout();
     if (btn.dataset.action === "eod") openEndOfDay();
     if (btn.dataset.action === "mappt-add") openBooking({ staff: btn.dataset.staff || "" });
+    if (btn.dataset.action === "concierge") {
+      e.preventDefault();   // the card is a link to the patient: only open the Concierge
+      e.stopPropagation();
+      openConcierge({ dateKey, focus: btn.dataset.pid || "" });
+      return;
+    }
     // A Day Sheet booking (or a whole visit): change the time, who it's with, cancelled / no-show
     if (btn.dataset.action === "appt-edit") {
       e.preventDefault();   // the card is a link to the patient: only open the window

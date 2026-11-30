@@ -15796,3 +15796,7 @@ dialog.ccx::backdrop { background: rgba(15, 23, 42, .35); }
 .ccx-q { margin: 0; padding: 8px 10px; border-radius: 8px; background: #f8fafc; font-size: 13px; line-height: 1.55; }
 .ccx-ob { display: grid; grid-template-columns: 120px minmax(0, 1fr); gap: 4px 10px; font-size: 13px; }
 .ccx-ob b { font-weight: 600; color: #0f172a; }
+
+.cb.cb-cc { appearance: none; font: inherit; cursor: pointer; background: #eeedfe; color: #3c3489; border: 1px solid #afa9ec; }
+.cb.cb-cc:hover { background: #e0dcfb; }
+.ccx-card.is-focus { box-shadow: 0 0 0 2px #7f77dd; }

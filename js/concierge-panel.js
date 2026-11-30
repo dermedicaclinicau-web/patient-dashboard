@@ -27,7 +27,13 @@ const builtText = (iso) => {
 };
 const ptHref = (pid) => `#/patient/${encodeURIComponent(pid)}`;
 
-export function openConcierge({ dateKey = toDateKey() } = {}) {
+// The worked-out day, for the calendar's "! Check Concierge" badges (null if not worked out)
+export async function loadConciergeDay(dateKey) {
+  const s = await getDoc(doc(db, "concierge_days", dateKey));
+  return s.exists() ? s.data() : null;
+}
+
+export function openConcierge({ dateKey = toDateKey(), focus = "" } = {}) {
   const today = toDateKey();
   const dlg = document.createElement("dialog");
   dlg.className = "ccx";
@@ -101,7 +107,7 @@ export function openConcierge({ dateKey = toDateKey() } = {}) {
       x.mobile && !x.canText ? '<span class="ccx-chip is-warn">Can\'t text</span>' : "",
     ].join("");
     const tel = String(x.mobile || "").replace(/[^\d+]/g, "");
-    return `<article class="ccx-card" style="--c:${esc(x.colour || "#94a3b8")}">
+    return `<article class="ccx-card" data-pid="${esc(x.pid)}" style="--c:${esc(x.colour || "#94a3b8")}">
       <div class="ccx-top">
         <a class="ccx-name" href="${ptHref(x.pid)}" target="_blank">${esc(x.name || "No name")}</a>${tier}
         <span class="ccx-tx"><i class="ccx-dot"></i>${esc(x.cat)} · ${lenText(Number(x.len) || 30)}</span>
@@ -184,6 +190,7 @@ export function openConcierge({ dateKey = toDateKey() } = {}) {
       if (r && r.problem) { showToast(r.problem); return; }
       await loadDays();
       if (dlg.open && !inSettings) draw();
+      window.dispatchEvent(new CustomEvent("concierge:changed", { detail: { date: sel } }));   // the calendar's badges
       showToast(`${dayLabel(sel)} worked out`);
     } catch (err) {
       console.error("Concierge refresh failed:", err);
@@ -252,6 +259,17 @@ export function openConcierge({ dateKey = toDateKey() } = {}) {
     });
   }
 
+  // Opened from a calendar badge: that patient's card, with the call guide open
+  function showFocus() {
+    if (!focus || sel !== dateKey) return;
+    const el = [...body.querySelectorAll(".ccx-card[data-pid]")].find((c) => c.dataset.pid === focus);
+    if (!el) return;
+    el.classList.add("is-focus");
+    const g = el.querySelector("details.ccx-guide");
+    if (g) g.open = true;
+    el.scrollIntoView({ block: "center" });
+  }
+
   /* ---------- Events ---------- */
   dlg.addEventListener("click", (e) => {
     if (e.target === dlg) { dlg.close(); return; }
@@ -267,7 +285,7 @@ export function openConcierge({ dateKey = toDateKey() } = {}) {
   dlg.addEventListener("close", () => dlg.remove());
 
   loadDays()
-    .then(() => { if (dlg.open) draw(); })
+    .then(() => { if (dlg.open) { draw(); showFocus(); } })
     .catch((err) => {
       console.error("Concierge not loaded:", err);
       body.innerHTML = `<div class="ccx-empty"><strong>Couldn't load the concierge</strong><p class="muted">${err && err.code === "permission-denied"
