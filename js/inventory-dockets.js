@@ -2,6 +2,7 @@
 // Read only. Sorting happens in the Scan Inbox; the files stay in Google Drive → Other scans → [kind].
 // Apps Script: action "scanInbox", ops "dockets", "docketFile" and "docketThumbs" (ScanInbox.gs).
 import { callApi } from "./appointments.js";
+import { listPos } from "./inventory-api.js";
 import { db } from "./firebase-config.js";
 import { collection, getDocs, query, where } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
 
@@ -16,7 +17,17 @@ const keptText = (d) => (!d.keptBy ? "" : d.keptBy === "Scan Inbox" ? "kept by i
 const SEARCH = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>';
 // Delivery dockets saved by the Scanner (Firestore "scans", kind "docket"): every past one, and each new one once it's saved
 const SCAN_KIND = { id: "scanner", name: "Scanned in the portal" };
-const SCAN_STATUS = { received: "Received", linked: "Not received yet", unlinked: "No order linked", transferred: "Moved to the Shelf" };
+// A scanned docket's status: [label, tone, filter group]. Drive dockets have none.
+function docketState(d, poById) {
+  if (d.src !== "scan") return null;
+  if (d.status === "received") return ["Received", "ok", "done"];
+  if (d.status === "transferred") return ["Moved to the Shelf", "ok", "done"];
+  const po = d.poId ? poById.get(d.poId) : null;
+  if (po && po.status === "received") return ["Order received", "muted", "done"];
+  if (po && po.status === "cancelled") return ["Order cancelled", "muted", "done"];
+  if (d.status === "linked") return ["Waiting to be received", "warn", "wait"];
+  return ["Waiting: no order linked", "warn", "wait"];
+}
 async function scanDockets() {
   const snap = await getDocs(query(collection(db, "scans"), where("kind", "==", "docket")));
   return snap.docs.map((d) => ({ id: d.id, ...d.data() })).filter((s) => s.status !== "deleted").map((s) => {
@@ -47,17 +58,19 @@ export async function renderDockets(body, { canScanInbox = false } = {}) {
   box.className = "dk";
   box.innerHTML = '<div class="skeleton" style="height:280px;border-radius:14px"></div>';
   body.replaceChildren(box);
-  const st = { data: null, err: "", q: "", month: "", kind: "", scans: [], scanErr: "" };
+  const st = { data: null, err: "", q: "", month: "", kind: "", scans: [], scanErr: "", status: "", pos: new Map() };
   const thumbs = new Map();
   let thumbBusy = false;
 
   async function load() {
-    const [drive, scans] = await Promise.all([
+    const [drive, scans, pos] = await Promise.all([
       api("dockets").then((res) => ({ res })).catch((err) => ({ err })),
       scanDockets().then((list) => ({ list })).catch((err) => ({ err })),
+      listPos().catch((err) => { console.warn("Orders not loaded for docket status:", err); return []; }),
     ]);
     if (!box.isConnected) return;
     st.scans = scans.list || [];
+    st.pos = new Map(pos.map((p) => [p.id, p]));
     st.scans.forEach((d) => thumbs.set(d.id, d.photo ? d.photo.url : ""));   // their photo is the picture
     st.scanErr = !scans.err ? ""
       : scans.err.code === "permission-denied" ? "The dockets saved by the Scanner can't be shown: your access doesn't include reading scans."
@@ -78,19 +91,28 @@ export async function renderDockets(body, { canScanInbox = false } = {}) {
   const shown = () => {
     const q = st.q.trim().toLowerCase();
     return all().filter((d) => (!st.month || dayOf(d).startsWith(st.month)) && (!st.kind || d.kind === st.kind)
+      && (!st.status || (docketState(d, st.pos) || [])[2] === st.status)
       && (!q || `${d.supplier} ${d.docNo} ${d.title} ${d.notes} ${d.kindName} ${d.find || ""}`.toLowerCase().includes(q)));
+  };
+
+  const pill = (d) => {
+    const s = docketState(d, st.pos);
+    if (!s) return "<span></span>";
+    const tip = s[0] === "Order received" ? "Its order was received in full another way. Nothing more to do."
+      : s[2] === "wait" ? "Scanned, but no stock has been received from it yet." : "";
+    return `<span class="dk-pill is-${s[1]}"${tip ? ` title="${esc(tip)}"` : ""}>${esc(s[0])}</span>`;
   };
 
   function rowHtml(d) {
     const t = thumbs.get(d.id);
     const sub = [d.docNo && `No. ${d.docNo}`, d.supplier && d.title && d.title !== d.supplier ? d.title : "",
-      kinds().length > 1 ? d.kindName : "", d.src === "scan" ? SCAN_STATUS[d.status] || "" : "",
+      kinds().length > 1 ? d.kindName : "",
       d.src === "scan" ? (d.by ? `scanned by ${d.by}` : "") : keptText(d)].filter(Boolean);
     return `<button type="button" class="dk-row" data-dk-open="${esc(d.id)}">
       <span class="dk-th" data-dk-thumb="${esc(d.id)}">${t ? `<img alt="" src="${esc(t)}">` : DOC}</span>
       <span class="dk-date">${esc(niceDate(dayOf(d)))}${d.date ? "" : "<small>scanned</small>"}</span>
       <span class="dk-main"><strong>${esc(d.supplier || d.title || d.kindName)}</strong><small>${esc(sub.join(" · "))}</small></span>
-      <span class="dk-go">View</span></button>`;
+      ${pill(d)}<span class="dk-go">View</span></button>`;
   }
 
   function drawList() {
@@ -113,9 +135,13 @@ export async function renderDockets(body, { canScanInbox = false } = {}) {
     }
     const months = [...new Set(all().map((d) => dayOf(d).slice(0, 7)).filter(Boolean))].sort().reverse();
     const waiting = (st.data && st.data.waiting) || 0;
+    const inGroup = (g) => all().filter((d) => (docketState(d, st.pos) || [])[2] === g).length;
+    const nWait = inGroup("wait"), nDone = inGroup("done");
     box.innerHTML = `
       ${waiting ? `<div class="dk-wait"><span><strong>${waiting}</strong> ${waiting === 1 ? "docket is" : "dockets are"} waiting in the Scan Inbox to be checked.</span>
         ${canScanInbox ? '<a href="#/scan-inbox/all">Open the Scan Inbox</a>' : "<span>They show here once someone keeps them.</span>"}</div>` : ""}
+      ${nWait && st.status !== "wait" ? `<div class="dk-wait"><span><strong>${nWait}</strong> scanned docket${nWait === 1 ? " is" : "s are"}
+        waiting to be received.</span><button type="button" class="rc-link" data-dk-status="wait">Show ${nWait === 1 ? "it" : "them"}</button></div>` : ""}
       ${st.scanErr ? `<div class="dk-wait"><span>${esc(st.scanErr)}</span></div>` : ""}
       ${st.err && !st.data ? `<div class="dk-wait"><span>${esc(st.err)} Showing the Scanner's dockets only.</span></div>` : ""}
       <div class="inv-tools">
@@ -124,6 +150,10 @@ export async function renderDockets(body, { canScanInbox = false } = {}) {
           `<option value="${m}"${m === st.month ? " selected" : ""}>${esc(monthName(m))}</option>`).join("")}</select>
         ${kinds().length > 1 ? `<select class="fb-select" data-dk-f="kind" aria-label="Kind"><option value="">All kinds</option>${kinds().map((k) =>
           `<option value="${esc(k.id)}"${k.id === st.kind ? " selected" : ""}>${esc(k.name)}</option>`).join("")}</select>` : ""}
+        ${st.scans.length ? `<select class="fb-select" data-dk-f="status" aria-label="Status">
+          <option value="">Any status</option>
+          <option value="wait"${st.status === "wait" ? " selected" : ""}>Waiting to be received (${nWait})</option>
+          <option value="done"${st.status === "done" ? " selected" : ""}>Received (${nDone})</option></select>` : ""}
         <span class="inv-spacer"></span>
         <span class="muted" data-dk-role="count"></span>
       </div>
@@ -151,9 +181,13 @@ export async function renderDockets(body, { canScanInbox = false } = {}) {
 
   // A docket saved by the Scanner: its photo, where the stock went, and the lines read from it
   function openScanDocket(d) {
+    const stt = docketState(d, st.pos) || [];
     const where = d.status === "received" ? `Received${d.poNumber ? ` against ${d.poNumber}` : ""}`
       : d.status === "transferred" ? "Moved from JT storage to the Shelf"
-      : d.status === "linked" ? `Linked to ${d.poNumber || "an order"}, not received yet` : "Not linked to an order";
+      : stt[0] === "Order received" ? `Linked to ${d.poNumber || "an order"}. That order has since been received in full, so nothing more is needed.`
+      : stt[0] === "Order cancelled" ? `Linked to ${d.poNumber || "an order"}, which was cancelled.`
+      : d.status === "linked" ? `Waiting to be received against ${d.poNumber || "its order"}`
+      : "Waiting to be received: no order linked yet";
     const at = d.receivedAt ? new Date(d.receivedAt) : null;
     const atText = at && !isNaN(at) ? at.toLocaleString("en-AU", { day: "numeric", month: "short", year: "numeric", hour: "numeric", minute: "2-digit" }) : "";
     const dlg = document.createElement("dialog");
@@ -228,6 +262,8 @@ export async function renderDockets(body, { canScanInbox = false } = {}) {
   }
 
   box.addEventListener("click", (e) => {
+    const sw = e.target.closest("[data-dk-status]");
+    if (sw) { st.status = sw.dataset.dkStatus; draw(); return; }
     const o = e.target.closest("[data-dk-open]");
     if (o) openDocket(o.dataset.dkOpen);
   });
@@ -249,7 +285,7 @@ function injectCss() {
 .dk-wait{display:flex;flex-wrap:wrap;gap:6px 10px;align-items:center;padding:10px 14px;margin:0 0 12px;border-radius:12px;background:#fffbeb;border:1px solid #fde68a;color:#92400e;font-size:13.5px}
 .dk-wait a{color:#0f766e;font-weight:600}
 .dk-list{border:1px solid #e5e7eb;border-radius:14px;background:#fff;overflow:hidden}
-.dk-row{display:grid;grid-template-columns:48px 110px minmax(0,1fr) auto;gap:14px;align-items:center;width:100%;padding:10px 14px;border:0;border-top:1px solid #eef0f3;background:#fff;text-align:left;font:inherit;cursor:pointer}
+.dk-row{display:grid;grid-template-columns:48px 110px minmax(0,1fr) auto auto;gap:14px;align-items:center;width:100%;padding:10px 14px;border:0;border-top:1px solid #eef0f3;background:#fff;text-align:left;font:inherit;cursor:pointer}
 .dk-row:first-child{border-top:0}
 .dk-row:hover{background:#f8fafc}
 .dk-row:focus-visible{outline:2px solid #0f766e;outline-offset:-2px}
@@ -275,6 +311,10 @@ function injectCss() {
 .dk-view iframe{width:100%;height:100%;border:0;background:#fff}
 .dk-msg{color:#cbd5e1;padding:20px;text-align:center;font-size:14px}
 .dk-notes{margin:0;padding:10px 18px;border-top:1px solid #e5e7eb;font-size:13px;color:#475569}
+.dk-pill{display:inline-block;padding:3px 10px;border-radius:999px;font-size:12px;font-weight:600;white-space:nowrap}
+.dk-pill.is-ok{background:#dcfce7;color:#166534}
+.dk-pill.is-warn{background:#fef3c7;color:#92400e}
+.dk-pill.is-muted{background:#f1f5f9;color:#64748b}
 .dk-scan-info{max-height:38%;overflow:auto;padding:10px 18px;border-top:1px solid #e5e7eb;font-size:13px;color:#334155}
 .dk-scan-info p{margin:0 0 8px}
 .dk-lines{width:100%;border-collapse:collapse;font-size:12.5px}
@@ -283,7 +323,7 @@ function injectCss() {
 .dk-st{display:inline-block;padding:1px 8px;border-radius:999px;font-size:11px;background:#fef3c7;color:#92400e}
 .dk-spin{width:18px;height:18px;border:2px solid #334155;border-top-color:#5eead4;border-radius:50%;animation:dkspin .8s linear infinite}
 @keyframes dkspin{to{transform:rotate(360deg)}}
-@media (max-width:640px){.dk-row{grid-template-columns:44px 72px minmax(0,1fr);gap:10px}.dk-go{display:none}
+@media (max-width:640px){.dk-row{grid-template-columns:44px 72px minmax(0,1fr) auto;gap:10px}.dk-go{display:none}
   .lh-dialog.dk-dlg{width:100vw;height:100vh;border-radius:0}}`;
   document.head.appendChild(s);
 }
