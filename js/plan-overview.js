@@ -417,15 +417,13 @@ export function createPlanOverview(el, ctx) {
     return { done, total, pct: total ? Math.round((done / total) * 100) : 0 };
   }
 
-  // One quiet line: where the plan is up to, and the few things you can do with it
-  function barHtml(m, eff, track) {
+  // The bar: when it was last saved, and the few things you can do with the plan
+  function barHtml(m, eff) {
     const latest = ctx.latestConsult();
     const newer = latest && !m.sources.includes(latest.id);
-    const pg = progressOf(track);
-    const sum = [PLAN_STATUS[eff], pg.total ? `${pg.done} of ${pg.total} session${pg.total === 1 ? "" : "s"} done` : ""].filter(Boolean).join(" · ");
-    return `<div class="pt-bar">
-      <span class="pt-bar-sum">${esc(sum)}</span>
-      ${m.updatedAt ? `<span class="pt-saved" title="Version ${m.version}">${esc(savedLine(m))}</span>` : ""}
+    return `<div class="tpx-bar">
+      ${m.updatedAt ? `<span class="tpx-saved" title="Version ${m.version}">${esc(savedLine(m))}</span>` : ""}
+      <span class="tpx-bar-sp"></span>
       ${newer ? '<button type="button" class="lh-btn" data-po="apply-latest">Update from the latest consultation</button>' : ""}
       ${["proposed", "sent"].includes(eff) ? '<button type="button" class="lh-btn is-primary" data-po="accept">Patient accepted</button>' : ""}
       <button type="button" class="lh-btn" data-po="doc">Print or email</button>
@@ -434,6 +432,93 @@ export function createPlanOverview(el, ctx) {
       <button type="button" class="lh-btn is-quiet pv-dots" data-po="plan-menu" aria-label="Plan options" title="Plan options">⋯</button>
     </div>`;
   }
+
+  // Four tiles: the plan, how far along it is, the next visit and the quoted total
+  function tilesHtml(m, eff, track) {
+    const items = planItems(track).filter((x) => x.going);
+    const today = dateKeyOf(new Date());
+    const live = m.concerns.filter((c) => ACTIVE.includes(c.status)).length;
+    const tile = (label, value, sub, { cls = "", vcls = "", extra = "" } = {}) =>
+      `<div class="tpx-tile${cls ? ` ${cls}` : ""}"><small>${esc(label)}</small><strong${vcls ? ` class="${vcls}"` : ""} title="${esc(value)}">${
+        esc(value)}</strong>${extra}${sub ? `<span class="tpx-tile-sub" title="${esc(sub)}">${esc(sub)}</span>` : ""}</div>`;
+
+    // Started: treatments with a visit done or booked
+    const started = items.filter((x) => x.lt.slots.some((s) => s.state === "done" || s.state === "booked")).length;
+    const pg = progressOf(track);
+    const segs = items.length && items.length <= 12
+      ? items.map((_, i) => `<i${i < started ? ' class="is-on"' : ""}></i>`).join("")
+      : `<i class="is-on" style="flex:0 0 ${items.length ? Math.round((started / items.length) * 100) : 0}%"></i><i></i>`;
+
+    // Next visit: the next one booked, else the next month something is planned
+    let next = "";
+    let soon = null;
+    items.forEach((x) => {
+      x.lt.slots.forEach((s) => { if (s.state === "booked" && s.date >= today && (!next || s.date < next)) next = s.date; });
+      const s = x.lt.next;
+      if (s && s.month && ["planned", "due", "overdue"].includes(s.state) && (!soon || s.month < soon.s.month)) soon = { x, s };
+    });
+    const onDay = next ? items.filter((x) => x.lt.slots.some((s) => s.state === "booked" && s.date === next)).map((x) => x.l.treatment) : [];
+    const nextTile = next
+      ? tile("Next visit", next === today ? "Today" : visitDay(next), onDay.join(", "))
+      : tile("Next visit", "None booked", soon
+        ? `Next planned: ${soon.x.l.treatment}, ${soon.s.state === "overdue" ? "overdue" : soon.s.state === "due" ? "this month" : monthLabel(soon.s.month)}`
+        : "Nothing planned yet", { cls: soon && soon.s.state !== "planned" ? "is-warn" : "" });
+
+    // Quoted: every treatment going ahead, and the first priority's share
+    const sums = items.map((x) => ({ x, a: amountOf(x.c, x.l, x.lt) })).filter((y) => y.a);
+    const tot = sums.reduce((n, y) => n + y.a.n, 0);
+    const part = sums.some((y) => y.a.part);
+    const now = firstTracked();
+    const nowTot = sums.filter((y) => y.x.ph.id === now.id).reduce((n, y) => n + y.a.n, 0);
+    const quoteSub = !tot ? "No prices on this plan yet"
+      : st.wf.phases.length > 1 && nowTot && nowTot !== tot ? `${shortPhase(now.name)} ${money(nowTot)}`
+      : `From ${sums.length} quote${sums.length === 1 ? "" : "s"}`;
+
+    return `<div class="tpx-tiles">
+      ${tile("Plan", PLAN_STATUS[eff], [`${live} concern${live === 1 ? "" : "s"}`,
+        m.createdAt ? `since ${shortDay(dateKeyOf(m.createdAt))}` : ""].filter(Boolean).join(" · "), { vcls: `is-${eff}` })}
+      ${tile("Treatments started", `${started} of ${items.length}`, pg.total ? `${pg.done} of ${pg.total} sessions done` : "",
+        { extra: `<div class="tpx-segs" aria-hidden="true">${segs}</div>` })}
+      ${nextTile}
+      ${tile("Quoted", tot ? `${money(tot)}${part ? "+" : ""}` : "—", quoteSub)}
+    </div>`;
+  }
+
+  // The next 6 months at a glance: booked (filled) and planned (ring) sessions in their concern's colour, and patient events.
+  // Tap a dot for that session.
+  function stripHtml(m, track, clashes) {
+    const cur = thisMonth();
+    const months = Array.from({ length: 6 }, (_, i) => addMonths(cur, i));
+    const marks = new Map(months.map((k) => [k, []]));
+    planItems(track).filter((x) => x.going).forEach((x) => x.lt.slots.forEach((s) => {
+      if (marks.has(s.month) && ["done", "booked", "planned", "due"].includes(s.state)) marks.get(s.month).push({ ...x, s });
+    }));
+    const hasEvents = m.events.some((e) => marks.has(e.month));
+    if (![...marks.values()].some((a) => a.length) && !hasEvents) return "";
+    const cell = (k) => {
+      const list = marks.get(k);
+      const dots = list.slice(0, 8).map((x) => {
+        const clash = clashes.has(`${x.c.id}|${x.l.id}|${x.s.n}`);
+        const t = `${x.l.treatment} · ${sessLabel(x.s)}${clash ? " · too close to a patient event" : ""}`;
+        const fill = x.s.state === "booked" || x.s.state === "done";
+        return `<button type="button" class="tpx-sd ${fill ? "is-fill" : "is-ring"}${x.s.state === "done" ? " is-done" : ""}${clash ? " is-clash" : ""}"
+          style="--c:${esc(con(x.c.key).colour)}" data-po="slot" ${attrs(x.c, x.l, x.s.n)} title="${esc(t)}" aria-label="${esc(t)}"></button>`;
+      }).join("");
+      const ev = m.events.filter((e) => e.month === k).map((e) => `<span class="tpx-sev${e.avoidDowntime ? " is-avoid" : ""}" title="${
+        esc(e.name)}${e.avoidDowntime ? " · avoid downtime before it" : ""}">★ ${esc(e.name)}</span>`).join("");
+      const [y, mo] = k.split("-").map(Number);
+      const name = new Date(y, mo - 1, 1).toLocaleDateString("en-AU", { month: "short" });
+      return `<div class="tpx-mo${k === cur ? " is-now" : ""}">
+        <span class="tpx-mo-n">${name}${mo === 1 ? ` <small>${y}</small>` : ""}</span>
+        <div class="tpx-mo-d">${dots}${list.length > 8 ? `<small class="tpx-sd-more">+${list.length - 8}</small>` : ""}</div>${ev}</div>`;
+    };
+    return `<div class="tpx-strip">
+      <div class="tpx-strip-h"><strong>Next 6 months</strong>
+        <span class="tpx-key"><span><i class="is-fill"></i>Booked</span><span><i class="is-ring"></i>Planned</span><span><b>★</b> Patient event</span></span></div>
+      <div class="tpx-mos">${months.map(cell).join("")}</div>
+    </div>`;
+  }
+  
   // Today's appointment, and which planned treatments it covers
   function todayHtml(track) {
     const appts = ctx.today() || [];
@@ -1750,9 +1835,6 @@ export function createPlanOverview(el, ctx) {
     if (d.po === "cal-next") { st.calStart = addMonths(st.calStart, 3); draw(); return; }
     if (d.po === "cal-today") { st.calStart = addMonths(thisMonth(), -1); draw(); return; }
     if (d.po === "filter") { st.filter = d.c || ""; draw(); return; }
-    if (d.po === "need-only") { st.needOnly = true; st.view = "list"; draw(); return; }   // from Calendar too
-    if (d.po === "need-all") { st.needOnly = false; draw(); return; }
-    if (d.po === "need-more") { st.needOpen = b.getAttribute("aria-expanded") !== "true"; draw(); return; }
     if (d.po === "need-only") { st.needOnly = true; st.view = "list"; draw(); return; }   // from Calendar too
     if (d.po === "need-all") { st.needOnly = false; draw(); return; }
     if (d.po === "need-more") { st.needOpen = b.getAttribute("aria-expanded") !== "true"; draw(); return; }
