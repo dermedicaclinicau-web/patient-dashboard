@@ -73,9 +73,28 @@ export function openConcierge({ dateKey = toDateKey() } = {}) {
   }
 
   function card(x, kind) {
+    const dayLong = (k) => { const d = parseDateKey(k); return d ? d.toLocaleDateString("en-AU", { day: "numeric", month: "short", year: "numeric" }) : k; };
     const tier = TIER[x.tier] ? `<span class="ccx-tier is-${esc(x.tier)}">${TIER[x.tier]}</span>` : "";
+    const f = x.facts || {};
+    const ai = x.ai || null;
     const slot = kind === "coming"
-      ? `<p class="ccx-slot">${x.side === "before" ? "Before" : "After"} their visit (${esc(x.visit || "")}): ${esc(x.staff)} at ${esc(x.start)}</p>` : "";
+      ? `${x.side === "before" ? "Before" : "After"} their visit (${x.visit || ""}): ${x.staff} at ${x.start}`
+      : `${x.staff} at ${x.start}${x.gapEnd ? `, free until ${x.gapEnd}` : ""}`;
+    const facts = [
+      ["Packages", (f.pkgs || []).map((p) => `${p.left} × ${p.svc}${p.paid ? ", paid" : ""}${p.exp ? `, expires ${dayLong(p.exp)}` : ""}`).join(" · ")],
+      ["Last visit", f.last ? `${dayLong(f.last.date)}${f.last.staff ? ` with ${f.last.staff}` : ""}, ${f.last.ago}${
+        f.every ? ` (usually every ${f.every} months)` : ""}` : `No ${x.cat} visit on file`],
+      ["Free time", x.between || ""],
+      ["Check", x.check || ""],
+      ["Not offered", (f.notOffered || []).join(" · ")],
+    ].filter((r) => r[1]);
+    const guide = ai ? `<details class="ccx-guide"><summary>What to say</summary>
+        <p class="ccx-l">Open with</p><p class="ccx-q">${esc(ai.open)}</p>
+        <p class="ccx-l">Then offer</p><p class="ccx-q">${esc(ai.offer)}</p>
+        ${(ai.objections || []).length ? `<p class="ccx-l">If they say</p><div class="ccx-ob">${
+          ai.objections.map((o) => `<b>${esc(o.heard)}</b><span>${esc(o.reply)}</span>`).join("")}</div>` : ""}
+        ${ai.voicemail ? `<p class="ccx-l">If no answer, leave this voicemail</p><p class="ccx-q">${esc(ai.voicemail)}</p>` : ""}
+      </details>` : "";
     const chips = [
       ...(x.also || []).map((c) => `<span class="ccx-chip">Also due: ${esc(c)}</span>`),
       ...(x.tags || []).map((t) => `<span class="ccx-chip">${esc(t)}</span>`),
@@ -87,9 +106,10 @@ export function openConcierge({ dateKey = toDateKey() } = {}) {
         <a class="ccx-name" href="${ptHref(x.pid)}" target="_blank">${esc(x.name || "No name")}</a>${tier}
         <span class="ccx-tx"><i class="ccx-dot"></i>${esc(x.cat)} · ${lenText(Number(x.len) || 30)}</span>
       </div>
-      ${slot}
-      <ul class="ccx-why">${(x.why || []).map((w) => `<li>${esc(w)}</li>`).join("")}</ul>
-      ${x.check ? `<p class="ccx-check">${esc(x.check)}</p>` : ""}
+      <p class="ccx-slot">${esc(slot)}</p>
+      <p class="ccx-say">${ai ? '<span class="ccx-tag-ai">Claude</span>' : ""}${esc(ai ? ai.why : x.say || "")}</p>
+      ${facts.length ? `<dl class="ccx-facts">${facts.map(([k, v]) => `<dt>${esc(k)}</dt><dd>${esc(v)}</dd>`).join("")}</dl>` : ""}
+      ${guide}
       ${chips ? `<div class="ccx-chips">${chips}</div>` : ""}
       <div class="ccx-acts">${tel ? `<a class="lh-btn" href="tel:${esc(tel)}">Call ${esc(x.mobile)}</a>` : '<span class="muted">No mobile on file</span>'}</div>
     </article>`;
@@ -106,7 +126,9 @@ export function openConcierge({ dateKey = toDateKey() } = {}) {
         <button type="button" class="btn-primary" data-act="refresh">Work it out now</button></div>`;
       return;
     }
-    sub.textContent = builtText(d.builtAt);
+    sub.textContent = [builtText(d.builtAt),
+      d.aiAt ? "Call guides by Claude" : d.aiError ? `Call guides not written: ${d.aiError}` : "Press Refresh for Claude's call guides"]
+      .filter(Boolean).join(" · ");
     const coming = d.coming || [];
     const sugg = d.suggestions || [];
     const gaps = d.gaps || [];
@@ -156,7 +178,7 @@ export function openConcierge({ dateKey = toDateKey() } = {}) {
     busy = true;
     refreshBtn.disabled = true;
     refreshBtn.querySelector("span").textContent = "Working out…";
-    if (!days.some((d) => d.date === sel)) body.innerHTML = '<p class="muted">Working it out. This can take up to a minute…</p>';
+    if (!days.some((d) => d.date === sel)) body.innerHTML = '<p class="muted">Working it out and writing the call guides. This can take up to two minutes…</p>';
     try {
       const r = await callApi({ action: "concierge", op: "build", date: sel });
       if (r && r.problem) { showToast(r.problem); return; }

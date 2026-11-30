@@ -15784,3 +15784,15 @@ dialog.ccx::backdrop { background: rgba(15, 23, 42, .35); }
 .ccx-set { display: grid; gap: 12px; max-width: 420px; }
 .ccx-set h4 { margin: 0; }
 @media (max-width: 600px) { dialog.ccx { border-radius: 0; } }
+
+.ccx-say { margin: 8px 0 0; padding: 9px 11px; border-radius: 10px; background: #f0fdfa; color: #134e4a; font-size: 13.5px; line-height: 1.55; }
+.ccx-tag-ai { display: inline-block; margin-right: 6px; padding: 1px 7px; border-radius: 999px; background: #fdebe3; color: #9a3412; font-size: 11px; font-weight: 600; }
+.ccx-facts { display: grid; grid-template-columns: 96px minmax(0, 1fr); gap: 3px 10px; margin: 8px 0 0; font-size: 12.5px; }
+.ccx-facts dt { color: #64748b; }
+.ccx-facts dd { margin: 0; color: #334155; }
+.ccx-guide { margin-top: 8px; }
+.ccx-guide summary { cursor: pointer; font-size: 13px; font-weight: 600; color: #0f766e; }
+.ccx-l { margin: 10px 0 3px; font-size: 12px; color: #64748b; }
+.ccx-q { margin: 0; padding: 8px 10px; border-radius: 8px; background: #f8fafc; font-size: 13px; line-height: 1.55; }
+.ccx-ob { display: grid; grid-template-columns: 120px minmax(0, 1fr); gap: 4px 10px; font-size: 13px; }
+.ccx-ob b { font-weight: 600; color: #0f172a; }
