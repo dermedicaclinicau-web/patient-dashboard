@@ -7,7 +7,10 @@
 //   services: { service key → category id }  only the services an Admin moved by hand
 import { db, auth } from "./firebase-config.js";
 import { doc, getDoc, setDoc, serverTimestamp } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
-import { priceKey } from "./service-prices.js";
+import { callApi } from "./appointments.js";
+
+// The same as priceKey in service-prices.js (kept here so the two files don't import each other)
+const priceKey = (s) => String(s || "").toLowerCase().replace(/&/g, " and ").replace(/[^a-z0-9]+/g, " ").trim();
 
 export const CAT_COLOURS = ["#7f77dd", "#378add", "#ba7517", "#1d9e75", "#d4537e", "#888780", "#d85a30",
   "#0f766e", "#9333ea", "#db2777", "#0891b2", "#ca8a04"];
@@ -66,7 +69,15 @@ export function cleanCategorySettings(x = {}) {
     const key = priceKey(k).slice(0, 150);
     if (key && ids.has(v) && Object.keys(services).length < 800) services[key] = v;
   });
-  return { categories, rules, services };
+  // A copy of each service's appointment book category (kept by Categories and rules), so everyone can work out categories
+  const book = {};
+  let nb = 0;
+  Object.entries(x && x.book && typeof x.book === "object" ? x.book : {}).forEach(([k, v]) => {
+    const key = priceKey(k).slice(0, 150);
+    const val = clip(v, 80);
+    if (key && val && nb < 1500 && !book[key]) { book[key] = val; nb++; }
+  });
+  return { categories, rules, services, book };
 }
 
 // Saved settings, or null when nothing has been saved yet
@@ -87,7 +98,7 @@ export async function saveCategorySettings(x, staff) {
 export function seedFromRecall(recallCats = []) {
   const categories = recallCats.map((c, i) => cleanCat({ name: c.key, match: [c.key], everyMonths: c.months }, i));
   categories.push(cleanCat({ name: "Reviews and consults", treatment: false, colour: "#94a3b8" }, categories.length));
-  return { categories, rules: [], services: {} };
+  return { categories, rules: [], services: {}, book: {} };
 }
 
 export const newCategory = (i = 0) => cleanCat({ name: "New category" }, i);
@@ -110,7 +121,7 @@ export function categoryResolver(set, { skipWords = [] } = {}) {
       const s = squash(service);
       if (words.some((w) => s.includes(w))) return { cat: notTx, how: "words" };
     }
-    const b = byBook.get(priceKey(bookCategory));
+    const b = byBook.get(priceKey(bookCategory || (set.book || {})[priceKey(service)] || ""));
     return b ? { cat: b, how: "book" } : { cat: null, how: "" };
   };
 }
@@ -134,4 +145,57 @@ export function ruleText(r, nameOf) {
       : `${B} within ${len(ideal)} ${r.both ? "of" : "after"} ${a}: check with the clinician.`);
   }
   return out.join(" ");
+}
+
+
+// Recall's "Not recalled" words (recall_settings/config), or Recall's defaults when none are saved
+const RECALL_SKIP_DEFAULT = ["Review", "Consult", "Touch up", "Top up", "Follow up"];
+export async function loadSkipWords() {
+  const s = await getDoc(doc(db, "recall_settings", "config")).catch(() => null);
+  const x = s && s.exists() ? s.data() : {};
+  return Array.isArray(x.skipServices) ? x.skipServices.map(String) : RECALL_SKIP_DEFAULT.slice();
+}
+
+// For other pages: { set, resolve, auto }, or null before Categories and rules is first saved.
+// resolve: the category as it is now. auto: what it would be without an Admin's pick.
+export async function loadCategoryLookup() {
+  const [set, skipWords] = await Promise.all([getCategorySettings(), loadSkipWords()]);
+  if (!set) return null;
+  return {
+    set,
+    resolve: categoryResolver(set, { skipWords }),
+    auto: categoryResolver({ ...set, services: {} }, { skipWords }),
+  };
+}
+
+// The appointment book's services: [{ service, category, n }] (the same list Recall uses). Kept for 10 minutes.
+let bookMemo = null;
+export function loadBookServices(fresh = false) {
+  if (!fresh && bookMemo && Date.now() - bookMemo.at < 600000) return bookMemo.p;
+  const p = callApi({ action: "recall", op: "services" })
+    .then((r) => (Array.isArray(r && r.services) ? r.services : []));
+  bookMemo = { at: Date.now(), p };
+  p.catch(() => { bookMemo = null; });
+  return p;
+}
+
+// A service name → its appointment book category ("" when it isn't in the book)
+export function bookCategoryOf(book) {
+  const m = new Map();
+  (book || []).forEach((s) => {
+    const k = priceKey(s.service);
+    const c = String(s.category || "").trim();
+    if (k && c && !m.has(k)) m.set(k, c);
+  });
+  return (name) => m.get(priceKey(name)) || "";
+}
+
+// Puts services (a name and its other names) in a category, or back to Automatic (catId ""). Admins only.
+export async function setServiceCategory(names, catId, staff) {
+  const cur = await getCategorySettings();
+  if (!cur) throw Object.assign(new Error("Save Categories and rules first."), { code: "not-set-up" });
+  if (catId && !cur.categories.some((c) => c.id === catId)) throw new Error("That category has been deleted. Reload the page.");
+  const services = { ...cur.services };
+  (names || []).map(priceKey).filter(Boolean).forEach((k) => { if (catId) services[k] = catId; else delete services[k]; });
+  return saveCategorySettings({ ...cur, services }, staff);
 }

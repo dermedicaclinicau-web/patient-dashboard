@@ -15706,3 +15706,24 @@ dialog.lh-dialog.pdx-dlg[open] { display: flex; flex-direction: column; }
   .tcx-sep { display: none; }
   .tcx-svc { grid-template-columns: 1fr; }
 }
+
+/* Services and pricing → Prices: category from Categories and rules */
+.svp-cat { display: inline-flex; align-items: center; gap: 6px; }
+.svp-nocat { color: #b45309; }
+
+/* Add booking: the too-soon check */
+.bk-check { border: 1px solid #e2e8f0; background: #f8fafc; border-radius: 10px; padding: 10px 12px; font-size: 13px; }
+.bk-check.is-stop { border-color: #fca5a5; background: #fef2f2; }
+.bk-check.is-check { border-color: #fcd34d; background: #fffbeb; }
+.bk-check.is-ok { border-color: #bbf7d0; background: #f0fdf4; }
+.bk-check-h { margin: 0 0 4px; font-weight: 600; }
+.bk-check.is-stop .bk-check-h { color: #b91c1c; }
+.bk-check.is-check .bk-check-h { color: #b45309; }
+.bk-check.is-ok .bk-check-h { color: #15803d; }
+.bk-check ul { margin: 4px 0 0; padding-left: 18px; }
+.bk-check li { margin: 3px 0; line-height: 1.45; }
+.bk-check li.is-stop::marker { color: #dc2626; }
+.bk-check li.is-check::marker { color: #d97706; }
+.bk-check li.is-info { color: #64748b; }
+.bk-check small { display: block; margin-top: 6px; color: #64748b; font-size: 11.5px; }
+.bk-check-wait { margin: 0; color: #64748b; font-size: 12.5px; }

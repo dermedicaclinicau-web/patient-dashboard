@@ -2,6 +2,8 @@
 import { searchPatients, warmPatients } from "./patient-list.js";
 import { saveManualAppt } from "./manual-appts.js";
 import { escapeHtml as esc, formatMobile, formatDobLong } from "./utils.js";
+import { getPatient } from "./patients.js";
+import { loadCheckRules, patientVisits, checkBooking, checkResultHtml } from "./treatment-check.js";
 
 const pad = (n) => String(n).padStart(2, "0");
 const lenText = (n) => (n < 60 ? `${n} min` : `${Math.floor(n / 60)} h${n % 60 ? ` ${n % 60} min` : ""}`);
@@ -50,6 +52,7 @@ export function openBookingDialog({ dateKey, staffNames = [], services = [], def
           <input name="services" list="bk-svc" maxlength="300" autocomplete="off" placeholder="Separate several with commas"
             value="${esc(existing ? (existing.services || []).join(", ") : "")}" />
           <datalist id="bk-svc">${opts(services)}</datalist></label>
+        <div data-role="check" hidden></div>
         <label class="lh-field"><span class="lh-label">Note (optional)</span>
           <textarea class="fe-input" name="note" rows="2" maxlength="500">${esc(existing ? existing.note || "" : "")}</textarea></label>
         <p class="lh-error" role="alert" hidden></p>
@@ -64,6 +67,50 @@ export function openBookingDialog({ dateKey, staffNames = [], services = [], def
     const err = dlg.querySelector(".lh-error");
     const btn = form.querySelector('[type="submit"]');
     const fail = (m, el) => { err.textContent = m; err.hidden = false; if (el) el.focus(); };
+
+    // Too soon? Checked against their visits and Categories and rules. It never stops the booking.
+    let hist = null;          // { pid, p }: their visits, read once per patient
+    let checkSeq = 0, checkTimer = 0, stopFlag = false;
+    const label = () => (stopFlag ? (existing ? "Save anyway" : "Add anyway") : (existing ? "Save" : "Add booking"));
+    function setCheck(html, stop = false) {
+      const box = dlg.querySelector('[data-role="check"]');
+      if (box) { box.innerHTML = html; box.hidden = !html; }
+      stopFlag = stop;
+      if (!saving) btn.textContent = label();
+    }
+    function visitsOf(pt) {
+      if (hist && hist.pid === pt.id) return hist.p;
+      const p = patientVisits(pt);
+      hist = { pid: pt.id, p };
+      p.catch(() => { if (hist && hist.p === p) hist = null; });
+      return p;
+    }
+    async function patientFor() {
+      if (!chosen || chosen.isNew || !chosen.id) return null;
+      if (!chosen.pt) chosen.pt = await getPatient(chosen.id).catch(() => null);
+      return chosen.pt;
+    }
+    function queueCheck() { clearTimeout(checkTimer); checkTimer = setTimeout(runCheck, 400); }
+    async function runCheck() {
+      const my = ++checkSeq;
+      const f = form.elements;
+      const services = f.services.value.split(",").map((s) => s.trim()).filter(Boolean);
+      const dateKey = f.date.value;
+      const pt = services.length && /^\d{4}-\d{2}-\d{2}$/.test(dateKey) ? await patientFor() : null;
+      if (my !== checkSeq || !dlg.isConnected) return;
+      if (!pt) { setCheck(""); return; }
+      if (!dlg.querySelector('[data-role="check"] .bk-check')) setCheck('<p class="bk-check-wait">Checking their treatments…</p>', stopFlag);
+      try {
+        const [look, h] = await Promise.all([loadCheckRules(), visitsOf(pt)]);
+        if (my !== checkSeq || !dlg.isConnected) return;
+        const res = look ? checkBooking(look, { dateKey, services }, h.visits) : null;   // null: Categories and rules not set up yet
+        if (!res || (!res.checked && !res.unknown.length)) { setCheck(""); return; }
+        setCheck(checkResultHtml(res, h), res.stop);
+      } catch (ex) {
+        console.warn("Booking check failed:", ex);
+        if (my === checkSeq) setCheck("");
+      }
+    }
 
     function drawPt() {
       if (chosen && !chosen.isNew) {
@@ -89,6 +136,7 @@ export function openBookingDialog({ dateKey, staffNames = [], services = [], def
 
     dlg.addEventListener("input", (e) => {
       err.hidden = true;
+      if (e.target.name === "services" || e.target.name === "date") queueCheck();
       if (e.target.dataset.role === "newname") { chosen.name = e.target.value; return; }
       if (e.target.dataset.role !== "q") return;
       clearTimeout(timer);
@@ -115,19 +163,22 @@ export function openBookingDialog({ dateKey, staffNames = [], services = [], def
       if (pick) {
         const p = found[Number(pick.dataset.pick)];
         chosen = { id: p.pttId || p.id, name: p.name, isNew: false,
-          meta: [formatDobLong(p.dobKey), p.mobile && formatMobile(p.mobile)].filter(Boolean).join(" · ") };
+          meta: [formatDobLong(p.dobKey), p.mobile && formatMobile(p.mobile)].filter(Boolean).join(" · "),
+          pt: { id: p.id, pttId: p.pttId || "", name: p.name, mergedIds: p.mergedIds || [] } };
         drawPt();
         form.elements.staff.focus();
+        queueCheck();
         return;
       }
       if (e.target.closest('[data-act="pt-change"]')) {
-        chosen = null; found = []; drawPt();
+        chosen = null; found = []; drawPt(); setCheck("");
         dlg.querySelector('[data-role="q"]').focus();
         return;
       }
       if (e.target.closest('[data-act="pt-new"]')) {
         const q = dlg.querySelector('[data-role="q"]');
         chosen = { id: "", name: q ? q.value.trim() : "", isNew: true, meta: "" };
+        setCheck("");   // not linked to a record, so there's no history to check
         drawPt();
         dlg.querySelector('[data-role="newname"]').focus();
         return;
@@ -163,7 +214,7 @@ export function openBookingDialog({ dateKey, staffNames = [], services = [], def
         console.error("Booking save failed:", ex);
         saving = false;
         btn.disabled = false;
-        btn.textContent = existing ? "Save" : "Add booking";
+        btn.textContent = label();
         fail(ex && ex.code === "permission-denied"
           ? "Not allowed. Check you have the “Add bookings” access, and that the manual_appts Firestore rule is published."
           : ex && ex.message && !ex.code ? ex.message : "Couldn't save. Check your connection and try again.");
@@ -176,6 +227,7 @@ export function openBookingDialog({ dateKey, staffNames = [], services = [], def
     drawPt();
     dlg.showModal();
     warmPatients();   // the list loads while they start typing
+    if (existing) queueCheck();   // editing: checked straight away
     const first = dlg.querySelector('[data-role="q"]') || form.elements.staff;
     if (first) first.focus();
   });

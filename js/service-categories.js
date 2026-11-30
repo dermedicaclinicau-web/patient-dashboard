@@ -13,6 +13,7 @@ import { normRecallSettings } from "./recall-settings.js";
 import { loadServicePrices, priceKey } from "./service-prices.js";
 import {
   getCategorySettings, saveCategorySettings, seedFromRecall, newCategory, newRule, categoryResolver, ruleText,
+  loadBookServices,
 } from "./service-categories-api.js";
 
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -486,8 +487,21 @@ export async function mountServiceCategories(container, { staff = null } = {}) {
   draw();
 
   // The appointment book can take a few seconds, so the page opens first
-  callApi({ action: "recall", op: "services" })
-    .then((r) => { book = Array.isArray(r && r.services) ? r.services : []; bookState = "ok"; })
+  loadBookServices()
+    .then((r) => {
+      book = r;
+      bookState = "ok";
+      // Keep a copy of each service's appointment book category with the settings, so the booking checks
+      // work for staff who can't read the appointment book. Saved only when it has changed.
+      const map = {};
+      [...r].sort((a, b) => (Number(b.n) || 0) - (Number(a.n) || 0)).slice(0, 1500).forEach((s) => {
+        const k = priceKey(String(s.service || ""));
+        const c = String(s.category || "").trim().slice(0, 80);
+        if (k && c && !map[k]) map[k] = c;
+      });
+      const flat = (o) => JSON.stringify(Object.entries(o || {}).sort());
+      if (Object.keys(map).length && flat(map) !== flat(set.book)) { set.book = map; changed(); }
+    })
     .catch((err) => { console.warn("Appointment book services not read:", err); bookState = "failed"; })
     .finally(() => { if (root.isConnected) drawServices(); });
 }

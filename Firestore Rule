@@ -1981,7 +1981,8 @@ match /inv_count_drafts/{id} {
     match /service_settings/{id} {
       allow read: if isStaff();
       allow write: if isAdmin() && id == 'categories'
-        && request.resource.data.keys().hasOnly(['categories', 'rules', 'services', 'updatedAt', 'updatedBy', 'updatedByUid'])
+        && request.resource.data.keys().hasOnly(['categories', 'rules', 'services', 'book', 'updatedAt', 'updatedBy', 'updatedByUid'])
+        && request.resource.data.get('book', {}) is map && request.resource.data.get('book', {}).size() <= 1500
         && request.resource.data.categories is list && request.resource.data.categories.size() <= 40
         && request.resource.data.rules is list && request.resource.data.rules.size() <= 200
         && request.resource.data.services is map && request.resource.data.services.size() <= 800

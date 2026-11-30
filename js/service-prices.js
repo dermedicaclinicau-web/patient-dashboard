@@ -7,6 +7,7 @@ import {
 } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
 import { showToast } from "./utils.js";
 import { can, isAdmin } from "./perms.js";
+import { loadCategoryLookup, loadBookServices, bookCategoryOf, setServiceCategory } from "./service-categories-api.js";
 
 const COL = "service_prices";
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -117,8 +118,14 @@ export async function mountServicePrices(container, { staff = null } = {}) {
   root.innerHTML = '<div class="skeleton" style="height:240px;border-radius:14px"></div>';
   container.replaceChildren(root);
   let list = [];
+  let tc = null;             // { set, resolve, auto } from Categories and rules (null until they're first saved)
+  let bookCat = () => "";    // a service name → its appointment book category, once the book has been read
+  let bookState = "off";     // off | loading | ok | failed
   try {
-    list = await loadServicePrices(true);
+    [list, tc] = await Promise.all([
+      loadServicePrices(true),
+      loadCategoryLookup().catch((err) => { console.warn("Treatment categories not loaded:", err); return null; }),
+    ]);
   } catch (err) {
     console.error("Service prices not loaded:", err);
     root.innerHTML = `<div class="rf-empty"><strong>Couldn't load the services</strong>${err.code === "permission-denied"
@@ -146,17 +153,50 @@ export async function mountServicePrices(container, { staff = null } = {}) {
   const tableEl = root.querySelector('[data-role="table"]');
   const cats = () => [...new Set(list.map((s) => s.category).filter(Boolean))].sort((a, b) => a.localeCompare(b, "en-AU"));
 
+  // Its category from Categories and rules (by its name, then its other names). null: none, or not set up yet.
+  function catOf(s) {
+    if (!tc) return null;
+    for (const n of [s.name, ...(s.aliases || [])]) {
+      const r = tc.resolve(n, bookCat(n));
+      if (r.cat) return r;
+    }
+    return null;
+  }
+  const inCat = (s) => {
+    if (!tc) return s.category === ui.cat;
+    const r = catOf(s);
+    return ui.cat === "none" ? !r : !!r && r.cat.id === ui.cat;
+  };
+  // Sort order: the order of Categories and rules (typed categories A–Z before they're set up)
+  const rankOf = (s) => {
+    if (!tc) return String(s.category || "~");
+    const r = catOf(s);
+    const i = r ? tc.set.categories.indexOf(r.cat) : -1;
+    return String(i < 0 ? 999 : i).padStart(3, "0");
+  };
+  function catCell(s) {
+    const r = catOf(s);
+    if (r) {
+      return `<span class="svp-cat"><span class="tcx-dot" style="--c:${esc(r.cat.colour)}"></span>${esc(r.cat.name)}</span>${
+        r.how === "picked" ? "<small>Chosen</small>" : ""}`;
+    }
+    if (!tc) return esc(s.category || "");
+    if (bookState === "loading") return '<span class="muted">Checking…</span>';
+    return `<span class="svp-nocat">No category</span>${s.category ? `<small>Typed: ${esc(s.category)}</small>` : ""}`;
+  }
+
   function drawCats() {
-    if (ui.cat && !cats().includes(ui.cat)) ui.cat = "";
-    root.querySelector('[data-role="cat"]').innerHTML = `<option value="">All categories</option>${cats().map((c) =>
-      `<option${c === ui.cat ? " selected" : ""}>${esc(c)}</option>`).join("")}`;
+    const opts = tc ? [...tc.set.categories.map((c) => [c.id, c.name]), ["none", "No category"]] : cats().map((c) => [c, c]);
+    if (ui.cat && !opts.some(([v]) => v === ui.cat)) ui.cat = "";
+    root.querySelector('[data-role="cat"]').innerHTML = `<option value="">All categories</option>${opts.map(([v, l]) =>
+      `<option value="${esc(v)}"${v === ui.cat ? " selected" : ""}>${esc(l)}</option>`).join("")}`;
   }
 
   function drawTable() {
     const q = priceKey(ui.q);
-    const rows = list.filter((s) => (ui.hidden || s.active !== false) && (!ui.cat || s.category === ui.cat)
+    const rows = list.filter((s) => (ui.hidden || s.active !== false) && (!ui.cat || inCat(s))
       && (!q || keysOf(s).some((k) => k.includes(q))))
-      .sort((a, b) => String(a.category || "~").localeCompare(String(b.category || "~"), "en-AU") || String(a.name).localeCompare(String(b.name), "en-AU"));
+      .sort((a, b) => rankOf(a).localeCompare(rankOf(b), "en-AU") || String(a.name).localeCompare(String(b.name), "en-AU"));
     const live = list.filter((s) => s.active !== false).length;
     root.querySelector('[data-role="count"]').textContent =
       `${live} service${live === 1 ? "" : "s"}${list.length > live ? ` · ${list.length - live} hidden` : ""}`;
@@ -167,7 +207,7 @@ export async function mountServicePrices(container, { staff = null } = {}) {
         <tbody>${rows.map((s) => `<tr class="${s.active === false ? "is-hidden" : ""}">
           <td><strong>${esc(s.name)}</strong>${(s.aliases || []).length ? `<small>Also: ${esc(s.aliases.join(" · "))}</small>` : ""}${
             s.note ? `<small>${esc(s.note)}</small>` : ""}${s.active === false ? '<small class="svp-hid">Hidden</small>' : ""}</td>
-          <td>${esc(s.category || "")}</td>
+          <td>${catCell(s)}</td>
           <td class="svp-num">${money(s.price)}</td>
           <td><small>${esc([s.updatedBy, niceDate(s.updatedAt)].filter(Boolean).join(" · "))}</small></td>
           ${edit ? `<td class="svp-num"><button type="button" class="lh-btn is-quiet" data-act="edit" data-id="${esc(s.id)}">Edit</button></td>` : ""}
@@ -175,15 +215,34 @@ export async function mountServicePrices(container, { staff = null } = {}) {
   }
 
   async function reload() {
-    list = await loadServicePrices(true);
+    [list, tc] = await Promise.all([loadServicePrices(true), loadCategoryLookup().catch(() => tc)]);
     if (!root.isConnected) return;
     drawCats();
     drawTable();
   }
 
   /* ---------- Add or edit one ---------- */
+  // Category in the Edit window: typed (before Categories and rules is set up), a pick (Admins), or shown (others)
+  function catFieldHtml(s) {
+    if (!tc) {
+      return `<label class="lh-field"><span class="lh-label">Category <small>(optional)</small></span>
+        <input class="fe-input" name="category" maxlength="60" list="svp-cats" value="${esc(s ? s.category || "" : "")}" autocomplete="off"></label>`;
+    }
+    const r = s ? catOf(s) : null;
+    if (!isAdmin()) {
+      return `<div class="lh-field"><span class="lh-label">Category</span>
+        <p class="muted">${esc(r ? r.cat.name : "No category")} · an Admin changes it in Categories and rules</p></div>`;
+    }
+    const picked = r && r.how === "picked" ? r.cat.id : "";
+    const auto = s ? [s.name, ...(s.aliases || [])].map((n) => tc.auto(n, bookCat(n))).find((x) => x.cat) : null;
+    return `<label class="lh-field"><span class="lh-label">Category</span>
+      <select class="fb-select" name="catId"><option value="">Automatic: ${esc(auto ? auto.cat.name : s ? "no category" : "from the appointment book")}</option>${
+        tc.set.categories.map((c) => `<option value="${esc(c.id)}"${c.id === picked ? " selected" : ""}>${esc(c.name)}</option>`).join("")}</select></label>`;
+  }
+
   function openEdit(s) {
     const isNew = !s;
+    const pickedBefore = (() => { const r = s ? catOf(s) : null; return r && r.how === "picked" ? r.cat.id : ""; })();
     const dlg = openDialog(`<form class="lh-form" novalidate>
       <div class="lh-dialog-head"><h3>${isNew ? "Add a service" : "Edit service"}</h3><p>Use the name exactly as it is in Timely, so packages find its price.</p></div>
       <label class="lh-field"><span class="lh-label">Service name</span>
@@ -191,8 +250,7 @@ export async function mountServicePrices(container, { staff = null } = {}) {
       <div class="svp-two">
         <label class="lh-field"><span class="lh-label">Regular price (inc GST)</span>
           <span class="rf-money"><em>$</em><input class="fe-input" name="price" inputmode="decimal" value="${s ? round2(s.price).toFixed(2) : ""}" placeholder="0.00"></span></label>
-        <label class="lh-field"><span class="lh-label">Category <small>(optional)</small></span>
-          <input class="fe-input" name="category" maxlength="60" list="svp-cats" value="${esc(s ? s.category || "" : "")}" autocomplete="off"></label>
+        ${catFieldHtml(s)}
       </div>
       <datalist id="svp-cats">${cats().map((c) => `<option value="${esc(c)}">`).join("")}</datalist>
       <label class="lh-field"><span class="lh-label">Other names Timely uses for it <small>(one per line, optional)</small></span>
@@ -209,6 +267,15 @@ export async function mountServicePrices(container, { staff = null } = {}) {
     const f = dlg.querySelector("form");
     const err = f.querySelector(".lh-error");
     const say = (m) => { err.textContent = m; err.hidden = false; };
+    // What's saved in the price's own Category: the typed one, or (with Categories and rules) the category's name
+    const catText = (name, aliases) => {
+      if (f.elements.category) return clean(f.elements.category.value, 60);
+      const pick = f.elements.catId ? f.elements.catId.value : pickedBefore;
+      const c = pick ? tc.set.categories.find((x) => x.id === pick) : null;
+      if (c) return c.name;
+      const r = [name, ...aliases].map((n) => tc.auto(n, bookCat(n))).find((x) => x.cat);
+      return r ? r.cat.name : (s && s.category) || "";
+    };
     f.elements.name.focus();
     f.addEventListener("submit", async (e) => {
       e.preventDefault();
@@ -225,7 +292,7 @@ export async function mountServicePrices(container, { staff = null } = {}) {
       const history = Array.isArray(s && s.history) ? s.history.slice(-19) : [];
       if (!isNew && round2(s.price) !== price) history.push({ from: round2(s.price), to: price, at: new Date().toISOString(), by });
       const data = {
-        name, nameKey: key, category: clean(f.elements.category.value, 60), price, aliases, aliasKeys,
+        name, nameKey: key, category: catText(name, aliases), price, aliases, aliasKeys,
         note: String(f.elements.note.value || "").trim().slice(0, 300), active: isNew ? true : f.elements.active.checked, history,
         updatedAt: serverTimestamp(), updatedBy: by, updatedByUid: myUid(),
         ...(isNew ? { createdAt: serverTimestamp(), createdBy: by, createdByUid: myUid() } : {}),
@@ -235,8 +302,18 @@ export async function mountServicePrices(container, { staff = null } = {}) {
       btn.textContent = "Saving…";
       try {
         await setDoc(isNew ? doc(collection(db, COL)) : doc(db, COL, s.id), data, { merge: true });
+        // A different category: saved in Categories and rules, for the name and its other names
+        const pick = f.elements.catId ? f.elements.catId.value : pickedBefore;
+        let catMsg = "";
+        if (tc && pick !== pickedBefore) {
+          try { await setServiceCategory([name, ...aliases], pick, staff); }
+          catch (ex) {
+            console.error("Category not changed:", ex);
+            catMsg = ex && ex.code === "permission-denied" ? "only Admins can change categories." : (ex && ex.message) || "try again.";
+          }
+        }
         dlg.close();
-        showToast(isNew ? "Service added" : "Service saved");
+        showToast(catMsg ? `Price saved, but the category wasn't changed: ${catMsg}` : isNew ? "Service added" : "Service saved");
         await reload();
       } catch (ex) {
         console.error("Service not saved:", ex);
@@ -418,4 +495,13 @@ export async function mountServicePrices(container, { staff = null } = {}) {
 
   drawCats();
   drawTable();
+
+  // The appointment book can take a few seconds: categories that come from it fill in when it arrives
+  if (tc) {
+    bookState = "loading";
+    loadBookServices()
+      .then((b) => { bookCat = bookCategoryOf(b); bookState = "ok"; })
+      .catch((err) => { console.warn("Appointment book services not read:", err); bookState = "failed"; })
+      .finally(() => { if (root.isConnected) { drawCats(); drawTable(); } });
+  }
 }
