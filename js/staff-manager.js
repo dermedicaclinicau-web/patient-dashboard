@@ -160,10 +160,12 @@ export function mountStaffManager(container, { staff: me = null } = {}) {
   let dirty = false;    // role changes not saved yet
   let savedNames = roleNames;   // roles the server knows (used in the Edit staff window)
   let savedTicks = {};  // role access as saved on the server (the Edit window's "role default" uses this, not unsaved ticks)
-  const savedHas = (role, key) => /^admin$/i.test(role) || (savedTicks[role] || []).includes(key);
+  // Admins have everything, except the email ticks (notify.*): those only with Always allow on themselves
+  const isNotify = (key) => /^notify\./.test(key);
+  const savedHas = (role, key) => (/^admin$/i.test(role) && !isNotify(key)) || (savedTicks[role] || []).includes(key);
 
   const groups = () => [...new Set(catalogue.map((p) => p.group))];
-  const roleHas = (role, key) => /^admin$/i.test(role) || (roleTicks[role] || []).includes(key);
+  const roleHas = (role, key) => (/^admin$/i.test(role) && !isNotify(key)) || (roleTicks[role] || []).includes(key);
 
   function renderLock(locked) {
     $('[data-role="lock"]').innerHTML = locked
@@ -224,7 +226,9 @@ export function mountStaffManager(container, { staff: me = null } = {}) {
             <tr class="st-mgroup"><td colspan="${roleNames.length + 1}">${esc(g)}</td></tr>
             ${catalogue.filter((p) => p.group === g).map((p) => `
               <tr><td>${esc(p.label)}</td>${roleNames.map((r) => /^admin$/i.test(r)
-                ? '<td><input type="checkbox" checked disabled aria-label="Admins always have this" /></td>'
+                ? (isNotify(p.key)
+                  ? '<td><small class="muted" title="Set Always allow in an Admin\'s Edit window">Only if set</small></td>'
+                  : '<td><input type="checkbox" checked disabled aria-label="Admins always have this" /></td>')
                 : `<td><input type="checkbox" data-rrole="${esc(r)}" data-perm="${esc(p.key)}"${roleHas(r, p.key) ? " checked" : ""} aria-label="${esc(r)}: ${esc(p.label)}" /></td>`).join("")}</tr>`).join("")}`).join("")}
           </tbody>
         </table>
@@ -577,11 +581,23 @@ export function mountStaffManager(container, { staff: me = null } = {}) {
     const syncAccess = () => {
       const role = form.elements.role.value;
       const admin = /^admin$/i.test(role);
-      dlg.querySelector('[data-role="access"]').hidden = admin;
-      dlg.querySelector('[data-role="adminnote"]').hidden = !admin;
+      const note = dlg.querySelector('[data-role="adminnote"]');
+      note.hidden = !admin;
+      note.textContent = "Admins can do everything already. The only thing to set for them is which emails they get.";
+      // Admins: only the email rows
+      dlg.querySelectorAll("[data-accrow]").forEach((row) => {
+        row.style.display = admin && !isNotify(row.dataset.accrow) ? "none" : "";
+      });
+      dlg.querySelectorAll(".st-acc-group").forEach((g) => {
+        let el = g.nextElementSibling;
+        let any = false;
+        while (el && !el.classList.contains("st-acc-group")) { if (el.style.display !== "none") any = true; el = el.nextElementSibling; }
+        g.style.display = any ? "" : "none";
+      });
       let n = 0;
       dlg.querySelectorAll("[data-acc]").forEach((sel) => {
         const key = sel.dataset.acc;
+        if (admin && !isNotify(key)) return;   // not counted or shown for Admins
         const def = role ? savedHas(role, key) : false;
         const v = sel.value;
         const has = v === "allow" ? true : v === "deny" ? false : def;
