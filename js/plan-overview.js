@@ -176,6 +176,7 @@ export function createPlanOverview(el, ctx) {
     filter: "",   // List view: show one concern's treatments ("" = all)
     needOnly: false,   // List view: only the treatments that need someone
     needOpen: null,    // Details under the "need you" line (null = open by itself when it holds something the cards don't)
+    panel: null,       // the panel open inside a card: { key: "concernId|lineId", kind: "month" | "rebook", n, pick, note }
     wf: cleanWorkflow({}),
     view: (() => { try { return localStorage.getItem(VIEW_KEY) === "cal" ? "cal" : "list"; } catch { return "list"; } })(),
     calStart: addMonths(thisMonth(), -1),
@@ -312,6 +313,33 @@ export function createPlanOverview(el, ctx) {
       if (r && r.downtimeDays > best.days) best = { days: r.downtimeDays, note: r.downtimeNote };
     });
     return best;
+  }
+
+  // The "avoid downtime" event a session in month m would be too close to (dt = downtimeOf), or null
+  function clashAt(dt, m) {
+    if (!dt.days) return null;
+    return st.master.events.find((e) => e.avoidDowntime && MONTH_RE.test(e.month)
+      && (m === e.month || (m === addMonths(e.month, -1) && dt.days >= LONG_DOWNTIME))) || null;
+  }
+
+  // The best month for a session with none yet: the treatment's gap after the session before (else this month),
+  // never in the past, and stepping past months too close to a patient event. { month, after: the event it stepped past }
+  function suggestMonth(c, l, lt, n) {
+    const cur = thisMonth();
+    const prev = lt.slots.filter((x) => x.n < n && !["skipped", "waiting", "unscheduled"].includes(x.state)).pop();
+    const prevMonth = prev ? prev.month || String(prev.date || "").slice(0, 7) : "";
+    const gap = l.intervalWeeks ? Math.max(1, Math.round(l.intervalWeeks / 4.345)) : 1;
+    let month = MONTH_RE.test(prevMonth) ? addMonths(prevMonth, gap) : cur;
+    if (month < cur) month = cur;
+    const dt = downtimeOf(c, l);
+    let after = null;
+    for (let i = 0; i < 12; i++) {
+      const e = clashAt(dt, month);
+      if (!e) break;
+      after = e;
+      month = addMonths(month, 1);
+    }
+    return { month, after };
   }
 
   // Sessions with downtime in an "avoid downtime" event's month (or the month before, for longer downtime)
@@ -636,12 +664,15 @@ export function createPlanOverview(el, ctx) {
     const shown = firstWait ? lt.slots.filter((s) => s.state !== "waiting").concat(firstWait)
       : lt.total ? lt.slots : [...done.slice(-3), ...lt.slots.filter((s) => s.state !== "done")];
     const hidden = lt.slots.length - shown.length;
+    const sel = st.panel && st.panel.key === `${c.id}|${l.id}` ? st.panel.n : 0;
     const one = (s) => {
       const clash = clashes.has(`${c.id}|${l.id}|${s.n}`);
-      const t = `${slotText(lt, s)}${clash ? " · too close to a patient event" : ""}`;
+      // The next session with no month shows the suggested one ("Jan 2027?")
+      const sug = s.state === "unscheduled" && lt.next && lt.next.n === s.n ? suggestMonth(c, l, lt, s.n).month : "";
+      const t = `${slotText(lt, s)}${sug ? ` · suggested: ${monthLabel(sug)}` : ""}${clash ? " · too close to a patient event" : ""}`;
       return `<button type="button" class="tpx-s is-${s.state === "unscheduled" ? "none" : s.state}${s.manual ? " is-manual" : ""}${
-        clash ? " is-clash" : ""}" data-po="slot" ${attrs(c, l, s.n)} title="${esc(t)}" aria-label="${esc(t)}">`
-        + `<span class="tpx-c">${s.state === "done" ? TICK : s.n}</span><span class="tpx-sl">${esc(sessLabel(s))}</span></button>`;
+        clash ? " is-clash" : ""}${s.n === sel ? " is-sel" : ""}" data-po="slot" ${attrs(c, l, s.n)} title="${esc(t)}" aria-label="${esc(t)}">`
+        + `<span class="tpx-c">${s.state === "done" ? TICK : s.n}</span><span class="tpx-sl">${esc(sug ? `${monthLabel(sug)}?` : sessLabel(s))}</span></button>`;
     };
     return `<div class="tpx-sess">${hidden && !firstWait ? `<span class="tpx-s-more">+${hidden} earlier</span>` : ""}${
       shown.map(one).join('<span class="tpx-link" aria-hidden="true"></span>')}${
@@ -650,17 +681,21 @@ export function createPlanOverview(el, ctx) {
 
   // The one thing to do next for a treatment (or nothing)
   function actionHtml(c, l, lt, clashes, booking) {
+    const open = st.panel && st.panel.key === `${c.id}|${l.id}` ? st.panel.kind : "";
     const cl = clashOf(c, l, lt, clashes);
     if (cl) {
       return cl.s.state === "booked"
-        ? `<button type="button" class="tpx-act is-warn" data-po="ask-rebook" ${attrs(c, l, cl.s.n)} data-ev="${esc(cl.e.id)}">${
-          cl.s.asked ? "Ask to rebook again" : "Ask to rebook"}</button>`
+        ? `<button type="button" class="tpx-act is-warn${open === "rebook" ? " is-on" : ""}" data-po="panel" data-k="rebook" ${
+          attrs(c, l, cl.s.n)} aria-expanded="${open === "rebook"}">${cl.s.asked ? "Ask to rebook again" : "Ask to rebook"}</button>`
         : `<button type="button" class="tpx-act is-warn" data-po="clash-move" ${attrs(c, l, cl.s.n)} data-to="${esc(cl.to)}">Move to ${
           esc(monthLabel(cl.to))}</button>`;
     }
     const s = lt.next;
     if (!s || lt.complete) return "";
-    if (s.state === "unscheduled") return `<button type="button" class="tpx-act" data-po="slot" ${attrs(c, l, s.n)}>Choose a month</button>`;
+    if (s.state === "unscheduled") {
+      return `<button type="button" class="tpx-act${open === "month" ? " is-on" : ""}" data-po="panel" data-k="month" ${
+        attrs(c, l, s.n)} aria-expanded="${open === "month"}">Choose a month</button>`;
+    }
     if (!booking || !["due", "overdue", "planned"].includes(s.state)) return "";
     if (s.asked && s.state !== "overdue") return "";   // the "Reception asked" pill shows instead
     return `<button type="button" class="tpx-act${s.state === "overdue" ? " is-warn" : ""}" data-po="ask" ${attrs(c, l, s.n)}>${
@@ -717,8 +752,71 @@ export function createPlanOverview(el, ctx) {
       </div>
       ${sessionsHtml(c, l, lt, clashes)}
       ${pillsHtml(c, l, lt, clashes)}
+      ${st.panel && st.panel.key === `${c.id}|${l.id}` ? panelHtml(c, l, lt, clashes) : ""}
     </article>`;
   }
+  // The panel inside a card: choose a month for a session, or ask reception to rebook one too close to an event
+  function panelHtml(c, l, lt, clashes) {
+    const p = st.panel;
+    const s = lt.slots.find((x) => x.n === p.n);
+    if (!s) return "";
+    const a = attrs(c, l, s.n);
+    const cur = thisMonth();
+    const cancel = `<button type="button" class="lh-btn is-quiet" data-po="panel-x" ${a}>Cancel</button>`;
+
+    if (p.kind === "rebook") {
+      const cl = clashes.get(`${c.id}|${l.id}|${s.n}`);
+      if (!cl) return "";
+      const e = cl.e;
+      const early = addMonths(e.month, cl.dt.days >= LONG_DOWNTIME ? -2 : -1);
+      const after = addMonths(e.month, 1);
+      const opts = [
+        ...(early >= cur ? [[early, monthLabel(early), `Before ${e.name}`]] : []),
+        [after, monthLabel(after), `After ${e.name}`],
+        [addMonths(after, 1), monthLabel(addMonths(after, 1)), ""],
+        ["any", "Their choice", "Whatever suits them"],
+      ];
+      const pick = p.pick || cl.to;
+      return `<div class="tpx-panel">
+        <div class="tpx-panel-h">Ask reception to rebook session ${s.n}</div>
+        <p class="tpx-panel-why">It's booked for <b>${esc(dayLabel(s.date))}</b>. ${esc(l.treatment)} has ${cl.dt.days} day${
+          cl.dt.days === 1 ? "" : "s"} of downtime, and <b>${esc(e.name)}</b> is in ${esc(monthLabel(e.month))}. Suggest a new time:</p>
+        <div class="tpx-mchips">${opts.map(([m, label, sub]) => `<button type="button" class="tpx-mchip${m === pick ? " is-on" : ""}"
+          data-po="rb-pick" ${a} data-m="${esc(m)}" aria-pressed="${m === pick}"><b>${esc(label)}</b>${sub ? `<small>${esc(sub)}</small>` : ""}</button>`).join("")}</div>
+        <input class="fe-input" data-pnote maxlength="200" value="${esc(p.note)}" placeholder="Note for reception (optional)" aria-label="Note for reception" />
+        <div class="tpx-panel-acts">${cancel}
+          <button type="button" class="lh-btn is-primary" data-po="rb-send" ${a} data-ev="${esc(e.id)}" data-m="${esc(pick)}">${ICON_SEND}<span>Ask reception</span></button></div>
+      </div>`;
+    }
+
+    // Choose a month: the next six (moved along when the suggestion is further out), the suggested one marked
+    const sug = suggestMonth(c, l, lt, s.n);
+    const dt = downtimeOf(c, l);
+    const start = sug.month >= addMonths(cur, 6) ? addMonths(sug.month, -2) : cur;
+    const months = Array.from({ length: 6 }, (_, i) => addMonths(start, i));
+    const later = laterOpen(lt, s.n);
+    const chip = (m) => {
+      const e = clashAt(dt, m);
+      const ev = st.master.events.find((y) => y.month === m);
+      const tag = m === sug.month ? "Suggested" : e ? `Too close to ${e.name}` : m === s.month ? "Planned now" : ev ? `★ ${ev.name}` : "";
+      return `<button type="button" class="tpx-mchip${m === sug.month ? " is-sug" : ""}${e ? " is-clash" : ""}" data-po="pm" ${a} data-m="${m}">
+        <b>${esc(monthLabel(m))}</b>${tag ? `<small>${esc(tag)}</small>` : ""}</button>`;
+    };
+    const why = sug.after
+      ? `${monthLabel(sug.month)} is suggested so the ${dt.days} day${dt.days === 1 ? "" : "s"} of downtime is clear of ${sug.after.name}. ` : "";
+    return `<div class="tpx-panel">
+      <div class="tpx-panel-h">${s.month ? "Move" : "Choose a month for"} session ${s.n}${lt.total ? ` of ${lt.total}` : ""}</div>
+      <p class="tpx-panel-why">${esc(why)}Tap a month to plan it.</p>
+      <div class="tpx-mchips">${months.map(chip).join("")}</div>
+      <div class="tpx-pother"><span>Another month</span>
+        <input type="month" class="fe-input" data-pmonth min="${cur}" aria-label="Another month" />
+        <button type="button" class="lh-btn" data-po="pm-other" ${a}>Plan it</button></div>
+      ${later.length ? `<label class="fe-check"><input type="checkbox" data-pkeep checked /> Move the ${later.length} later session${
+        later.length === 1 ? "" : "s"} with it (keeps the gaps)</label>` : ""}
+      <div class="tpx-panel-acts">${cancel}</div>
+    </div>`;
+  }
+
   function eventsHtml(m) {
     const list = m.events.slice().sort((a, b) => a.month.localeCompare(b.month));
     if (!list.length) {
@@ -881,9 +979,11 @@ export function createPlanOverview(el, ctx) {
   }
   /* ---------- Saving: every change is a new version ---------- */
 
-  async function commit(mutate, action, summary) {
+  // opts: { say: the words on the Undo bar, flash: "concernId|lineId" to highlight, undo: false for no Undo }
+  async function commit(mutate, action, summary, opts = {}) {
     const m = st.master;
-    const next = JSON.parse(JSON.stringify({ status: m.status, concerns: m.concerns, events: m.events }));
+    const before = JSON.parse(JSON.stringify({ status: m.status, concerns: m.concerns, events: m.events }));
+    const next = JSON.parse(JSON.stringify(before));
     mutate(next);
     st.busy = true;
     el.classList.add("is-busy");
@@ -891,6 +991,10 @@ export function createPlanOverview(el, ctx) {
       await saveMasterPlan(patient, next, { action, summary, expectedVersion: m.version, opId: newId() }, staff);
       await load();
       flashSaved();
+      if (opts.flash) flashCard(opts.flash);
+      if (opts.undo !== false) {
+        offerUndo(before, opts.say || [action, summary && String(summary).length <= 70 ? summary : ""].filter(Boolean).join(" · "), opts.flash);
+      }
       return true;
     } catch (err) {
       console.error("Plan change failed:", err);
@@ -903,6 +1007,50 @@ export function createPlanOverview(el, ctx) {
       st.busy = false;
       el.classList.remove("is-busy");
     }
+  }
+
+  // The card that was just changed lights up
+  function flashCard(key) {
+    const card = el.querySelector(`[data-card="${CSS.escape(key)}"]`);
+    if (!card) return;
+    card.classList.remove("is-flash");
+    void card.offsetWidth;   // restarts the animation
+    card.classList.add("is-flash");
+    setTimeout(() => card.classList.remove("is-flash"), 1500);
+  }
+
+  // Undo: a bar at the bottom for 8 seconds after each change. Undo puts the plan back as it was,
+  // unless it has changed since (someone else saved), so their change is never lost.
+  let undo = null;   // { el, timer, before, say, flash, version }
+  function clearUndo() {
+    if (!undo) return;
+    clearTimeout(undo.timer);
+    undo.el.remove();
+    undo = null;
+  }
+  function offerUndo(before, say, flash) {
+    clearUndo();
+    const bar = document.createElement("div");
+    bar.className = "tpx-ub";
+    bar.setAttribute("role", "status");
+    bar.innerHTML = `${TICK}<span title="${esc(say)}">${esc(say)}</span>
+      <button type="button" data-undo>Undo</button><button type="button" class="tpx-ub-x" aria-label="Close">×</button>`;
+    document.body.appendChild(bar);
+    undo = { el: bar, timer: setTimeout(clearUndo, 8000), before, say, flash, version: st.master ? st.master.version : 0 };
+    bar.addEventListener("click", (e) => {
+      if (e.target.closest("[data-undo]")) runUndo();
+      else if (e.target.closest(".tpx-ub-x")) clearUndo();
+    });
+  }
+  async function runUndo() {
+    const u = undo;
+    if (!u || st.busy) return;
+    clearUndo();
+    if (!st.master || st.master.version !== u.version) {
+      showToast("The plan has changed since then, so that can't be undone here.");
+      return;
+    }
+    if (await commit((p) => Object.assign(p, u.before), "Undid a change", u.say, { undo: false, flash: u.flash })) showToast("Undone");
   }
 
   // The "Saved …" line lights up for a moment after each change
@@ -1326,8 +1474,9 @@ export function createPlanOverview(el, ctx) {
         if (keepGaps) { if (own && shift) setOv(p, c.id, l.id, String(x.n), { month: addMonths(own, shift) }); }
         else setOv(p, c.id, l.id, String(x.n), { month: x.month });
       });
-    }, `Moved a session to ${monthLabel(toMonth)}`,
-    `${l.treatment}, session ${n}${later.length ? (keepGaps ? `, and the ${later.length} after it` : ", later sessions kept in place") : ""}`);
+    }, `${s.month ? "Moved" : "Planned"} a session ${s.month ? "to" : "for"} ${monthLabel(toMonth)}`,
+    `${l.treatment}, session ${n}${later.length ? (keepGaps ? `, and the ${later.length} after it` : ", later sessions kept in place") : ""}`,
+    { say: `${l.treatment}: session ${n} ${s.month ? "moved to" : "planned for"} ${monthLabel(toMonth)}`, flash: `${c.id}|${l.id}` });
   }
 
   /* ---------- Ask reception to book (a reminder on the patient) ---------- */
@@ -1359,9 +1508,40 @@ export function createPlanOverview(el, ctx) {
     }
     st.busy = false;
     await commit((p) => setOv(p, c.id, l.id, String(n), { asked: { at: new Date().toISOString(), by: (staff && staff.name) || "" } }),
-      rebookNote ? "Asked reception to rebook" : "Asked reception to book", text);
+      rebookNote ? "Asked reception to rebook" : "Asked reception to book", text, { undo: false, flash: `${c.id}|${l.id}` });
     showToast("Reminder added for reception");
     if (ctx.onReminder) ctx.onReminder();
+  }
+
+  /* ---------- The panel inside a card ---------- */
+
+  function togglePanel(c, l, n, kind) {
+    const key = `${c.id}|${l.id}`;
+    st.panel = st.panel && st.panel.key === key && st.panel.kind === kind ? null : { key, kind, n, pick: "", note: "" };
+    draw();
+    const box = st.panel && el.querySelector(`[data-card="${CSS.escape(key)}"] .tpx-panel`);
+    if (!box) return;
+    box.scrollIntoView({ block: "nearest", behavior: "smooth" });
+    const first = box.querySelector(".tpx-mchip.is-sug, .tpx-mchip.is-on, .tpx-mchip");
+    if (first) first.focus({ preventScroll: true });
+  }
+
+  async function planFromPanel(c, l, n, month) {
+    const box = el.querySelector("[data-pkeep]");
+    const keep = !box || box.checked;
+    st.panel = null;
+    if (!(await moveSlot(c, l, n, month, keep))) draw();   // same month: just closes the panel
+  }
+
+  function sendRebook(c, l, n, evId, def) {
+    const ev = st.master.events.find((x) => x.id === evId);
+    const pick = (st.panel && st.panel.pick) || def;
+    const note = ((st.panel && st.panel.note) || "").trim();
+    st.panel = null;
+    draw();
+    const why = ev ? `It's too close to ${ev.name} (${monthLabel(ev.month)}), so it needs a new date.` : "It needs a new date.";
+    const when = pick === "any" || !MONTH_RE.test(pick) ? "Any time that suits the patient." : `Suggested: ${monthLabel(pick)}.`;
+    askReception(c, l, n, `${why} ${when}${note ? ` ${note}` : ""}`);
   }
 
   /* ---------- One session ---------- */
@@ -1849,6 +2029,15 @@ export function createPlanOverview(el, ctx) {
     else if (d.po === "slot" && l) slotDialog(c, l, Number(d.n));
     else if (d.po === "ask" && l) askReception(c, l, Number(d.n));
     else if (d.po === "clash-move" && l) moveSlot(c, l, Number(d.n), d.to, true);
+    else if (d.po === "panel" && l) togglePanel(c, l, Number(d.n), d.k);
+    else if (d.po === "panel-x") { st.panel = null; draw(); }
+    else if (d.po === "pm" && l) planFromPanel(c, l, Number(d.n), d.m);
+    else if (d.po === "pm-other" && l) {
+      const v = (el.querySelector("[data-pmonth]") || {}).value || "";
+      if (!MONTH_RE.test(v)) showToast("Choose a month first."); else planFromPanel(c, l, Number(d.n), v);
+    }
+    else if (d.po === "rb-pick" && st.panel) { st.panel.pick = d.m; draw(); }
+    else if (d.po === "rb-send" && l) sendRebook(c, l, Number(d.n), d.ev, d.m);
     else if (d.po === "ask-rebook" && l) {
       const ev = st.master.events.find((x) => x.id === d.ev);
       askReception(c, l, Number(d.n), ev ? `It's too close to ${ev.name} (${monthLabel(ev.month)}), so it needs a new date.` : "It needs a new date.");
@@ -1861,6 +2050,18 @@ export function createPlanOverview(el, ctx) {
     st.view = t.value === "cal" ? "cal" : "list";
     try { localStorage.setItem(VIEW_KEY, st.view); } catch { /* not essential */ }
     draw();
+  });
+
+  el.addEventListener("input", (e) => {
+    if (e.target.matches("[data-pnote]") && st.panel) st.panel.note = e.target.value;
+  });
+  el.addEventListener("keydown", (e) => {
+    if (e.key !== "Escape" || !st.panel) return;
+    const key = st.panel.key;
+    st.panel = null;
+    draw();
+    const btn = el.querySelector(`[data-card="${CSS.escape(key)}"] .tpx-act`);
+    if (btn) btn.focus();
   });
 
   // Live: a plan saved somewhere else (the consultation notes in another tab, another staff member)
@@ -1881,6 +2082,7 @@ export function createPlanOverview(el, ctx) {
     setTimeout(() => {
       if (el.isConnected) return;
       clearTimeout(liveTimer);
+      clearUndo();
       stopLive();
       window.removeEventListener("hashchange", off);
     }, 0);

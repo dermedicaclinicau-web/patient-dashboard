@@ -20,6 +20,14 @@ const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "
 const ACTIVE = ["active", "maintenance"];
 const EMAIL_RE = /^[^\s@,;<>]+@[^\s@,;<>]+\.[^\s@,;<>]+$/;
 const HEX = /^#[0-9a-f]{6}$/i;
+const SVG = (p) => `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${p}</svg>`;
+const I_PRINT = SVG('<path d="M6 9V2h12v7"/><path d="M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2"/><rect x="6" y="14" width="12" height="8"/>');
+const I_MAIL = SVG('<rect x="3" y="5" width="18" height="14" rx="2"/><path d="M3 7l9 6 9-6"/>');
+const I_DOWN = SVG('<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="M7 10l5 5 5-5"/><path d="M12 15V3"/>');
+const I_PALETTE = SVG('<circle cx="13.5" cy="6.5" r="1"/><circle cx="17.5" cy="10.5" r="1"/><circle cx="8.5" cy="7.5" r="1"/><circle cx="6.5" cy="12.5" r="1"/><path d="M12 2a10 10 0 0 0 0 20c.9 0 1.6-.7 1.6-1.6 0-.4-.2-.8-.4-1.1-.3-.3-.4-.7-.4-1.1 0-.9.7-1.6 1.6-1.6H16a6 6 0 0 0 6-6c0-4.9-4.5-8.6-10-8.6z"/>');
+const I_EYE = SVG('<path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/>');
+const I_X = SVG('<path d="M18 6L6 18M6 6l12 12"/>');
+const I_CHEV = SVG('<path d="M6 9l6 6 6-6"/>');
 
 // Merge tags, the same ones as Form Builder: {Patient name}, {First name}, {Today}, {Record date}, {My name}…
 // A tag that isn't known is left as typed.
@@ -396,74 +404,104 @@ export async function openPlanDocument({ patient, master, track, labelOf, staff,
     s.sentAt ? new Date(s.sentAt).toLocaleDateString("en-AU", { day: "numeric", month: "short", year: "numeric" }) : ""}${s.sentBy ? ` by ${s.sentBy}` : ""}`);
 
 
+  const first = String(patient.name || "").trim().split(/\s+/)[0] || "the patient";
+  const onFileTo = String(patient.email || "").trim();
+  const quoteShort = (q) => { const m = String(q || "").match(/\$\s?[\d,]+(?:\.\d{2})?/); return m ? m[0].replace(/\s/g, "") : ""; };
   const dlg = document.createElement("dialog");
-  dlg.className = "lh-dialog pd-dlg";
+  dlg.className = "lh-dialog pdx-dlg";
   dlg.innerHTML = `
-    <form class="pd-grid" novalidate>
-      <div class="pd-opts">
-        <div class="lh-dialog-head"><h3>Print or email the treatment plan</h3>
-          <p>Choose what to include. Clinicians' notes and treatments that aren't going ahead are never included.</p></div>
-        <div class="pd-cons">${all.length ? wf.phases.map((ph) => {
-          const list = all.filter((x) => x.ph.id === ph.id);
-          return list.length ? `<div class="pd-con"><strong class="pd-con-name">${esc(shortPhase(ph.name))}</strong>
-            ${list.map((x) => `<label class="fe-check pd-line"><input type="checkbox" data-line="${esc(x.l.id)}"${pick.lines.has(x.l.id) ? " checked" : ""} />
-              ${esc(x.l.treatment)} <small class="muted">${esc(labelOf(x.c.key).label)}</small></label>`).join("")}</div>` : "";
-        }).join("") : '<p class="tb-none">There are no treatments going ahead in this plan.</p>'}</div>
-        <label class="lh-field"><span class="lh-label">Message to the patient (optional)</span>
-          <textarea name="message" rows="3" maxlength="1500" placeholder="A personal note, shown near the top"></textarea></label>
-        <details class="pd-design">
-          <summary>Design</summary>
-          <p class="fe-note">Changes here are saved as the clinic's default for every patient. <span data-role="saved"></span></p>
-          <label class="lh-field"><span class="lh-label">Page design</span>
-            <select class="fb-select" data-d="formId">
-              <option value="">Standard design</option>
-              ${forms.map((t) => `<option value="${esc(t.id)}"${d.formId === t.id ? " selected" : ""}>${esc(t.name)} (${esc(categoryLabel(t.category))})</option>`).join("")}
-              ${d.formId && !forms.some((t) => t.id === d.formId) ? `<option value="${esc(d.formId)}" selected>A form that isn't published now</option>` : ""}
-            </select></label>
-          <div class="pd-tpl" data-role="tplhelp" hidden>
-            <p class="fe-note">This page comes from Form Builder. In a Text block, put these on their own line:
-              <code>{Plan treatments}</code> <code>{Plan concerns}</code> <code>{Plan timeline}</code> <code>{Plan message}</code>.
-              <code>{First name}</code>, <code>{Patient name}</code> and <code>{Today}</code> work too.</p>
-            <div class="pd-add">
-              <a class="lh-btn" data-role="tpledit" target="_blank" rel="noopener">Edit in Form Builder</a>
-              <button type="button" class="lh-btn" data-tplreload>Reload the design</button>
+    <form class="pdx" novalidate>
+      <header class="pdx-head">
+        <span class="pdx-head-ic">${I_PRINT}</span>
+        <div class="pdx-head-t"><h3>Print or email the treatment plan</h3>
+          <p>${esc(patient.name || "Patient")} · clinicians' notes and treatments that aren't going ahead are never included</p></div>
+        <button type="button" class="pdx-x" data-act="close" aria-label="Close">${I_X}</button>
+      </header>
+      <div class="pdx-body">
+        <div class="pdx-side">
+          <div class="pdx-scroll">
+            <section class="pdx-sec">
+              <p class="pdx-lab">What to include</p>
+              ${all.length ? `<div class="pdx-groups">${wf.phases.map((ph) => {
+                const list = all.filter((x) => x.ph.id === ph.id);
+                if (!list.length) return "";
+                return `<div class="pdx-grp" style="--p:${esc(ph.colour || "#0f766e")}">
+                  <label class="pdx-gh"><input type="checkbox" data-phase="${esc(ph.id)}" aria-label="Include everything in ${esc(shortPhase(ph.name))}" />
+                    <span>${esc(shortPhase(ph.name))}</span>${ph.tracked ? "" : '<em class="pdx-wait">Not scheduled yet</em>'}
+                    <small data-role="gcount"></small></label>
+                  ${list.map((x) => {
+                    const k = labelOf(x.c.key);
+                    const q = quoteOf(x.c, x.l);
+                    return `<label class="pdx-row">
+                      <input type="checkbox" data-line="${esc(x.l.id)}"${pick.lines.has(x.l.id) ? " checked" : ""} />
+                      <span class="pdx-dot" style="--c:${esc(k.colour || "#94a3b8")}"></span>
+                      <span class="pdx-nm">${esc(x.l.treatment)}<small>${esc(k.label)}</small></span>
+                      ${q ? `<span class="pdx-pr" title="${esc(q)}">${esc(quoteShort(q) || q)}</span>` : ""}</label>`;
+                  }).join("")}
+                </div>`;
+              }).join("")}</div>` : '<p class="tb-none">There are no treatments going ahead in this plan.</p>'}
+            </section>
+            <label class="pdx-sec pdx-msg"><span class="pdx-lab">Message to ${esc(first)} (optional)</span>
+              <textarea name="message" rows="3" maxlength="1500" placeholder="A personal note, shown near the top of the plan"></textarea></label>
+            <details class="pd-design pdx-design">
+              <summary><span class="pdx-design-ic">${I_PALETTE}</span>
+                <span class="pdx-design-t"><b>Design</b><small>Page layout, font, colour and quotes</small></span>${I_CHEV}</summary>
+              <div class="pdx-design-body">
+                <p class="fe-note">Changes here are saved as the clinic's default for every patient. <span data-role="saved"></span></p>
+                <label class="lh-field"><span class="lh-label">Page design</span>
+                  <select class="fb-select" data-d="formId">
+                    <option value="">Standard design</option>
+                    ${forms.map((t) => `<option value="${esc(t.id)}"${d.formId === t.id ? " selected" : ""}>${esc(t.name)} (${esc(categoryLabel(t.category))})</option>`).join("")}
+                    ${d.formId && !forms.some((t) => t.id === d.formId) ? `<option value="${esc(d.formId)}" selected>A form that isn't published now</option>` : ""}
+                  </select></label>
+                <div class="pd-tpl" data-role="tplhelp" hidden>
+                  <p class="fe-note">This page comes from Form Builder. In a Text block, put these on their own line:
+                    <code>{Plan treatments}</code> <code>{Plan concerns}</code> <code>{Plan timeline}</code> <code>{Plan message}</code>.
+                    <code>{First name}</code>, <code>{Patient name}</code> and <code>{Today}</code> work too.</p>
+                  <div class="pd-add">
+                    <a class="lh-btn" data-role="tpledit" target="_blank" rel="noopener">Edit in Form Builder</a>
+                    <button type="button" class="lh-btn" data-tplreload>Reload the design</button>
+                  </div>
+                  <p class="fe-note fe-bad" data-role="tplmsg"></p>
+                </div>
+                <div class="pd-d3">
+                  <label class="lh-field"><span class="lh-label">Font</span>
+                    <select class="fb-select" data-d="font">${Object.entries(DOC_FONTS).map(([k, v]) =>
+                      `<option value="${k}"${d.font === k ? " selected" : ""}>${v[0]}</option>`).join("")}</select></label>
+                  <label class="lh-field"><span class="lh-label">Text size</span>
+                    <select class="fb-select" data-d="fontSize">${[[11, "Small"], [12, "Smaller"], [13, "Normal"], [14, "Large"], [15, "Larger"], [16, "Largest"]].map(([n, t]) =>
+                      `<option value="${n}"${Number(d.fontSize) === n ? " selected" : ""}>${t}</option>`).join("")}</select></label>
+                  <label class="lh-field"><span class="lh-label">Colour</span><input type="color" data-d="colour" value="${esc(d.colour)}" /></label>
+                </div>
+                <label class="fe-check"><input type="checkbox" data-d="showPrices"${d.showPrices ? " checked" : ""} /> Show quotes on the copy</label>
+                <div class="pdx-std" data-role="std">
+                  <button type="button" class="lh-btn" data-act="design">Edit the page layout</button>
+                  <p class="fe-note">Add headings, text, pictures and the plan's parts, and arrange them on the page.</p>
+                  <div hidden><div data-role="addblock"></div><div data-role="blocks"></div></div>
+                </div>
+              </div>
+            </details>
+            ${lastSent.length ? `<p class="pd-last"><b>Last sent</b><br>${lastSent.map(esc).join("<br>")}</p>` : ""}
+          </div>
+          <footer class="pdx-foot">
+            <div class="pdx-tot"><span data-role="count"></span><span data-role="total"></span></div>
+            <p class="lh-error" role="alert" hidden></p>
+            <div class="pdx-two">
+              <button type="button" class="lh-btn" data-act="download">${I_DOWN}<span>Download PDF</span></button>
+              <button type="button" class="lh-btn" data-act="print">${I_PRINT}<span>Send to printer</span></button>
             </div>
-            <p class="fe-note fe-bad" data-role="tplmsg"></p>
-          </div>
-          <div class="pd-d3">
-            <label class="lh-field"><span class="lh-label">Font</span>
-              <select class="fb-select" data-d="font">${Object.entries(DOC_FONTS).map(([k, v]) =>
-                `<option value="${k}"${d.font === k ? " selected" : ""}>${v[0]}</option>`).join("")}</select></label>
-            <label class="lh-field"><span class="lh-label">Text size</span>
-              <select class="fb-select" data-d="fontSize">${[[11, "Small"], [12, "Smaller"], [13, "Normal"], [14, "Large"], [15, "Larger"], [16, "Largest"]].map(([n, t]) =>
-                `<option value="${n}"${Number(d.fontSize) === n ? " selected" : ""}>${t}</option>`).join("")}</select></label>
-            <label class="lh-field"><span class="lh-label">Colour</span><input type="color" data-d="colour" value="${esc(d.colour)}" /></label>
-          </div>
-          <label class="fe-check"><input type="checkbox" data-d="showPrices"${d.showPrices ? " checked" : ""} /> Show quotes</label>
-          <div data-role="std">
-            <div class="pd-add"><button type="button" class="lh-btn is-primary" data-act="design">Edit the page design</button></div>
-            <p class="fe-note">Add headings, text, pictures and the plan's parts, and arrange them on the page.</p>
-            <div hidden><div data-role="addblock"></div><div data-role="blocks"></div></div>
-          </div>
-          <p class="lh-label pd-blk-title">Insert a tag into the text you're editing</p>
-          <div class="pd-tags">${["{Patient name}", "{First name}", "{Date of birth}", "{Patient ID}", "{Today}", "{My name}"].map((t) =>
-            `<button type="button" class="pd-tagchip" data-tagins="${esc(t)}">${esc(t)}</button>`).join("")}</div>
-          <p class="lh-label pd-blk-title">What's on the page, top to bottom</p>
-          <div data-role="blocks"></div>
-          </div>
-        </details>
-        
-        ${lastSent.length ? `<p class="pd-last">Last sent: ${lastSent.map(esc).join("<br>")}</p>` : ""}
-        <div class="pd-acts">
-          <button type="button" class="lh-btn" data-act="download">Download PDF</button>
-          <button type="button" class="lh-btn" data-act="print">Send to printer</button>
-          <button type="button" class="lh-btn is-primary" data-act="email-open">Email to patient</button>
+            <button type="button" class="lh-btn is-primary pdx-email" data-act="email-open">${I_MAIL}<span>Email to patient</span></button>
+            <p class="pdx-to${onFileTo ? "" : " is-warn"}">${onFileTo ? `Goes to ${esc(onFileTo)}. You can check it before it sends.`
+              : "No email on this patient's record. You can type one in."}</p>
+            <button type="button" class="lh-btn pdx-pvbtn" data-act="pv">${I_EYE}<span>Preview</span></button>
+          </footer>
         </div>
-
-        <p class="lh-error" role="alert" hidden></p>
-        <div class="lh-actions"><button type="button" class="lh-btn is-quiet" data-act="close">Close</button></div>
+        <div class="pdx-pv">
+          <div class="pdx-pv-bar"><span>${I_EYE}Preview</span><small data-role="pvnote">A4</small>
+            <button type="button" class="lh-btn is-quiet pdx-back" data-act="pv">Back to options</button></div>
+          <div class="pdx-pv-stage"><div class="pd-page" data-role="preview"></div></div>
+        </div>
       </div>
-      <div class="pd-preview"><div class="pd-page" data-role="preview"></div></div>
     </form>`;
   document.body.appendChild(dlg);
   dlg.showModal();
@@ -471,6 +509,42 @@ export async function openPlanDocument({ patient, master, track, labelOf, staff,
   const form = dlg.querySelector("form");
   const err = dlg.querySelector(".lh-error");
   const preview = dlg.querySelector('[data-role="preview"]');
+
+  // Ticks, counts and the quoted total for what's ticked (the same total the copy shows)
+  const countEl = dlg.querySelector('[data-role="count"]');
+  const totalEl = dlg.querySelector('[data-role="total"]');
+  function syncPick() {
+    dlg.querySelectorAll("[data-phase]").forEach((box) => {
+      const ids = all.filter((x) => x.ph.id === box.dataset.phase).map((x) => x.l.id);
+      const n = ids.filter((id) => pick.lines.has(id)).length;
+      box.checked = n > 0 && n === ids.length;
+      box.indeterminate = n > 0 && n < ids.length;
+      const grp = box.closest(".pdx-grp");
+      grp.querySelector('[data-role="gcount"]').textContent = `${n} of ${ids.length}`;
+      grp.classList.toggle("is-none", !n);
+    });
+    dlg.querySelectorAll("[data-line]").forEach((b) => { b.checked = pick.lines.has(b.dataset.line); });
+    const picked = all.filter((x) => pick.lines.has(x.l.id));
+    countEl.textContent = picked.length ? `${picked.length} of ${all.length} treatment${all.length === 1 ? "" : "s"} included` : "Nothing ticked yet";
+    const t = quoteTotal(picked.map((x) => quoteOf(x.c, x.l)));
+    totalEl.innerHTML = t ? `<small>${d.showPrices ? "Quoted" : "Quoted, not on the copy"}</small> <b>${esc(money(t))}</b>` : "";
+  }
+  syncPick();
+
+  // The A4 page is shrunk to fit the space beside the options
+  const stage = dlg.querySelector(".pdx-pv-stage");
+  const pvNote = dlg.querySelector('[data-role="pvnote"]');
+  function fit() {
+    const w = stage.clientWidth - 48;
+    if (w <= 0) return;
+    const s = Math.max(0.4, Math.min(1, w / 800));
+    preview.style.zoom = s;
+    pvNote.textContent = `A4 · ${Math.round(s * 100)}% · updates as you change things`;
+  }
+  const ro = typeof ResizeObserver === "function" ? new ResizeObserver(fit) : null;
+  if (ro) ro.observe(stage);
+  fit();
+  dlg.addEventListener("close", () => { if (ro) ro.disconnect(); });
 
   const savedNote = dlg.querySelector('[data-role="saved"]');
   let busy = false;
@@ -579,8 +653,6 @@ export async function openPlanDocument({ patient, master, track, labelOf, staff,
   };
 
   const design = dlg.querySelector(".pd-design");
-  // The window is wider while the designer is open
-  design.addEventListener("toggle", () => dlg.classList.toggle("is-designing", design.open));
   // Clicking a tag mustn't move the cursor out of the text
   design.addEventListener("mousedown", (e) => { if (e.target.closest("[data-tagins]")) e.preventDefault(); });
 
@@ -650,13 +722,21 @@ export async function openPlanDocument({ patient, master, track, labelOf, staff,
     const key = t.dataset.d;
     if (!key) return;
     d[key] = t.type === "checkbox" ? t.checked : key === "fontSize" ? Number(t.value) : t.value;
+    if (key === "showPrices") syncPick();
     if (key === "formId") { syncDesign(); loadTpl().then(() => { syncDesign(); draw(); }); }
     touched();
   });
   form.addEventListener("change", (e) => {
     const t = e.target;
-    if (!t.dataset.line) return;
-    if (t.checked) pick.lines.add(t.dataset.line); else pick.lines.delete(t.dataset.line);
+    if (t.dataset.phase) {
+      all.filter((x) => x.ph.id === t.dataset.phase).forEach((x) => {
+        if (t.checked) pick.lines.add(x.l.id); else pick.lines.delete(x.l.id);
+      });
+    } else if (t.dataset.line) {
+      if (t.checked) pick.lines.add(t.dataset.line); else pick.lines.delete(t.dataset.line);
+    } else return;
+    if (!nothing()) err.hidden = true;
+    syncPick();
     draw();
   });
 
@@ -668,7 +748,7 @@ export async function openPlanDocument({ patient, master, track, labelOf, staff,
     if (nothing()) { fail("Tick at least one treatment to include."); return; }
     err.hidden = true;
     busy = true;
-    const was = btn.textContent;
+    const was = btn.innerHTML;
     btn.disabled = true;
     btn.textContent = label;
     try {
@@ -678,7 +758,7 @@ export async function openPlanDocument({ patient, master, track, labelOf, staff,
       fail(SEND_ERRORS[ex && ex.code] || (ex && ex.message && !ex.code ? ex.message : "Couldn't send. Try again."));
     } finally {
       busy = false;
-      if (btn.isConnected) { btn.disabled = false; btn.textContent = was; }
+      if (btn.isConnected) { btn.disabled = false; btn.innerHTML = was; }
     }
   }
 
@@ -781,6 +861,7 @@ export async function openPlanDocument({ patient, master, track, labelOf, staff,
     const act = b.dataset.act;
     if (act === "close") { if (!busy) dlg.close(); return; }
     if (act === "email-open") { openEmail(); return; }
+    if (act === "pv") { dlg.classList.toggle("is-pv"); fit(); return; }
     if (act === "design") {
       openPlanDesigner({
         d, images, staff,
@@ -789,6 +870,7 @@ export async function openPlanDocument({ patient, master, track, labelOf, staff,
         onClose: () => {
           const sp = dlg.querySelector('[data-d="showPrices"]');
           if (sp) sp.checked = !!d.showPrices;   // the Quote column can be switched in the designer too
+          syncPick();
           draw();
         },
       });
