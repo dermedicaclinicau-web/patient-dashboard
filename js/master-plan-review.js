@@ -160,7 +160,14 @@ export async function openPlanReview({ patient, consult, recordId = "", recordDa
       </div>
     </div>`);
 
+  // "Close" when there's nothing to save; "Update master plan" once there's something (e.g. an event is added)
+  function syncBtn() {
+    const sb = form.querySelector('[type="submit"]');
+    if (!sb || sb.disabled) return;
+    sb.textContent = !toApply && !evs.some((x) => x.on) ? "Close" : master ? "Update master plan" : "Create master plan";
+  }
   function drawEvents() {
+    syncBtn();
     evBox.innerHTML = evs.length ? evs.map(evRowHtml).join("")
       : '<p class="mp-ev-none">No patient events from this consultation.</p>';
     const name = evBox.querySelector('[data-evf="name"]');
@@ -236,7 +243,7 @@ export async function openPlanReview({ patient, consult, recordId = "", recordDa
   // Choosing a concern for an uncategorised one ticks it
   form.addEventListener("change", (e) => {
     const on = e.target.closest("[data-evon]");
-    if (on) { const ev = evs.find((x) => x.id === on.dataset.evon); if (ev) ev.on = on.checked; return; }
+    if (on) { const ev = evs.find((x) => x.id === on.dataset.evon); if (ev) ev.on = on.checked; syncBtn(); return; }
     const sel = e.target.closest("[data-cat]");
     if (sel && sel.value) form.querySelector(`[name="pick"][value="${sel.dataset.cat}"]`).checked = true;
   });
@@ -273,7 +280,12 @@ export async function openPlanReview({ patient, consult, recordId = "", recordDa
       const free = master.concerns.filter((c) => c.key === p.key && !used.has(c.id));
       if (free.length === 1) { p.targetId = free[0].id; used.add(free[0].id); }
     });
-    if (!picks.length && !evPicks.length) { err.textContent = "Tick at least one thing to apply."; err.hidden = false; return; }
+    if (!picks.length && !evPicks.length) {
+      if (!toApply) { dlg.close(); return; }   // nothing new in this consultation: the button just closes
+      err.textContent = "Tick at least one thing to apply.";
+      err.hidden = false;
+      return;
+    }
 
     const added = picks.filter((p) => !p.targetId).length;
     const changed = picks.length - added;
