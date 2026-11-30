@@ -2,6 +2,8 @@
 // Read only. Sorting happens in the Scan Inbox; the files stay in Google Drive → Other scans → [kind].
 // Apps Script: action "scanInbox", ops "dockets", "docketFile" and "docketThumbs" (ScanInbox.gs).
 import { callApi } from "./appointments.js";
+import { db } from "./firebase-config.js";
+import { collection, getDocs, query, where } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
 
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 const api = (op, body = {}) => callApi({ action: "scanInbox", op, ...body });
@@ -12,6 +14,31 @@ const monthName = (m) => { const [y, mo] = m.split("-").map(Number); return new 
 const dayOf = (d) => (KEY_RE.test(d.date) ? d.date : d.createdKey || "");   // the date on the docket, else the day it was scanned
 const keptText = (d) => (!d.keptBy ? "" : d.keptBy === "Scan Inbox" ? "kept by itself" : `kept by ${d.keptBy}`);
 const SEARCH = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>';
+// Delivery dockets saved by the Scanner (Firestore "scans", kind "docket"): every past one, and each new one once it's saved
+const SCAN_KIND = { id: "scanner", name: "Scanned in the portal" };
+const SCAN_STATUS = { received: "Received", linked: "Not received yet", unlinked: "No order linked", transferred: "Moved to the Shelf" };
+async function scanDockets() {
+  const snap = await getDocs(query(collection(db, "scans"), where("kind", "==", "docket")));
+  return snap.docs.map((d) => ({ id: d.id, ...d.data() })).filter((s) => s.status !== "deleted").map((s) => {
+    const moved = s.status === "transferred";
+    const lines = (Array.isArray(s.lines) ? s.lines : []).filter((l) => !l.skip).map((l) => ({
+      name: String(l.productName || l.text || "Not matched"), qty: Number(l.qty) || 0, unit: String(l.unit || ""),
+      batch: String(l.batch || ""), expiry: String(l.expiry || ""), extra: !!l.extra,
+    }));
+    return {
+      id: `scan:${s.id}`, src: "scan", kind: SCAN_KIND.id, kindName: SCAN_KIND.name,
+      date: KEY_RE.test(s.docketDate || "") ? s.docketDate : "", createdKey: String(s.dateKey || ""),
+      supplier: moved ? "Internal transfer" : String(s.supplierName || s.supplierRead || ""),
+      docNo: String(s.docketNumber || ""),
+      title: moved ? "JT storage → Shelf" : s.poNumber ? `Order ${s.poNumber}` : "",
+      notes: String(s.note || ""), keptBy: "", by: String(s.by || ""), status: String(s.status || ""),
+      poId: String(s.poId || ""), poNumber: String(s.poNumber || ""),
+      receivedBy: String(s.receivedBy || ""), receivedAt: String(s.receivedAt || ""),
+      photo: s.photo && s.photo.url ? s.photo : null, lines,
+      find: [s.poNumber, s.poNumberRead, s.receivedBy, s.by, ...lines.map((l) => l.name)].filter(Boolean).join(" "),
+    };
+  });
+}
 const DOC = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6"/><path d="M8 13h8"/><path d="M8 17h5"/></svg>';
 
 export async function renderDockets(body, { canScanInbox = false } = {}) {
@@ -20,37 +47,45 @@ export async function renderDockets(body, { canScanInbox = false } = {}) {
   box.className = "dk";
   box.innerHTML = '<div class="skeleton" style="height:280px;border-radius:14px"></div>';
   body.replaceChildren(box);
-  const st = { data: null, err: "", q: "", month: "", kind: "" };
+  const st = { data: null, err: "", q: "", month: "", kind: "", scans: [], scanErr: "" };
   const thumbs = new Map();
   let thumbBusy = false;
 
   async function load() {
-    try {
-      const res = await api("dockets");
-      if (!box.isConnected) return;
-      if (res && res.problem) st.err = res.problem;
-      else { st.data = res; st.err = ""; }
-    } catch (err) {
-      console.error("Dockets not loaded:", err);
-      if (!box.isConnected) return;
-      st.err = /FORBIDDEN/.test(String((err && err.message) || err))
-        ? "Ask an Admin to check your Inventory access in Staff." : "Couldn't load the dockets. Check your connection and try again.";
-    }
+    const [drive, scans] = await Promise.all([
+      api("dockets").then((res) => ({ res })).catch((err) => ({ err })),
+      scanDockets().then((list) => ({ list })).catch((err) => ({ err })),
+    ]);
+    if (!box.isConnected) return;
+    st.scans = scans.list || [];
+    st.scans.forEach((d) => thumbs.set(d.id, d.photo ? d.photo.url : ""));   // their photo is the picture
+    st.scanErr = !scans.err ? ""
+      : scans.err.code === "permission-denied" ? "The dockets saved by the Scanner can't be shown: your access doesn't include reading scans."
+      : "The dockets saved by the Scanner didn't load. Check your connection.";
+    if (scans.err) console.warn("Scanner dockets not loaded:", scans.err);
+    if (drive.err) {
+      console.error("Dockets not loaded:", drive.err);
+      st.err = /FORBIDDEN/.test(String((drive.err && drive.err.message) || drive.err))
+        ? "Ask an Admin to check your Inventory access in Staff." : "Couldn't load the Scan Inbox dockets. Check your connection and try again.";
+    } else if (drive.res && drive.res.problem) st.err = drive.res.problem;
+    else { st.data = drive.res; st.err = ""; }
     draw();
   }
-
-  const all = () => (st.data && st.data.dockets) || [];
-  const kinds = () => (st.data && st.data.kinds) || [];
+  
+  const all = () => [...((st.data && st.data.dockets) || []), ...st.scans]
+    .sort((a, b) => dayOf(b).localeCompare(dayOf(a)));
+  const kinds = () => [...((st.data && st.data.kinds) || []), ...(st.scans.length ? [SCAN_KIND] : [])];
   const shown = () => {
     const q = st.q.trim().toLowerCase();
     return all().filter((d) => (!st.month || dayOf(d).startsWith(st.month)) && (!st.kind || d.kind === st.kind)
-      && (!q || `${d.supplier} ${d.docNo} ${d.title} ${d.notes} ${d.kindName}`.toLowerCase().includes(q)));
+      && (!q || `${d.supplier} ${d.docNo} ${d.title} ${d.notes} ${d.kindName} ${d.find || ""}`.toLowerCase().includes(q)));
   };
 
   function rowHtml(d) {
     const t = thumbs.get(d.id);
     const sub = [d.docNo && `No. ${d.docNo}`, d.supplier && d.title && d.title !== d.supplier ? d.title : "",
-      kinds().length > 1 ? d.kindName : "", keptText(d)].filter(Boolean);
+      kinds().length > 1 ? d.kindName : "", d.src === "scan" ? SCAN_STATUS[d.status] || "" : "",
+      d.src === "scan" ? (d.by ? `scanned by ${d.by}` : "") : keptText(d)].filter(Boolean);
     return `<button type="button" class="dk-row" data-dk-open="${esc(d.id)}">
       <span class="dk-th" data-dk-thumb="${esc(d.id)}">${t ? `<img alt="" src="${esc(t)}">` : DOC}</span>
       <span class="dk-date">${esc(niceDate(dayOf(d)))}${d.date ? "" : "<small>scanned</small>"}</span>
@@ -70,7 +105,7 @@ export async function renderDockets(body, { canScanInbox = false } = {}) {
 
   function draw() {
     if (!box.isConnected) return;
-    if (st.err && !st.data) { box.innerHTML = `<div class="tm-empty is-error">${esc(st.err)}</div>`; return; }
+    if (st.err && !st.data && !st.scans.length) { box.innerHTML = `<div class="tm-empty is-error">${esc(st.err)}</div>`; return; }
     if (!kinds().length) {
       box.innerHTML = `<div class="tm-empty"><strong>No dockets here yet.</strong><br>In the Scan Inbox, keep delivery dockets as their own kind of scan.
         Then an Admin turns on <strong>Show in Inventory → Dockets</strong> for that kind in Scan Inbox → Settings.</div>`;
@@ -81,6 +116,8 @@ export async function renderDockets(body, { canScanInbox = false } = {}) {
     box.innerHTML = `
       ${waiting ? `<div class="dk-wait"><span><strong>${waiting}</strong> ${waiting === 1 ? "docket is" : "dockets are"} waiting in the Scan Inbox to be checked.</span>
         ${canScanInbox ? '<a href="#/scan-inbox/all">Open the Scan Inbox</a>' : "<span>They show here once someone keeps them.</span>"}</div>` : ""}
+      ${st.scanErr ? `<div class="dk-wait"><span>${esc(st.scanErr)}</span></div>` : ""}
+      ${st.err && !st.data ? `<div class="dk-wait"><span>${esc(st.err)} Showing the Scanner's dockets only.</span></div>` : ""}
       <div class="inv-tools">
         <label class="ib-search inv-find">${SEARCH}<input type="search" data-dk-f="q" placeholder="Search supplier or docket number" value="${esc(st.q)}" aria-label="Search dockets" /></label>
         <select class="fb-select" data-dk-f="month" aria-label="Month"><option value="">Any month</option>${months.map((m) =>
@@ -112,9 +149,49 @@ export async function renderDockets(body, { canScanInbox = false } = {}) {
     loadThumbs();
   }
 
+  // A docket saved by the Scanner: its photo, where the stock went, and the lines read from it
+  function openScanDocket(d) {
+    const where = d.status === "received" ? `Received${d.poNumber ? ` against ${d.poNumber}` : ""}`
+      : d.status === "transferred" ? "Moved from JT storage to the Shelf"
+      : d.status === "linked" ? `Linked to ${d.poNumber || "an order"}, not received yet` : "Not linked to an order";
+    const at = d.receivedAt ? new Date(d.receivedAt) : null;
+    const atText = at && !isNaN(at) ? at.toLocaleString("en-AU", { day: "numeric", month: "short", year: "numeric", hour: "numeric", minute: "2-digit" }) : "";
+    const dlg = document.createElement("dialog");
+    dlg.className = "lh-dialog dk-dlg";
+    dlg.setAttribute("aria-label", "Docket");
+    dlg.innerHTML = `<div class="dk-dlg-h">
+        <div><h3>${esc(d.supplier || "Delivery docket")}</h3>
+          <p>${esc([d.docNo && `No. ${d.docNo}`, d.date && `Dated ${niceDate(d.date)}`, d.createdKey && `Scanned ${niceDate(d.createdKey)}`,
+            d.by && `by ${d.by}`].filter(Boolean).join(" · "))}</p></div>
+        <div class="dk-dlg-acts">
+          ${d.poId ? `<a class="lh-btn" href="#/inventory/po/${encodeURIComponent(d.poId)}" data-dk-x>Open ${esc(d.poNumber || "the order")}</a>` : ""}
+          ${d.photo ? `<a class="lh-btn" href="${esc(d.photo.url)}" target="_blank" rel="noopener">Open photo</a>` : ""}
+          <button type="button" class="ib-tool" data-dk-x aria-label="Close" title="Close">×</button></div></div>
+      <div class="dk-view" data-dk-role="view">${d.photo
+        ? `<img alt="The docket" src="${esc(d.photo.url)}" title="Tap to zoom">`
+        : '<p class="dk-msg">No photo was saved with this docket.</p>'}</div>
+      <div class="dk-scan-info">
+        <p><strong>${esc(where)}</strong>${d.receivedBy ? ` · ${d.status === "transferred" ? "moved" : "received"} by ${esc(d.receivedBy)}` : ""}${
+          atText ? `, ${esc(atText)}` : ""}</p>
+        ${d.lines.length ? `<table class="dk-lines"><thead><tr><th>Product</th><th>Qty</th><th>Batch</th><th>Expiry</th></tr></thead><tbody>${
+          d.lines.map((l) => `<tr><td>${esc(l.name)}${l.extra ? ' <span class="dk-st">Extra</span>' : ""}</td>
+            <td>${esc(String(l.qty))}${l.unit ? ` ${esc(l.unit)}` : ""}</td><td>${esc(l.batch || "—")}</td>
+            <td>${esc(niceDate(l.expiry) || "—")}</td></tr>`).join("")}</tbody></table>` : ""}
+        ${d.notes ? `<p>${esc(d.notes)}</p>` : ""}
+      </div>`;
+    document.body.appendChild(dlg);
+    const close = () => { if (dlg.open) dlg.close(); dlg.remove(); };
+    dlg.addEventListener("cancel", (e) => { e.preventDefault(); close(); });
+    dlg.addEventListener("click", (e) => { if (e.target.closest("[data-dk-x]")) close(); });
+    const img = dlg.querySelector(".dk-view img");
+    if (img) img.addEventListener("click", () => dlg.querySelector(".dk-view").classList.toggle("is-zoom"));
+    dlg.showModal();
+  }
+
   async function openDocket(id) {
     const d = all().find((x) => x.id === id);
     if (!d) return;
+    if (d.src === "scan") { openScanDocket(d); return; }
     const dlg = document.createElement("dialog");
     dlg.className = "lh-dialog dk-dlg";
     dlg.setAttribute("aria-label", "Docket");
@@ -198,6 +275,12 @@ function injectCss() {
 .dk-view iframe{width:100%;height:100%;border:0;background:#fff}
 .dk-msg{color:#cbd5e1;padding:20px;text-align:center;font-size:14px}
 .dk-notes{margin:0;padding:10px 18px;border-top:1px solid #e5e7eb;font-size:13px;color:#475569}
+.dk-scan-info{max-height:38%;overflow:auto;padding:10px 18px;border-top:1px solid #e5e7eb;font-size:13px;color:#334155}
+.dk-scan-info p{margin:0 0 8px}
+.dk-lines{width:100%;border-collapse:collapse;font-size:12.5px}
+.dk-lines th,.dk-lines td{text-align:left;padding:4px 8px;border-top:1px solid #eef0f3}
+.dk-lines th{color:#64748b;font-weight:600;border-top:0}
+.dk-st{display:inline-block;padding:1px 8px;border-radius:999px;font-size:11px;background:#fef3c7;color:#92400e}
 .dk-spin{width:18px;height:18px;border:2px solid #334155;border-top-color:#5eead4;border-radius:50%;animation:dkspin .8s linear infinite}
 @keyframes dkspin{to{transform:rotate(360deg)}}
 @media (max-width:640px){.dk-row{grid-template-columns:44px 72px minmax(0,1fr);gap:10px}.dk-go{display:none}
