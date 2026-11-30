@@ -259,7 +259,7 @@ export function mountScanner(container, { staff = null, kindPicker = true } = {}
     booking: null, patient: null, pickPatient: false, shooting: false,
     kind: KINDS.some(([k]) => k === savedKind) ? savedKind : KINDS[0][0],
     pages: [], pageUrls: [],                      // docket pages taken so far
-    auto: app || readLocal(AUTO_KEY) === "1",   // always on in the Scan app
+    auto: !app && readLocal(AUTO_KEY) === "1",   // the Scan app never takes photos by itself: staff tap Take photo
     pendingInfo: null, readThisSession: false,    // an unfinished scan from before
     today: null, todayAt: 0, todayOpen: false,    // today's scans
     step: 0, busyT0: 0, secTimer: 0,              // progress while reading
