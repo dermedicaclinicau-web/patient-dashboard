@@ -5,7 +5,8 @@ import { callApi } from "./appointments.js";
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 const can = (staff, p) => !!staff && (/^admin$/i.test(String(staff.role || "")) || (Array.isArray(staff.perms) && staff.perms.includes(p)));
 const PERIODS = [["30", "Last 30 days"], ["90", "Last 3 months"], ["180", "Last 6 months"], ["365", "Last 12 months"], ["custom", "Choose dates…"]];
-const VIA = [["call", "Phone call"], ["reply", "Replied to a text"], ["text", "Text"], ["email", "Email"], ["self", "No contact needed"]];
+const VIA = [["call", "Phone call"], ["reply", "They replied to a message"], ["text", "Text"], ["email", "Email"],
+  ["chat", "Chat (Messenger, Instagram, website)"], ["self", "No contact needed"]];
 const TRIES = [["t0", "Without a phone call"], ["t1", "On the 1st call"], ["t2", "On the 2nd call"], ["t3", "After 3 or more calls"]];
 const WAIT = [["early", "Before they were due"], ["w1", "Within a week of being due"], ["m1", "8 to 30 days"],
   ["m3", "1 to 3 months"], ["later", "Over 3 months"]];
@@ -134,10 +135,10 @@ export function mountRecallResults(container, { staff = null } = {}) {
 
     const teamHtml = d.people.length
       ? `<div class="rr-scroll"><table class="rr-table">
-        <thead><tr><th>Team member</th><th class="n">Calls</th><th class="n">Texts</th><th class="n">Emails</th>
+        <thead><tr><th>Team member</th><th class="n">Calls</th><th class="n">Texts</th><th class="n">Emails</th><th class="n">Chats</th>
           <th class="n">Bookings</th><th class="n">Calls per booking</th></tr></thead>
         <tbody>${d.people.map((p) => `<tr><td>${esc(p.name)}</td><td class="n">${num(p.calls)}</td><td class="n">${num(p.texts)}</td>
-          <td class="n">${num(p.emails)}</td><td class="n"><b>${num(p.booked)}</b></td>
+          <td class="n">${num(p.emails)}</td><td class="n">${num(p.chats)}</td><td class="n"><b>${num(p.booked)}</b></td>
           <td class="n">${p.booked ? (p.calls / p.booked).toFixed(1) : "–"}</td></tr>`).join("")}</tbody></table></div>
         ${f.booked ? `<p class="rr-help-line">The Recall flow booked ${num(f.noCall)} more on its own.</p>` : ""}`
       : '<p class="rc-empty">Nobody on the team has worked these cards yet.</p>';

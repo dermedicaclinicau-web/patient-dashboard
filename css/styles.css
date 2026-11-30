@@ -15219,3 +15219,27 @@ dialog.msx .msx-sel { width: 100%; min-height: 0; height: 36px; padding: 0 .45re
 .cs-leftsum b { color: #0f172a; font-weight: 600; }
 .cs-leftsum.is-low b { color: #b45309; }
 .cs-leftsum.is-zero b { color: #64748b; }
+
+/* ---------- Recall: how they were reached (Phone · Text · Email · Chat) ---------- */
+.rc-via { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: .4rem; margin: .25rem 0 .35rem; }
+.rc-via-b { position: relative; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: .2rem;
+  min-height: 58px; padding: .45rem .3rem; border: 1.5px solid #e2e8f0; border-radius: 12px; background: #fff; color: #475569;
+  font: inherit; font-size: .82rem; font-weight: 600; cursor: pointer; transition: border-color .15s, background .15s, color .15s; }
+.rc-via-b svg { width: 18px; height: 18px; }
+.rc-via-b:hover { border-color: #94a3b8; }
+.rc-via-b.is-on { border-color: #0f766e; background: #f0fdfa; color: #0f766e; box-shadow: 0 0 0 3px rgba(15, 118, 110, .12); }
+.rc-via-b kbd { position: absolute; top: 4px; right: 5px; padding: 0 .25rem; border: 1px solid #e2e8f0; border-radius: 4px;
+  background: #fff; color: #94a3b8; font-family: inherit; font-size: .62rem; line-height: 1.4; }
+.rc-via-b.is-on kbd { border-color: #99f6e4; color: #0f766e; }
+.rc-via-hint { margin: 0 0 .6rem; color: #64748b; font-size: .78rem; line-height: 1.4; }
+.rc-tiles.is-3 .rc-tile.is-good { grid-column: 1 / -1; }
+
+.rc-reach { display: inline-flex; align-items: center; gap: .3rem; flex-shrink: 0; }
+.rc-reach-i { display: inline-flex; align-items: center; gap: .15rem; padding: .1rem .4rem .1rem .3rem; border-radius: 999px;
+  background: #f1f5f9; color: #475569; font-size: .74rem; font-weight: 600; }
+.rc-reach-i svg { width: 13px; height: 13px; }
+.rc-reach-i.is-phone { background: #f0fdfa; color: #0f766e; }
+.rc-reach-i.is-text { background: #eff6ff; color: #1d4ed8; }
+.rc-reach-i.is-email { background: #f5f3ff; color: #6d28d9; }
+.rc-reach-i.is-chat { background: #fffbeb; color: #b45309; }
+@media (max-width: 480px) { .rc-reach { display: none; } }

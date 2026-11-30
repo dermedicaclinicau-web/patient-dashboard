@@ -26,6 +26,20 @@ const OUTCOMES = [["no_answer", "No answer"], ["voicemail", "Left voicemail"], [
 const LABEL = Object.fromEntries(OUTCOMES);
 // The answers to "What happened?" [outcome, label, key]. A text sent with the Text button logs itself.
 const TILES = [["no_answer", "No answer", "N"], ["voicemail", "Left voicemail", "V"], ["spoke", "Spoke to them", "S"], ["booked", "Booked", "B"]];
+// Text, email or chat: the same keys (N = no response, S = got through, B = booked)
+const TILES_MSG = [["no_answer", "No reply yet", "N"], ["spoke", "They replied", "S"], ["booked", "Booked", "B"]];
+const tilesFor = (via) => (via && via !== "phone" ? TILES_MSG : TILES);
+const VIA_WORD = { text: ["Texted", "by text"], email: ["Emailed", "by email"], chat: ["Messaged on chat", "on chat"] };
+const outcomeLabel = (k, via) => {
+  const w = VIA_WORD[via];
+  if (!w) return LABEL[k] || "";
+  return k === "booked" ? `Booked ${w[1]}` : k === "spoke" ? `Replied ${w[1]}` : `${w[0]} · no reply yet`;
+};
+const VIA_HINT = {
+  text: "A text you sent yourself, e.g. from your mobile or the Textmagic website. The Text button above logs its own texts.",
+  email: "An email you sent from your own inbox. The Email button above logs its own emails.",
+  chat: "Facebook, Instagram, WhatsApp or the website chat.",
+};
 const MISSED = new Set(["no_answer", "voicemail"]);
 const GROUPS = [["just", "Just due · last 30 days", (d) => d <= 30], ["over", "Overdue · 1 to 6 months", (d) => d > 30 && d <= 182],
   ["lapsed", "Lapsed · over 6 months", (d) => d > 182]];
@@ -40,7 +54,8 @@ const SPEND_OPTS = [["", "Any"], ["platinum", "Platinum"], ["gold", "Gold"], ["s
 const money = (n) => `$${Math.round(Number(n) || 0).toLocaleString("en-AU")}`;
 const PICKS = [["Tomorrow", (t) => addDays(t, 1)], ["Next week", (t) => addDays(t, 7)],
   ["2 weeks", (t) => addDays(t, 14)], ["1 month", (t) => addMonths(t, 1)]];
-const SESSION_KEYS = [["N", "No answer"], ["V", "Voicemail"], ["S", "Spoke"], ["B", "Booked"], ["C", "Call"],
+const SESSION_KEYS = [["1–4", "Phone · Text · Email · Chat"], ["N", "No answer / no reply"], ["V", "Voicemail"],
+  ["S", "Spoke / replied"], ["B", "Booked"], ["C", "Call"],
   ["T", "Send the offered text"], ["U", "Undo"], ["↓", "Skip"], ["↑", "Previous"], ["Esc", "Pause"]];
 
 const REPLY_TAG = { yes: "Wants to book", stop: "Opted out", other: "Replied" };
@@ -85,12 +100,51 @@ const I = {
   pause: svg('<rect x="6" y="4" width="4" height="16"/><rect x="14" y="4" width="4" height="16"/>'),
   next: svg('<polyline points="9 6 15 12 9 18"/>'),
   prev: svg('<polyline points="15 6 9 12 15 18"/>'),
+  chats: svg('<path d="M14 9a2 2 0 0 1-2 2H6l-3 3V4a2 2 0 0 1 2-2h7a2 2 0 0 1 2 2z"/><path d="M18 9h2a2 2 0 0 1 2 2v11l-3-3h-6a2 2 0 0 1-2-2v-1"/>'),
 };
 const TILE_ICON = { no_answer: I.phoneOff, voicemail: I.voicemail, spoke: I.chat, booked: I.cal };
+const TILE_ICON_MSG = { no_answer: I.clock, spoke: I.reply, booked: I.cal };
+const tileIcon = (k, via) => (via && via !== "phone" ? TILE_ICON_MSG : TILE_ICON)[k] || "";
+const VIAS = [["phone", "Phone", I.phone], ["text", "Text", I.msg], ["email", "Email", I.mail], ["chat", "Chat", I.chats]];
+const REACH = [["phone", I.phone, "call"], ["text", I.msg, "text"], ["email", I.mail, "email"], ["chat", I.chats, "chat"]];
+const PHONE_OUT = /^(No answer|Left voicemail|Spoke to them|Booked)$/;
+// Which way a History line reached them ("" = not a contact from us)
+function channelOf(l) {
+  const w = String((l && l.what) || ""), k = l && l.kind;
+  if (k === "contact") return /^They replied/.test(w) ? "" : String(l.via || "");
+  if (k === "call") return w === "Sent a text" ? "text" : PHONE_OUT.test(w) ? "phone" : "";
+  if (k === "text" || (k === "flow" && /^Text sent/.test(w))) return "text";
+  if (k === "email" || (k === "flow" && /^Email sent/.test(w))) return "email";
+  return "";
+}
+function contactCounts(c) {
+  const n = { phone: 0, text: 0, email: 0, chat: 0 };
+  c.log.forEach((l) => { const ch = channelOf(l); if (ch in n) n[ch]++; });
+  return n;
+}
+function reachHtml(c) {
+  const n = contactCounts(c);
+  const bits = REACH.filter(([k]) => n[k]);
+  if (!bits.length) return "";
+  const title = bits.map(([k, , w]) => plural(n[k], w)).join(" · ");
+  return `<span class="rc-reach" title="Contacted so far: ${esc(title)}">${bits.map(([k, ic]) =>
+    `<span class="rc-reach-i is-${k}">${ic}<b>${n[k]}</b></span>`).join("")}</span>`;
+}
+function contactText(c) {
+  const n = contactCounts(c);
+  const bits = REACH.filter(([k]) => n[k]).map(([k, , w]) => plural(n[k], w));
+  return bits.length ? bits.join(" · ") : "Not yet";
+}
+function lastContactText(c) {
+  const l = c.log.slice().reverse().find((x) => channelOf(x));
+  if (!l) return "Not yet";
+  const what = String(l.what || "").replace(/ · waiting to hear back$/, ", no reply yet").slice(0, 60);
+  return `${what} · ${dayOf(l.at)}${l.byUid ? (l.by ? ` · ${first(l.by)}` : "") : " · automatic"}`;
+}
 const histIcon = (w) => {
   const s = String(w || "").toLowerCase();
   return /repl/.test(s) ? I.reply : /voicemail/.test(s) ? I.voicemail : /no answer/.test(s) ? I.phoneOff
-    : /spoke/.test(s) ? I.chat : /book/.test(s) ? I.cal : /email/.test(s) ? I.mail : /text|sms/.test(s) ? I.msg
+    : /spoke/.test(s) ? I.chat : /book/.test(s) ? I.cal : /chat/.test(s) ? I.chats : /email/.test(s) ? I.mail : /text|sms/.test(s) ? I.msg
     : /given|assign|shared/.test(s) ? I.user : /stop|close|pause/.test(s) ? I.ban : /call back/.test(s) ? I.clock : I.dot;
 };
 
@@ -139,7 +193,7 @@ const isMobile = (m) => /^04\d{8}$/.test(telOf(m));
 const me = () => (auth.currentUser && auth.currentUser.uid) || "";
 const can = (_staff, p) => canPerm(p);   // from the login token (perms.js), so role ticks count too
 const nameKey = (s) => String(s || "").toLowerCase().replace(/[^a-z0-9' -]/g, " ").replace(/\s+/g, " ").trim(); // same as recallKeys_
-const blank = () => ({ note: "", remind: "", reason: "", until: "", sms: null, smsKey: "main", all: null, holdUntil: "", holdWhy: "" });
+const blank = () => ({ note: "", remind: "", reason: "", until: "", sms: null, smsKey: "main", all: null, holdUntil: "", holdWhy: "", via: "phone" });
 // "Stop all their recalls" starts ticked for reasons about the person, not one treatment
 const allDefault = (r) => !!r && (r.dnc || /moved|pregnan|breastfeed|passed|deceased/i.test(r.label));
 const errText = (err, fallback) => (err && err.code === "permission-denied"
@@ -471,7 +525,7 @@ export function mountRecall(container, { staff = null } = {}) {
       waiting: countOf([...tabBase("waiting"), ...cat, ...lvc]),
       later: countOf([...tabBase("later"), ...cat, ...lvc]),
       booked: countOf([...tabBase("booked"), ...cat, ...lvc]),
-      logged: countOf([where("lastCallBy", "==", uid), where("lastCallDay", "==", t)]),
+      logged: countOf([where("lastContactBy", "==", uid), where("lastContactDay", "==", t)]),
       replies: countOf([...mine, where("replyOpen", "==", true)]),
       callBacks: countOf([...mine, where("callBackDue", ">", ""), where("callBackDue", "<=", t), orderBy("callBackDue")]),
       bookedMonth: countOf([where("bookedAt", ">=", keyDate(`${t.slice(0, 8)}01`).toISOString())]),
@@ -542,8 +596,8 @@ export function mountRecall(container, { staff = null } = {}) {
     const replies = mine ? mine.rows.filter((c) => c.replyOpen).length : counts.replies;
     const cbs = mine ? callBacks(mine.rows).length : counts.callBacks;
     $("stats").innerHTML = `
-      <button type="button" class="rc-stat2" data-go="mine"><strong>${v(done)}<em>/${target}</em></strong>
-        <span class="rc-stat2-txt"><small>Called today</small><span class="rc-prog"><i style="width:${pct}%"></i></span></span></button>
+      <button type="button" class="rc-stat2" data-go="mine" title="Patients you called, texted, emailed or chatted with today"><strong>${v(done)}<em>/${target}</em></strong>
+        <span class="rc-stat2-txt"><small>Contacted today</small><span class="rc-prog"><i style="width:${pct}%"></i></span></span></button>
       <button type="button" class="rc-stat2${replies ? " is-accent" : ""}" data-go="replies"><strong>${v(replies)}</strong>
         <span class="rc-stat2-txt"><small>Replies waiting</small></span></button>
       <button type="button" class="rc-stat2${cbs ? " is-warn" : ""}" data-go="callbacks"><strong>${v(cbs)}</strong>
@@ -636,8 +690,7 @@ export function mountRecall(container, { staff = null } = {}) {
       c.lastStaff ? esc(`last with ${c.lastStaff}`) : "",
       c.nextAppt && c.status === "open" && c.nextAppt >= t ? `<span class="rc-appt">Appt ${esc(short(c.nextAppt))}</span>` : ""]
       .filter(Boolean).join(" · ");
-    const side = [c.attempts ? `${c.attempts} tr${c.attempts === 1 ? "y" : "ies"}` : "",
-      c.assignedToId && c.assignedToId !== me() ? first(c.assignedToName) : ""].filter(Boolean).join(" · ");
+    const side = c.assignedToId && c.assignedToId !== me() ? first(c.assignedToName) : "";
     const sv = busyLabel(c.id);
     const onCall = call && call.id === c.id;
     const tag = sv ? `<span class="rc-tag is-saving">${esc(sv)}…</span>`
@@ -669,6 +722,7 @@ export function mountRecall(container, { staff = null } = {}) {
           : c.smsStop ? ` <span class="rc-dnc is-sms" title="${esc(smsStopText(c))}">No texts</span>` : ""}</strong><small>${meta}</small>${
           tagChipsHtml(c.tags, tagLib, { max: 3, cls: "is-row" })}</span>
         ${tag}
+        ${reachHtml(c)}
         ${side ? `<span class="rc-side">${esc(side)}</span>` : ""}
         ${contact}
       </div>`;
@@ -805,13 +859,11 @@ export function mountRecall(container, { staff = null } = {}) {
         : c.smsStop ? `<div class="rc-dnc-note is-sms"><strong>No texts</strong> · ${esc(smsStopText(c))}</div>` : "");
   }
   function ctxHtml(c, t) {
-    const lastCall = c.log.slice().reverse().find((l) => /no answer|voicemail|spoke|booked/i.test(String(l.what || "")));
     const items = [
       ["Last visit", c.lastVisit ? `${nice(c.lastVisit)}${c.lastStaff ? ` with ${c.lastStaff}` : ""}` : "Not known"],
       ["Had", c.lastServices.join(", ") || "–"],
-      ["Calls so far", c.attempts ? `${c.attempts}${lastCall ? ` · ${String(lastCall.what).toLowerCase()} ${dayOf(lastCall.at)}` : ""}` : "None yet"],
-      ["Last text", c.smsStop ? `Opted out${c.lastTextAt ? ` · last texted ${dayOf(c.lastTextAt)}` : ""}`
-        : c.lastTextAt ? `${dayOf(c.lastTextAt)}${c.texts > 1 ? ` · ${c.texts} so far` : ""}` : "None yet"],
+      ["Contacted so far", contactText(c)],
+      ["Last contact", lastContactText(c)],
       ["Upcoming", c.nextAppt && c.nextAppt >= t ? short(c.nextAppt) : "Nothing booked"],
       ["Due", nice(c.dueDate) || "–"],
       ...(c.spendAll || c.spendTier ? [["Spent", showMoney
@@ -857,6 +909,13 @@ export function mountRecall(container, { staff = null } = {}) {
         <span class="rc-oncall-t" data-role="callTime">${clock(Date.now() - call.start)}</span></div>
       ${withSub ? `<p class="rc-oncall-sub">${esc(sub)}</p>` : ""}`;
   }
+  function viaHtml() {
+    return `<div class="rc-ask">How did you reach them?</div>
+      <div class="rc-via" role="radiogroup" aria-label="How did you reach them?">${VIAS.map(([k, l, ic], i) =>
+        `<button type="button" class="rc-via-b${draft.via === k ? " is-on" : ""}" data-via="${k}" role="radio" aria-checked="${draft.via === k}">
+          ${ic}<span>${esc(l)}</span><kbd>${i + 1}</kbd></button>`).join("")}</div>
+      ${VIA_HINT[draft.via] ? `<p class="rc-via-hint">${esc(VIA_HINT[draft.via])}</p>` : ""}`;
+  }
   function workHtml(c, t, inSession) {
     if (c.status === "closed") {
       return `<div class="rc-state">Closed: ${esc(c.closeReason)}${c.closedBy ? ` · ${esc(c.closedBy)}` : ""}${c.closedAt ? ` · ${esc(when(c.closedAt))}` : ""}</div>
@@ -869,11 +928,13 @@ export function mountRecall(container, { staff = null } = {}) {
         <button type="button" class="lh-btn" data-act="reopen">Not booked after all</button>`;
     }
     const onCall = !!(call && call.id === c.id);
+    const via = onCall ? "phone" : draft.via || "phone";
     const ownDate = !!draft.remind && !PICKS.some(([, fn]) => fn(t) === draft.remind);   // picked from the calendar
     return `
+      ${onCall ? "" : viaHtml()}
       <div class="rc-ask">${onCall ? "How did it go?" : "What happened?"}</div>
-      <div class="rc-tiles">${TILES.map(([k, l, key]) => `<button type="button" class="rc-tile${k === "booked" ? " is-good" : ""}" data-out="${k}">
-        ${TILE_ICON[k]}<span>${esc(l)}</span><kbd>${key}</kbd></button>`).join("")}</div>
+      <div class="rc-tiles${via === "phone" ? "" : " is-3"}">${tilesFor(via).map(([k, l, key]) => `<button type="button" class="rc-tile${k === "booked" ? " is-good" : ""}" data-out="${k}">
+        ${tileIcon(k, via)}<span>${esc(l)}</span><kbd>${key}</kbd></button>`).join("")}</div>
       <textarea class="fe-input rc-note" data-role="note" rows="2" maxlength="1000"
         placeholder="Add a note or call-back first if you like, then tap what happened">${esc(draft.note)}</textarea>
       <div class="rc-cb"><small class="rc-cb-lbl">Call back</small><div class="rc-cb-picks">${PICKS.map(([l, fn], i) =>
@@ -992,7 +1053,7 @@ export function mountRecall(container, { staff = null } = {}) {
         ${/^https:\/\/mail\.google\.com\//.test(String(x.link || "")) ? `<a class="rc-tl-open" href="${esc(x.link)}" target="_blank" rel="noopener">Open in Gmail</a>` : ""}
       </details>`;
     }
-    return `<div class="rc-tl-ev${x.kind === "call" ? " is-call" : ""}"><span class="rc-tl-ic">${histIcon(x.what)}</span><div>
+    return `<div class="rc-tl-ev${x.kind === "call" || x.kind === "contact" ? " is-call" : ""}"><span class="rc-tl-ic">${histIcon(x.what)}</span><div>
       <strong>${esc(x.what)}</strong>${x.note ? `<p>${esc(x.note)}</p>` : ""}${meta([x.by, tlTime(x.at)])}</div></div>`;
   }
 
@@ -1001,7 +1062,7 @@ export function mountRecall(container, { staff = null } = {}) {
     const all = tlItems(c);
     if (!all.length && !(t && t.state === "loading")) return "";
     const groups = [["all", "All", () => true], ["sms", "Texts", (x) => x.type === "sms"],
-      ["mail", "Emails", (x) => x.type === "mail"], ["calls", "Calls", (x) => x.type === "ev" && x.kind === "call"]];
+      ["mail", "Emails", (x) => x.type === "mail"], ["calls", "Calls & chats", (x) => x.type === "ev" && (x.kind === "call" || x.kind === "contact")]];
     const items = all.filter((groups.find((g) => g[0] === tlFilter) || groups[0])[2]);
     const shown = max ? items.slice(0, max) : items;
     let day = "";
@@ -1074,7 +1135,7 @@ export function mountRecall(container, { staff = null } = {}) {
     const live = !s.done && !s.paused;
     const top = `<div class="rc-ss-top">
         <div class="rc-ss-title"><strong>${I.headset}<span>Calling session</span></strong>
-          <small>${s.done ? "Finished" : `${pos} of ${n}`} · ${plural(s.calls, "call")} logged · ${s.booked} booked</small></div>
+          <small>${s.done ? "Finished" : `${pos} of ${n}`} · ${plural(s.calls, "contact")} logged · ${s.booked} booked</small></div>
         <span class="inv-spacer"></span>
         ${live ? `<button type="button" class="lh-btn is-quiet" data-act="session-prev" title="Previous patient (↑)">${I.prev}<span>Previous</span></button>
           <button type="button" class="lh-btn is-quiet" data-act="session-skip" title="Skip for now (↓)"><span>Skip</span>${I.next}</button>
@@ -1084,14 +1145,14 @@ export function mountRecall(container, { staff = null } = {}) {
       <span class="rc-prog rc-ss-prog"><i style="width:${pct}%"></i></span>`;
     if (s.paused) {
       return `${top}<div class="tb-card rc-ss-msg"><strong>Paused</strong>
-        <p>${pos} of ${n} · ${plural(s.calls, "call")} logged so far.</p>
+        <p>${pos} of ${n} · ${plural(s.calls, "contact")} logged so far.</p>
         <div class="rc-ss-msg-acts"><button type="button" class="btn-primary" data-act="session-resume">${I.play}<span>Resume</span></button>
           <button type="button" class="lh-btn" data-act="session-end">End session</button></div></div>`;
     }
     if (s.done) {
       const sec = sections.find((x) => x.key === "mine");
       return `${top}<div class="tb-card rc-ss-msg"><strong>${s.waitMore ? "Loading the next patients…" : "That's everyone in the list"}</strong>
-        <p>${plural(s.calls, "call")} logged · ${s.booked} booked this session.</p>
+        <p>${plural(s.calls, "contact")} logged · ${s.booked} booked this session.</p>
         <div class="rc-ss-msg-acts">${sec && sec.more && !s.waitMore
           ? `<button type="button" class="btn-primary" data-act="session-more">Keep going: load ${PAGE} more</button>` : ""}
           <button type="button" class="lh-btn" data-act="session-end">Back to Recall</button></div></div>`;
@@ -1181,7 +1242,7 @@ export function mountRecall(container, { staff = null } = {}) {
     drawList();
     drawPanel(true);
     drawStart();
-    if (s.calls) showToast(`Session ended: ${plural(s.calls, "call")} logged, ${s.booked} booked.`);
+    if (s.calls) showToast(`Session ended: ${plural(s.calls, "contact")} logged, ${s.booked} booked.`);
   }
 
   /* ---------- On a call ---------- */
@@ -1293,20 +1354,30 @@ export function mountRecall(container, { staff = null } = {}) {
     const c = findCard(id);
     if (!c || c.status !== "open") return;
     if (busyLabel(id)) { showToast("Still saving the last change. One moment."); return; }
+    const via = call && call.id === id ? "phone" : draft.via || "phone";
+    if (!tilesFor(via).some(([x]) => x === k)) return;   // e.g. V (voicemail) while Chat is chosen
+    // Do not contact / opted out of texts: sending a text, email or chat needs a note saying why
+    if (via !== "phone" && k === "no_answer" && !draft.note.trim() && (c.dnc || (via === "text" && c.smsStop))) {
+      showToast(`${c.dnc ? "They're on the do-not-contact list" : "This mobile opted out of texts"}. Add a note saying why you contacted them first.`);
+      const nb = root.querySelector('[data-role="note"]');
+      if (nb) nb.focus();
+      return;
+    }
     if (pend) commit();   // the call before this one saves now
     endCall();
     const f = first(c.patientName) || "Patient";
     const kept = { ...draft };
     const ids = shownIds();
-    const o = missedOffer(c, k);
+    const label = outcomeLabel(k, via);
+    const o = via === "phone" ? missedOffer(c, k) : null;   // the "text them?" offer is only after a missed call
     clearTimeout(barHide); barHide = 0;
     offer = o && o.kind ? { ...o, id, first: f, mobile: c.mobile, email: c.email, editing: false, busy: false } : null;
     quietNote = o && o.skip ? o.skip : "";
-    pend = { id, first: f, label: LABEL[k], body: { outcome: k, note: kept.note, remindOn: kept.remind }, kept,
+    pend = { id, first: f, label, body: { outcome: k, via, note: kept.note, remindOn: kept.remind }, kept,
       deadline: Date.now() + UNDO_MS, auto: offer && offer.auto ? offer : null, counted: session ? k : "" };
     pend.timer = setTimeout(commit, UNDO_MS);
     pend.tick = setInterval(tickUndo, 500);
-    bar = { id, first: f, text: `${f}: ${LABEL[k].toLowerCase()}`, state: "wait", sent: false };
+    bar = { id, first: f, text: `${f}: ${label.toLowerCase()}`, state: "wait", sent: false };
     draft = blank();
     if (session) {
       session.calls += 1;
@@ -1615,7 +1686,12 @@ export function mountRecall(container, { staff = null } = {}) {
       if (a) { e.preventDefault(); a.click(); }
       return;
     }
-    const tile = TILES.find((x) => x[2].toLowerCase() === k);
+    if (/^[1-4]$/.test(k) && sel && !(call && call.id === sel)) {
+      const c = findCard(sel);
+      if (c && c.status === "open") { e.preventDefault(); draft.via = VIAS[Number(k) - 1][0]; drawPanel(true); }
+      return;
+    }
+    const tile = tilesFor(call && call.id === sel ? "phone" : draft.via).find((x) => x[2].toLowerCase() === k);
     if (tile && sel) {
       const c = findCard(sel);
       if (c && c.status === "open") { e.preventDefault(); logOutcome(tile[0]); }
@@ -1696,6 +1772,8 @@ export function mountRecall(container, { staff = null } = {}) {
     }
     const tf = e.target.closest("[data-tlf]");
     if (tf) { tlFilter = tf.dataset.tlf; drawPanel(true); return; }
+    const vb = e.target.closest("[data-via]");
+    if (vb) { draft.via = vb.dataset.via; drawPanel(true); return; }
     const out = e.target.closest("[data-out]");
     if (out) { logOutcome(out.dataset.out); return; }
     const row = e.target.closest("[data-card]");
