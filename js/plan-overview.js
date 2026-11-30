@@ -27,6 +27,9 @@ const SVG = (p) => `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" s
 const ICON_PLAN = SVG('<path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2"/><rect x="8" y="2" width="8" height="4" rx="1"/><path d="M9 14l2 2 4-4"/>');
 const ADD_CONCERN_BTN = '<button type="button" class="lh-btn pt-add" data-po="add-treatment">+ Add a treatment</button>';
 const ICON_SPARK = SVG('<path d="M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9z"/><path d="M19 15l.8 2.2L22 18l-2.2.8L19 21l-.8-2.2L16 18l2.2-.8z"/>');
+const TICK = SVG('<path d="M20 6L9 17l-5-5"/>');
+const ICON_WARN = SVG('<path d="M10.3 3.9L1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z"/><path d="M12 9v4"/><path d="M12 17h.01"/>');
+const ICON_SEND = SVG('<path d="M22 2L11 13"/><path d="M22 2l-7 20-4-9-9-4z"/>');
 
 function openDlg(html) {
   const dlg = document.createElement("dialog");
@@ -100,15 +103,41 @@ function nextText(lt) {
   return [prog, what].filter(Boolean).join(" · ");
 }
 
-// The price for one treatment from its concern's quote ("Dermal filler 1ml - $650" → "$650")
-function priceOf(c, l) {
-  const own = String(l.quote || "").match(/\$\s?[\d,]+(?:\.\d{2})?/);   // the treatment's own quote wins
-  if (own) return own[0].replace(/\s/g, "");
+// The quote line for one treatment: its own quote, else the line of its concern's quote that names it
+function quoteLine(c, l) {
+  if (/\$\s?\d/.test(String(l.quote || ""))) return String(l.quote);   // the treatment's own quote wins
   const lines = String(c.quote || "").split(/\n+/).filter((q) => /\$\s?\d/.test(q));
-  if (!lines.length) return "";
-  const hit = lines.find((q) => sharesWord(q, l.treatment)) || (c.lines.length === 1 ? lines[0] : "");
-  const m = hit && hit.match(/\$\s?[\d,]+(?:\.\d{2})?/);
+  return lines.find((q) => sharesWord(q, l.treatment)) || (c.lines.length === 1 ? lines[0] || "" : "");
+}
+
+// The price for one treatment ("Dermal filler 1ml - $650" → "$650")
+function priceOf(c, l) {
+  const m = quoteLine(c, l).match(/\$\s?[\d,]+(?:\.\d{2})?/);
   return m ? m[0].replace(/\s/g, "") : "";
+}
+
+// What a treatment adds to its priority's total. "$899 per session" counts once per session in a course;
+// an ongoing treatment priced per session counts once (part: true, shown as "$1,790+").
+function amountOf(c, l, lt) {
+  const n = Number(priceOf(c, l).replace(/[$,]/g, ""));
+  if (!n) return null;
+  const each = /\b(per|each)\s+(session|treatment|visit|tx)\b|\/\s*(session|treatment|visit|tx)\b|\$[\d,.]+\s*each\b/i.test(quoteLine(c, l));
+  if (!each) return { n, part: false };
+  return lt && lt.total ? { n: n * lt.total, part: false } : { n, part: true };
+}
+
+// The words under a session circle
+function sessLabel(s) {
+  switch (s.state) {
+    case "done": return s.date ? shortDay(s.date) : "Done";
+    case "booked": return s.date === dateKeyOf(new Date()) ? "Today" : `Booked ${shortDay(s.date)}`;
+    case "due": return "This month";
+    case "overdue": return `Overdue · ${monthLabel(s.month)}`;
+    case "planned": return monthLabel(s.month);
+    case "skipped": return "Skipped";
+    case "waiting": return "Waiting";
+    default: return "No month yet";
+  }
 }
 
 // Area and quote are kept on the concern. A treatment's own area and quote are added to them (never twice);
@@ -488,72 +517,101 @@ export function createPlanOverview(el, ctx) {
     </details>`;
   }
 
-  /* ---------- Drawing: List ---------- */
+  /* ---------- Drawing: List (one card per treatment) ---------- */
 
-  function chipHtml(c, l, lt, s, clash) {
-    const t = `${slotText(lt, s)}${clash ? " · too close to a patient event" : ""}`;
-    return `<button type="button" class="pv-chip is-${s.state}${s.manual ? " is-manual" : ""}${clash ? " is-clash" : ""}" data-po="slot" ${
-      attrs(c, l, s.n)} title="${esc(t)}" aria-label="${esc(t)}">${clash ? "⚠ " : ""}${esc(chipLabel(s))}</button>`;
-  }
+  // The first session of this treatment that's too close to a patient event (clashes: key → clash)
+  const clashOf = (c, l, lt, clashes) => lt.slots.map((s) => clashes.get(`${c.id}|${l.id}|${s.n}`)).find(Boolean) || null;
 
-  function slotChipsHtml(c, l, lt, clashKeys) {
-    const done = lt.slots.filter((s) => s.state === "done");
+  // The sessions as numbered circles, oldest on the left. Ongoing treatments show the last 3 done and the next one.
+  function sessionsHtml(c, l, lt, clashes) {
     const firstWait = lt.slots.find((s) => s.state === "waiting");
+    const done = lt.slots.filter((s) => s.state === "done");
     const shown = firstWait ? lt.slots.filter((s) => s.state !== "waiting").concat(firstWait)
       : lt.total ? lt.slots : [...done.slice(-3), ...lt.slots.filter((s) => s.state !== "done")];
-    const hidden = firstWait ? 0 : lt.slots.length - shown.length;
-    return `${hidden ? `<span class="pv-more">+${hidden} earlier</span>` : ""}${
-      shown.map((s) => chipHtml(c, l, lt, s, clashKeys.has(`${c.id}|${l.id}|${s.n}`))).join("")}${
-      lt.complete ? '<span class="pv-chip is-complete">Course complete</span>' : ""}`;
-  }
-
-  // Where a treatment is up to, in words: "1 of 3 done · next planned for Dec 2026"
-  function statusLine(c, l, lt, clashKeys) {
-    if (lt.complete) return { text: `All ${lt.total} done`, tone: "booked" };
-    const prog = lt.total ? `${lt.done} of ${lt.total} done` : lt.done ? `${lt.done} done` : "";
-    const s = lt.next;
-    if (!s) return { text: prog || "Not started", tone: "" };
-    const what = {
-      booked: `booked for ${s.date === dateKeyOf(new Date()) ? "today" : dayLabel(s.date)}`, due: "due this month",
-      overdue: `overdue since ${monthLabel(s.month)}`, planned: `next planned for ${monthLabel(s.month)}`,
-      unscheduled: "no month chosen yet", waiting: "not scheduled yet",
-    }[s.state] || "";
-    const clash = lt.slots.some((y) => clashKeys.has(`${c.id}|${l.id}|${y.n}`));
-    return {
-      text: [prog || (s.state === "booked" ? "" : "Not started"), what, clash ? "too close to a patient event" : ""].filter(Boolean).join(" · "),
-      tone: clash ? "due" : ["overdue", "due", "booked"].includes(s.state) ? s.state : "",
+    const hidden = lt.slots.length - shown.length;
+    const one = (s) => {
+      const clash = clashes.has(`${c.id}|${l.id}|${s.n}`);
+      const t = `${slotText(lt, s)}${clash ? " · too close to a patient event" : ""}`;
+      return `<button type="button" class="tpx-s is-${s.state === "unscheduled" ? "none" : s.state}${s.manual ? " is-manual" : ""}${
+        clash ? " is-clash" : ""}" data-po="slot" ${attrs(c, l, s.n)} title="${esc(t)}" aria-label="${esc(t)}">`
+        + `<span class="tpx-c">${s.state === "done" ? TICK : s.n}</span><span class="tpx-sl">${esc(sessLabel(s))}</span></button>`;
     };
+    return `<div class="tpx-sess">${hidden && !firstWait ? `<span class="tpx-s-more">+${hidden} earlier</span>` : ""}${
+      shown.map(one).join('<span class="tpx-link" aria-hidden="true"></span>')}${
+      hidden && firstWait ? `<span class="tpx-s-more">+${hidden} more</span>` : ""}</div>`;
   }
 
-  // One treatment: what it is, where it's up to (click for the session dates), and the one thing to do next
-  function txRowHtml(x, clashKeys, booking) {
+  // The one thing to do next for a treatment (or nothing)
+  function actionHtml(c, l, lt, clashes, booking) {
+    const cl = clashOf(c, l, lt, clashes);
+    if (cl) {
+      return cl.s.state === "booked"
+        ? `<button type="button" class="tpx-act is-warn" data-po="ask-rebook" ${attrs(c, l, cl.s.n)} data-ev="${esc(cl.e.id)}">${
+          cl.s.asked ? "Ask to rebook again" : "Ask to rebook"}</button>`
+        : `<button type="button" class="tpx-act is-warn" data-po="clash-move" ${attrs(c, l, cl.s.n)} data-to="${esc(cl.to)}">Move to ${
+          esc(monthLabel(cl.to))}</button>`;
+    }
+    const s = lt.next;
+    if (!s || lt.complete) return "";
+    if (s.state === "unscheduled") return `<button type="button" class="tpx-act" data-po="slot" ${attrs(c, l, s.n)}>Choose a month</button>`;
+    if (!booking || !["due", "overdue", "planned"].includes(s.state)) return "";
+    if (s.asked && s.state !== "overdue") return "";   // the "Reception asked" pill shows instead
+    return `<button type="button" class="tpx-act${s.state === "overdue" ? " is-warn" : ""}" data-po="ask" ${attrs(c, l, s.n)}>${
+      s.asked ? "Ask reception again" : "Ask reception to book"}</button>`;
+  }
+
+  // Too close to an event, reception asked, course complete
+  function pillsHtml(c, l, lt, clashes) {
+    const out = [];
+    const cl = clashOf(c, l, lt, clashes);
+    if (cl) {
+      out.push(`<span class="tpx-pill is-clash">${ICON_WARN}${cl.dt.days} day${cl.dt.days === 1 ? "" : "s"} of downtime, too close to ${
+        esc(cl.e.name)} (${esc(monthLabel(cl.e.month))})</span>`);
+    }
+    const asked = (cl && cl.s.asked) || (lt.next && lt.next.asked);
+    if (asked) {
+      out.push(`<span class="tpx-pill is-asked">${ICON_SEND}Reception asked ${esc(shortDay(String(asked.at || "").slice(0, 10)))}${
+        asked.by ? ` · ${esc(asked.by)}` : ""}</span>`);
+    }
+    if (lt.complete) out.push(`<span class="tpx-pill is-booked">${TICK}All ${lt.total} done</span>`);
+    if (lt.extra) out.push(`<span class="tpx-pill">${lt.extra} more visit${lt.extra === 1 ? "" : "s"} than planned</span>`);
+    return out.length ? `<div class="tpx-pills">${out.join("")}</div>` : "";
+  }
+
+  // One treatment: what it is, its sessions, and the one thing to do next
+  function txCardHtml(x, clashes, booking) {
     const { c, l, lt } = x;
     const k = con(c.key);
-    const tag = `<button type="button" class="pt-tag" data-po="concern-menu" ${attrs(c)} title="Concern details">${esc(k.label)}</button>`;
-    const dots = `<button type="button" class="po-mini pv-dots" data-po="line-menu" ${attrs(c, l)} aria-label="${esc(l.treatment)} options" title="Options">⋯</button>`;
+    const area = l.area || c.area;
+    const more = `<button type="button" class="tpx-more" data-po="line-menu" ${attrs(c, l)} aria-label="${esc(l.treatment)} options" title="Options">⋯</button>`;
+    const head = `<div class="tpx-title"><span class="tpx-dot" aria-hidden="true"></span><span class="tpx-name">${esc(l.treatment)}</span>
+      <span class="tpx-meta"><button type="button" class="tpx-con" data-po="concern-menu" ${attrs(c)} title="Concern details">${
+        esc(k.label)}</button>${area ? ` · ${esc(area)}` : ""}</span></div>`;
     if (!x.going) {
       const when = l.statusAt ? shortDay(dateKeyOf(new Date(l.statusAt))) : "";
       const why = lineOff(l)
         ? [LINE_STATUS[l.status], [when, l.statusBy].filter(Boolean).join(", "), l.statusNote].filter(Boolean).join(" · ")
         : `${k.label}: ${CONCERN_STATUS[c.status]}`;
-      return `<div class="pt-row is-off"><div class="pt-main"><strong>${esc(l.treatment)}</strong>
-        <div class="pt-meta">${tag}</div><div class="pt-st">${esc(why)}</div></div>${dots}</div>`;
+      return `<article class="tpx-card is-off" style="--c:${esc(k.colour)}">
+        <div class="tpx-top"><div class="tpx-main">${head}<p class="tpx-sched">${esc(why)}</p></div><div class="tpx-side">${more}</div></div>
+      </article>`;
     }
-    const meta = [l.area || c.area, patternText(l), startsText(l), priceOf(c, l)].filter(Boolean).join(" · ");
-    const sl = statusLine(c, l, lt, clashKeys);
-    const s = lt.next;
-    const ask = booking && s && ["due", "overdue"].includes(s.state)
-      ? `<button type="button" class="lh-btn pt-ask" data-po="ask" ${attrs(c, l, s.n)}>${s.asked ? "Ask reception again" : "Ask reception to book"}</button>` : "";
+    const unset = l.pattern === "unknown";
+    const sched = [unset ? "" : patternText(l), startsText(l), priceOf(c, l)].filter(Boolean).join(" · ");
+    const nudge = unset ? `${sched ? " · " : ""}<button type="button" class="tpx-nudge" data-po="edit-line" ${attrs(c, l)}>How often? Set it</button>` : "";
     const note = lineNote(l);
-    return `<div class="pt-row">
-      <div class="pt-main"><strong>${esc(l.treatment)}</strong>
-        <div class="pt-meta">${tag}${meta ? ` · ${esc(meta)}` : ""}</div>
-        ${note ? `<div class="pt-note">${esc(note)}</div>` : ""}
-        <details class="pt-st${sl.tone ? ` is-${sl.tone}` : ""}"><summary title="Show the sessions">${esc(sl.text)}</summary>
-          <div class="pv-chips">${slotChipsHtml(c, l, lt, clashKeys)}</div></details>
-      </div>${ask}${dots}</div>`;
+    const warn = clashOf(c, l, lt, clashes) || (lt.next && lt.next.state === "overdue");
+    return `<article class="tpx-card${warn ? " is-warn" : ""}" style="--c:${esc(k.colour)}" data-card="${esc(`${c.id}|${l.id}`)}">
+      <div class="tpx-top">
+        <div class="tpx-main">${head}
+          ${sched || nudge ? `<p class="tpx-sched">${esc(sched)}${nudge}</p>` : ""}
+          ${note ? `<p class="tpx-note">${esc(note)}</p>` : ""}</div>
+        <div class="tpx-side">${actionHtml(c, l, lt, clashes, booking)}${more}</div>
+      </div>
+      ${sessionsHtml(c, l, lt, clashes)}
+      ${pillsHtml(c, l, lt, clashes)}
+    </article>`;
   }
-
   function eventsHtml(m) {
     const list = m.events.slice().sort((a, b) => a.month.localeCompare(b.month));
     if (!list.length) {
@@ -637,8 +695,8 @@ export function createPlanOverview(el, ctx) {
     </section>`;
   }
 
-  // List view: every treatment in booking order, under Now / Next / Later
-  function phasesHtml(track, clashKeys, booking) {
+  // List view: every treatment in booking order, under Now / Next / Later, with each priority's quoted total
+  function phasesHtml(track, clashes, booking) {
     const m = st.master;
     const all = planItems(track);
     const going = all.filter((x) => x.going);
@@ -646,6 +704,7 @@ export function createPlanOverview(el, ctx) {
     const show = (x) => !st.filter || x.c.id === st.filter;
     const many = st.wf.phases.length > 1;
     const short = (name) => String(name || "").split("·").pop().trim();   // "Priority 1 · Now" → "Now"
+    const money = (n) => `$${Math.round(n).toLocaleString("en-AU")}`;
 
     const filters = m.concerns.length > 1 ? `<div class="pt-filter">
       <button type="button" class="pt-fchip${st.filter ? "" : " is-on"}" data-po="filter" data-c="">All</button>
@@ -655,16 +714,22 @@ export function createPlanOverview(el, ctx) {
     const sections = st.wf.phases.map((ph) => {
       const list = going.filter((x) => x.ph.id === ph.id && show(x));
       if (!list.length) return "";
-      return `<section class="pt-sec">
-        ${many ? `<p class="pt-sec-head">${esc(short(ph.name))}</p>` : ""}
-        <div class="pt-list">${list.map((x) => txRowHtml(x, clashKeys, booking)).join("")}</div>
+      const sums = list.map((x) => amountOf(x.c, x.l, x.lt)).filter(Boolean);
+      const tot = sums.reduce((a, y) => a + y.n, 0);
+      const part = sums.some((y) => y.part);
+      return `<section class="tpx-sec">
+        <div class="tpx-ph" style="--p:${esc(ph.colour || "#7c3aed")}"><strong>${esc(many ? short(ph.name) : "Treatments")}</strong>
+          ${ph.tracked ? "" : "<small>Not scheduled until it's moved up</small>"}
+          <span class="tpx-ph-tot" title="${esc(part ? "Ongoing treatments priced per session are counted once" : "From the quotes on these treatments")}">${
+            tot ? `${money(tot)}${part ? "+" : ""}` : ""}</span></div>
+        ${list.map((x) => txCardHtml(x, clashes, booking)).join("")}
       </section>`;
     }).join("");
 
     const off = all.filter((x) => !x.going && show(x));
-    const offHtml = off.length ? `<section class="pt-sec">
-      <p class="pt-sec-head">Not going ahead</p>
-      <div class="pt-list">${off.map((x) => txRowHtml(x, clashKeys, booking)).join("")}</div></section>` : "";
+    const offHtml = off.length ? `<section class="tpx-sec">
+      <div class="tpx-ph" style="--p:#94a3b8"><strong>Not going ahead</strong><span class="tpx-ph-tot"></span></div>
+      ${off.map((x) => txCardHtml(x, clashes, booking)).join("")}</section>` : "";
 
     const unmatched = m.concerns.map((c) => {
       const n = track.get(c.id).unmatched;
@@ -672,7 +737,7 @@ export function createPlanOverview(el, ctx) {
         ? `<p class="po-unmatched">${n} visit${n === 1 ? "" : "s"} for ${esc(con(c.key).label)} couldn't be matched to a treatment. Edit a treatment to link its services.</p>` : "";
     }).join("");
 
-    return `${filters}${sections || (offHtml ? "" : '<p class="tb-none">No treatments yet.</p>')}${offHtml}${unmatched}`;
+    return `${filters}<div class="tpx">${sections || (offHtml ? "" : '<p class="tb-none">No treatments yet.</p>')}${offHtml}</div>${unmatched}`;
   }
 
   function draw() {
@@ -686,7 +751,7 @@ export function createPlanOverview(el, ctx) {
     const eff = autoStatus(track);
     const booking = BOOKING_STATUSES.includes(eff) || (st.wf.remindFrom === "proposed" && ["proposed", "sent"].includes(eff));
     const clashes = clashList(track);
-    const clashKeys = new Set(clashes.map((x) => x.key));
+    const clashKeys = new Map(clashes.map((x) => [x.key, x]));   // key → the clash (the cards name the event)
     const list = needsList(track, clashes, booking);
     const txCount = m.concerns.reduce((n, c) => n + c.lines.length, 0);
     if (hint) hint.textContent = `${PLAN_STATUS[eff]} · ${txCount} treatment${txCount === 1 ? "" : "s"}`;

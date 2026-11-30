@@ -13105,8 +13105,6 @@ dialog.lh-dialog.pe-freq-dlg { width: min(520px, calc(100vw - 2rem)); }
 .pt-main strong { display: block; font-size: 1rem; color: #0f172a; }
 .pt-row.is-off .pt-main strong { color: #94a3b8; font-weight: 500; }
 .pt-meta { margin-top: .1rem; font-size: .82rem; color: #64748b; }
-.pt-tag { border: 0; padding: 0; background: none; font: inherit; color: inherit; cursor: pointer; }
-.pt-tag:hover { text-decoration: underline; }
 .pt-st { margin-top: .3rem; font-size: .88rem; color: #334155; }
 .pt-st summary { display: inline-flex; align-items: center; gap: .35rem; cursor: pointer; list-style: none; }
 .pt-st summary::-webkit-details-marker { display: none; }
@@ -15428,3 +15426,13 @@ dialog.msx .msx-sel { width: 100%; min-height: 0; height: 36px; padding: 0 .45re
   .tpx-more { width: 42px; height: 42px; }
 }
 @media (prefers-reduced-motion: reduce) { .tpx-card.is-flash, .tpx-panel { animation: none; } }
+
+/* Treatment plan cards: additions */
+.tpx-sec + .tpx-sec { margin-top: .25rem; }
+.tpx-con { padding: 0; border: 0; background: none; color: color-mix(in srgb, var(--c) 75%, #0f172a); font: inherit; font-weight: 600; cursor: pointer; }
+.tpx-con:hover { text-decoration: underline; }
+.tpx-con:focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; border-radius: 4px; }
+.tpx-note { margin: .25rem 0 0 1.1rem; font-size: .8rem; font-style: italic; line-height: 1.4; color: #64748b; }
+.tpx-sess:empty { display: none; }
+.tpx-s.is-waiting .tpx-c { border-style: dashed; background: #f8fafc; color: #94a3b8; }
+@media (max-width: 640px) { .tpx-note { margin-left: 0; } }
