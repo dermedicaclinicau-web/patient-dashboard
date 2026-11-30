@@ -1712,7 +1712,24 @@ export function mountScanner(container, { staff = null, kindPicker = true } = {}
 
   /* ===================== Scan app: a docket was just read ===================== */
   const canRecv = () => can("inventory.receive") || can("inventory.order") || can("inventory.manage");
-  function docketPrompt(id, photo) {
+  // "Receive it now": straight to the docket screen with what was just read (no waiting on the server)
+  async function openDocketNow(d) {
+    if (!d || !d.result || !d.photo) { if (d && d.id) openJob(d.id); return; }
+    stopCamera();
+    if (st.photoUrl) URL.revokeObjectURL(st.photoUrl);
+    Object.assign(st, {
+      photo: d.photo, photoUrl: URL.createObjectURL(d.photo), base64: d.base64 || "", thumb: "", result: d.result,
+      openJob: d.id, readThisSession: true, pendingInfo: null, error: "", changing: false,
+      autoInfo: { kind: "docket" }, readAs: st.kind === "auto" ? "docket" : "",
+    });
+    await productsReady;
+    if (!root.isConnected) return;
+    st.mode = "docket";
+    render();
+  }
+
+  function docketPrompt(d) {
+    const { photo } = d;
     const url = photo ? URL.createObjectURL(photo) : "";
     const recv = canRecv();
     const dlg = document.createElement("dialog");
@@ -1729,20 +1746,20 @@ export function mountScanner(container, { staff = null, kindPicker = true } = {}
       const b = ev.target.closest("[data-a]");
       if (!b) return;
       dlg.close();
-      if (b.dataset.a === "now") openJob(id);
+      if (b.dataset.a === "now") openDocketNow(d);
       else showToast("Kept for later. It's at the bottom of the screen under “to finish”.");
     });
     dlg.showModal();
   }
   const onDocket = (e) => {
     if (!app || !root.isConnected) return;
-    const { id, photo } = e.detail || {};
+    const d = e.detail || {};
     loadJobs(true);
-    if (!id || st.mode !== "camera" || document.querySelector("dialog[open]")) {
+    if (!d.id || st.mode !== "camera" || document.querySelector("dialog[open]")) {
       showToast("Delivery docket read. It's at the bottom of the screen under “to finish”.");
       return;
     }
-    docketPrompt(id, photo);
+    docketPrompt(d);
   };
   window.addEventListener("scan:docket", onDocket);
 
