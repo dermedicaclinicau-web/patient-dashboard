@@ -270,7 +270,7 @@ export function mountCalendar(container, param) {
     }
     if (!day || mySeq !== seq || !board.isConnected) return;
     const byId = new Map();
-    (day.coming || []).forEach((x) => [x.pid, x.ptt, ...(x.ptts || [])].forEach((id) => {
+    [...(day.coming || []), ...(day.done || []).filter((x) => x.group === "coming")].forEach((x) => [x.pid, x.ptt, ...(x.ptts || [])].forEach((id) => {
       const k = String(id || "").trim().toLowerCase();
       if (k && !byId.has(k)) byId.set(k, x);
     }));
@@ -281,6 +281,13 @@ export function mountCalendar(container, param) {
       const a = appts[Number(card.dataset.i)];
       const x = a && byId.get(String(a.patientId || "").trim().toLowerCase());
       if (!x) return;
+      const lg = (day.log || {})[`${x.pid}|${x.catId}`];
+      if (lg && lg.outcome === "not_now") return;
+      if (lg && lg.outcome === "booked") {
+        slot.insertAdjacentHTML("beforeend", `<button type="button" class="cb cb-cc is-booked" data-action="concierge"
+          data-pid="${escapeHtml(x.pid)}" title="${escapeHtml(`Concierge: ${x.cat} booked by ${lg.by || "staff"}. Check it's in Timely.`)}">✓ Concierge booked</button>`);
+        return;
+      }
       const tip = [
         `Concierge: add ${x.cat} ${x.side === "before" ? "before" : "after"} this visit, with ${x.staff} at ${x.start}.`,
         (x.ai && x.ai.why) || x.say || "",

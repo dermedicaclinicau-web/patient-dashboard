@@ -15800,3 +15800,14 @@ dialog.ccx::backdrop { background: rgba(15, 23, 42, .35); }
 .cb.cb-cc { appearance: none; font: inherit; cursor: pointer; background: #eeedfe; color: #3c3489; border: 1px solid #afa9ec; }
 .cb.cb-cc:hover { background: #e0dcfb; }
 .ccx-card.is-focus { box-shadow: 0 0 0 2px #7f77dd; }
+
+.ccx-acts { flex-wrap: wrap; align-items: center; }
+.ccx-acts .lh-btn { font-size: 12.5px; padding: 5px 10px; }
+.ccx-status { margin: 8px 0 0; padding: 6px 9px; border-radius: 8px; background: #f1f5f9; color: #334155; font-size: 12.5px; line-height: 1.5; }
+.ccx-status.is-booked { background: #ecfdf3; color: #027a48; }
+.ccx-status.is-not_now { background: #fef3c7; color: #92400e; }
+.ccx-form { display: grid; gap: 8px; margin-top: 8px; padding: 10px; border-radius: 10px; background: #f8fafc; }
+.ccx-form[hidden] { display: none; }
+.ccx-form input[type="text"], .ccx-form input[type="date"] { width: 100%; box-sizing: border-box; padding: 7px 9px; border: 1px solid #cbd5e1; border-radius: 8px; font: inherit; }
+.ccx-fbtns { display: flex; justify-content: flex-end; gap: 8px; }
+.cb.cb-cc.is-booked { background: #ecfdf3; color: #027a48; border-color: #a6e9c5; }

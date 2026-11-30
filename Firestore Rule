@@ -2001,6 +2001,15 @@ match /inv_count_drafts/{id} {
         && request.resource.data.updatedByUid == request.auth.uid;
     }
 
+    // Calendar Concierge: what was done on each call, and who isn't suggested for a while (Apps Script only)
+    match /concierge_log/{id} {
+      allow read: if can('menu.calendar');
+      allow write: if false;
+    }
+    match /concierge_snooze/{id} {
+      allow read, write: if false;
+    }
+
         // Start of Day: the layout everyone sees (Settings → Start of Day)
     match /sod_settings/{id} {
       allow read: if request.auth != null;

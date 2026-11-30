@@ -11,7 +11,7 @@ import { isAdmin } from "./perms.js";
 const TIER = { platinum: "Platinum", gold: "Gold", silver: "Silver" };
 const WHY = {
   tooSoon: "Too soon", dnc: "Do not contact", hold: "On hold", noStaff: "Nobody set up to do it",
-  booked: "Already booked", noTime: "No free time that fits",
+  booked: "Already booked", noTime: "No free time that fits", snoozed: "Not now",
 };
 const ICON_REFRESH = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="23 4 23 10 17 10"/><polyline points="1 20 1 14 7 14"/><path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"/></svg>';
 const ICON_GEAR = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06A1.65 1.65 0 0 0 4.6 15a1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06A1.65 1.65 0 0 0 9 4.6a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06A1.65 1.65 0 0 0 19.4 9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>';
@@ -78,6 +78,47 @@ export function openConcierge({ dateKey = toDateKey(), focus = "" } = {}) {
     }).join("");
   }
 
+  /* ---------- Logging calls ---------- */
+  let curDay = null;
+  const OUT = { no_answer: "No answer", voicemail: "Left voicemail", spoke: "Spoke to them", booked: "Booked", not_now: "Not now" };
+  const OUT_DONE = {
+    no_answer: "Logged: no answer", voicemail: "Logged. Not suggested again for 3 days.", spoke: "Logged",
+    booked: "Marked as booked. Remember to book it in Timely too.", not_now: "Logged. Not suggested again until then.",
+  };
+  const REASONS = [["Not interested right now", 30], ["Busy, call another time", 7], ["Booked somewhere else", 60],
+    ["Doesn't want calls about this", 180], ["Other", 30]];
+  const keyOf = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+  const plusDays = (n) => { const d = new Date(); d.setDate(d.getDate() + n); return keyOf(d); };
+  const whenText = (iso) => {
+    const t = new Date(iso);
+    if (isNaN(t)) return "";
+    const same = t.toDateString() === new Date().toDateString();
+    return t.toLocaleString("en-AU", same ? { hour: "numeric", minute: "2-digit" }
+      : { weekday: "short", day: "numeric", month: "short", hour: "numeric", minute: "2-digit" });
+  };
+  function statusHtml(x) {
+    const lg = ((curDay && curDay.log) || {})[`${x.pid}|${x.catId}`];
+    if (!lg) return "";
+    const n = (lg.tries || []).length;
+    return `<p class="ccx-status is-${esc(lg.outcome)}">${esc(OUT[lg.outcome] || lg.outcome)}${lg.reason ? `: ${esc(lg.reason)}` : ""}
+      · ${esc(whenText(lg.at))}${lg.by ? ` · ${esc(lg.by)}` : ""}${n > 1 ? ` · ${n} tries` : ""}${
+      lg.until ? ` · not suggested until ${esc(dayLabel(lg.until))}` : ""}${lg.note ? `<br>${esc(lg.note)}` : ""}</p>`;
+  }
+  function formHtml(kind) {
+    const btns = (k) => `<div class="ccx-fbtns"><button type="button" class="lh-btn is-quiet" data-logcancel>Cancel</button>
+      <button type="button" class="btn-primary sm" data-logsave="${k}">Save</button></div>`;
+    if (kind === "spoke") {
+      return `<label class="lh-field"><span class="lh-label">What did they say? (optional)</span>
+        <input type="text" data-f="note" maxlength="300" placeholder="Wants a Saturday, will call back"></label>${btns("spoke")}`;
+    }
+    return `<label class="lh-field"><span class="lh-label">Why not now</span>
+        <select class="fb-select" data-f="reason">${REASONS.map(([r]) => `<option>${esc(r)}</option>`).join("")}</select></label>
+      <label class="lh-field"><span class="lh-label">Don't suggest them again until</span>
+        <input type="date" data-f="until" min="${plusDays(1)}" value="${plusDays(30)}"></label>
+      <label class="lh-field"><span class="lh-label">Note (optional)</span>
+        <input type="text" data-f="note" maxlength="300"></label>${btns("not_now")}`;
+  }
+
   function card(x, kind) {
     const dayLong = (k) => { const d = parseDateKey(k); return d ? d.toLocaleDateString("en-AU", { day: "numeric", month: "short", year: "numeric" }) : k; };
     const tier = TIER[x.tier] ? `<span class="ccx-tier is-${esc(x.tier)}">${TIER[x.tier]}</span>` : "";
@@ -107,7 +148,7 @@ export function openConcierge({ dateKey = toDateKey(), focus = "" } = {}) {
       x.mobile && !x.canText ? '<span class="ccx-chip is-warn">Can\'t text</span>' : "",
     ].join("");
     const tel = String(x.mobile || "").replace(/[^\d+]/g, "");
-    return `<article class="ccx-card" data-pid="${esc(x.pid)}" style="--c:${esc(x.colour || "#94a3b8")}">
+    return `<article class="ccx-card" data-pid="${esc(x.pid)}" data-cat="${esc(x.catId)}" style="--c:${esc(x.colour || "#94a3b8")}">
       <div class="ccx-top">
         <a class="ccx-name" href="${ptHref(x.pid)}" target="_blank">${esc(x.name || "No name")}</a>${tier}
         <span class="ccx-tx"><i class="ccx-dot"></i>${esc(x.cat)} · ${lenText(Number(x.len) || 30)}</span>
@@ -117,7 +158,16 @@ export function openConcierge({ dateKey = toDateKey(), focus = "" } = {}) {
       ${facts.length ? `<dl class="ccx-facts">${facts.map(([k, v]) => `<dt>${esc(k)}</dt><dd>${esc(v)}</dd>`).join("")}</dl>` : ""}
       ${guide}
       ${chips ? `<div class="ccx-chips">${chips}</div>` : ""}
-      <div class="ccx-acts">${tel ? `<a class="lh-btn" href="tel:${esc(tel)}">Call ${esc(x.mobile)}</a>` : '<span class="muted">No mobile on file</span>'}</div>
+      ${statusHtml(x)}
+      <div class="ccx-acts">
+        ${tel ? `<a class="lh-btn" href="tel:${esc(tel)}">Call ${esc(x.mobile)}</a>` : '<span class="muted">No mobile on file</span>'}
+        <button type="button" class="lh-btn is-quiet" data-log="no_answer">No answer</button>
+        <button type="button" class="lh-btn is-quiet" data-log="voicemail">Left voicemail</button>
+        <button type="button" class="lh-btn is-quiet" data-log="spoke">Spoke to them</button>
+        <button type="button" class="lh-btn" data-log="booked">Booked</button>
+        <button type="button" class="lh-btn is-quiet" data-log="not_now">Not now</button>
+      </div>
+      <div class="ccx-form" hidden></div>
     </article>`;
   }
 
@@ -125,6 +175,7 @@ export function openConcierge({ dateKey = toDateKey(), focus = "" } = {}) {
     inSettings = false;
     drawDays();
     const d = days.find((x) => x.date === sel);
+    curDay = d || null;
     if (!d) {
       sub.textContent = "Who to contact to fill the calendar.";
       body.innerHTML = `<div class="ccx-empty"><strong>${esc(dayLabel(sel))} hasn't been worked out yet</strong>
@@ -175,7 +226,10 @@ export function openConcierge({ dateKey = toDateKey(), focus = "" } = {}) {
       ${skipped.length ? `<ul>${skipped.map((s) => `<li><a href="${ptHref(s.pid)}" target="_blank">${esc(s.name || "No name")}</a>${
         s.cat ? ` · ${esc(s.cat)}` : ""} · ${esc(s.text || WHY[s.why] || "")}</li>`).join("")}</ul>` : ""}</details>` : "";
 
-    body.innerHTML = notes + comingHtml + gapHtml + freeHtml + skipHtml;
+    const done = d.done || [];
+    const doneHtml = done.length ? `<details class="ccx-free ccx-sec"><summary>Already contacted (${done.length})</summary>
+      ${done.map((x) => card(x, x.group === "coming" ? "coming" : "gap")).join("")}</details>` : "";
+    body.innerHTML = notes + comingHtml + gapHtml + doneHtml + freeHtml + skipHtml;
   }
 
   /* ---------- Refresh ---------- */
@@ -259,10 +313,40 @@ export function openConcierge({ dateKey = toDateKey(), focus = "" } = {}) {
     });
   }
 
+  async function saveLog(card, outcome, extra) {
+    const btns = [...card.querySelectorAll("[data-log], [data-logsave]")];
+    btns.forEach((b) => { b.disabled = true; });
+    try {
+      const r = await callApi({ action: "concierge", op: "log", date: sel, pid: card.dataset.pid, catId: card.dataset.cat, outcome, ...extra });
+      if (r && r.problem) { showToast(r.problem); return; }
+      const d = days.find((x) => x.date === sel);
+      if (d && r && r.log) { d.log = d.log || {}; d.log[`${card.dataset.pid}|${card.dataset.cat}`] = r.log; }
+      const top = body.scrollTop;
+      draw();
+      body.scrollTop = top;
+      showToast(OUT_DONE[outcome] || "Logged");
+      window.dispatchEvent(new CustomEvent("concierge:changed", { detail: { date: sel } }));
+    } catch (err) {
+      console.error("Concierge log failed:", err);
+      showToast("Couldn't save. Try again.");
+    } finally {
+      btns.forEach((b) => { if (b.isConnected) b.disabled = false; });
+    }
+  }
+  dlg.addEventListener("change", (e) => {
+    const sel2 = e.target.closest('[data-f="reason"]');
+    if (!sel2) return;
+    const r = REASONS.find(([name]) => name === sel2.value);
+    const until = sel2.closest(".ccx-form").querySelector('[data-f="until"]');
+    if (r && until) until.value = plusDays(r[1]);
+  });
+
   // Opened from a calendar badge: that patient's card, with the call guide open
   function showFocus() {
     if (!focus || sel !== dateKey) return;
     const el = [...body.querySelectorAll(".ccx-card[data-pid]")].find((c) => c.dataset.pid === focus);
+    const box = el && el.closest("details.ccx-free");
+    if (box) box.open = true;   // already contacted: open that list first
     if (!el) return;
     el.classList.add("is-focus");
     const g = el.querySelector("details.ccx-guide");
@@ -275,6 +359,36 @@ export function openConcierge({ dateKey = toDateKey(), focus = "" } = {}) {
     if (e.target === dlg) { dlg.close(); return; }
     const day = e.target.closest("[data-day]");
     if (day) { sel = day.dataset.day; draw(); return; }
+    const lb = e.target.closest("[data-log]");
+    if (lb) {
+      const card = lb.closest(".ccx-card");
+      const out = lb.dataset.log;
+      if (out === "spoke" || out === "not_now") {
+        const f = card.querySelector(".ccx-form");
+        f.innerHTML = formHtml(out);
+        f.hidden = false;
+        const first = f.querySelector("input, select");
+        if (first) first.focus();
+      } else {
+        saveLog(card, out, {});
+      }
+      return;
+    }
+    const ls = e.target.closest("[data-logsave]");
+    if (ls) {
+      const card = ls.closest(".ccx-card");
+      const f = card.querySelector(".ccx-form");
+      const val = (n) => { const el = f.querySelector(`[data-f="${n}"]`); return el ? el.value.trim() : ""; };
+      if (ls.dataset.logsave === "not_now" && !val("until")) { showToast("Choose when to suggest them again."); return; }
+      saveLog(card, ls.dataset.logsave, { note: val("note"), reason: val("reason"), until: val("until") });
+      return;
+    }
+    if (e.target.closest("[data-logcancel]")) {
+      const f = e.target.closest(".ccx-form");
+      f.hidden = true;
+      f.innerHTML = "";
+      return;
+    }
     const a = e.target.closest("[data-act]");
     if (!a) return;
     if (a.dataset.act === "close") dlg.close();
