@@ -1976,6 +1976,18 @@ match /inv_count_drafts/{id} {
       allow delete: if false;
     }
 
+    // Treatment categories, the waits between treatments, and services moved by hand (Settings → Services and pricing).
+    // All staff read them (booking checks, the concierge); only Admins change them.
+    match /service_settings/{id} {
+      allow read: if isStaff();
+      allow write: if isAdmin() && id == 'categories'
+        && request.resource.data.keys().hasOnly(['categories', 'rules', 'services', 'updatedAt', 'updatedBy', 'updatedByUid'])
+        && request.resource.data.categories is list && request.resource.data.categories.size() <= 40
+        && request.resource.data.rules is list && request.resource.data.rules.size() <= 200
+        && request.resource.data.services is map && request.resource.data.services.size() <= 800
+        && request.resource.data.updatedByUid == request.auth.uid;
+    }
+
         // Start of Day: the layout everyone sees (Settings → Start of Day)
     match /sod_settings/{id} {
       allow read: if request.auth != null;

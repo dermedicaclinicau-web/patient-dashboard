@@ -7,6 +7,7 @@ import { renderUiTextSettings } from "./ui-text-settings.js";
 import { renderPlanWorkflowSettings } from "./plan-workflow-settings.js";
 import { renderPlanCopySettings } from "./plan-copy-settings.js";
 import { mountServicePrices } from "./service-prices.js";
+import { mountServiceCategories } from "./service-categories.js";
 import { mountSodSettings } from "./sod-settings.js";
 import { mountEndOfDaySettings } from "./end-of-day-admin.js";
 import { mountTabSettings } from "./tab-settings.js";
@@ -30,6 +31,13 @@ const PLAN_TABS = [
   ["copy", "Patient copy"],
 ];
 const PLAN_TAB_KEY = "settings-plans-tab";
+
+// Services and pricing: two sub-tabs (the last one used is remembered for this browser tab)
+const PRICE_TABS = [
+  ["prices", "Prices"],
+  ["categories", "Categories and rules"],
+];
+const PRICE_TAB_KEY = "settings-pricing-tab";
 
 const isAdmin = (s) => /^admin$/i.test(String((s && s.role) || ""));
 
@@ -91,9 +99,34 @@ export function mountSettings(container, { param = "", staff = null } = {}) {
   }
   else if (tab === "workflow") renderPlanWorkflowSettings(body, { staff });
   else if (tab === "wording") renderUiTextSettings(body, { staff });
-  else if (tab === "pricing") mountServicePrices(body, { staff });
+  else if (tab === "pricing") mountPricing(body, String(param || "").split("/")[1], staff);
   else if (tab === "sod") mountSodSettings(body, { staff });
   else if (tab === "eod") mountEndOfDaySettings(body, { staff });
   else if (tab === "tabs") mountTabSettings(body, { staff });
   else mountRecordingSettings(body, { staff, embedded: true });
+}
+
+
+// Services and pricing: Prices, and Categories and rules
+function mountPricing(body, asked, staff) {
+  let sub = PRICE_TABS.some(([k]) => k === asked) ? asked
+    : (() => { try { return sessionStorage.getItem(PRICE_TAB_KEY) || ""; } catch { return ""; } })();
+  if (!PRICE_TABS.some(([k]) => k === sub)) sub = "prices";
+  body.innerHTML = `<div class="ps-subtabs" role="tablist" aria-label="Services and pricing">${PRICE_TABS.map(([k, l]) =>
+    `<button type="button" role="tab" data-sub="${k}" aria-selected="${k === sub}">${l}</button>`).join("")}</div>
+    <div data-role="sub"></div>`;
+  const show = (k) => {
+    sub = k;
+    try { sessionStorage.setItem(PRICE_TAB_KEY, k); } catch { /* not essential */ }
+    body.querySelectorAll("[data-sub]").forEach((b) => b.setAttribute("aria-selected", String(b.dataset.sub === k)));
+    const el = document.createElement("div");   // a fresh box each time, so the last tab's listeners go with it
+    body.querySelector('[data-role="sub"]').replaceChildren(el);
+    if (k === "categories") mountServiceCategories(el, { staff });
+    else mountServicePrices(el, { staff });
+  };
+  body.addEventListener("click", (e) => {
+    const b = e.target.closest("[data-sub]");
+    if (b && b.dataset.sub !== sub) show(b.dataset.sub);
+  });
+  show(sub);
 }
