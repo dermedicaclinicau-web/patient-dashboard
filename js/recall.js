@@ -135,6 +135,47 @@ function contactText(c) {
   const bits = REACH.filter(([k]) => n[k]).map(([k, , w]) => plural(n[k], w));
   return bits.length ? bits.join(" · ") : "Not yet";
 }
+const CH_NAME = { phone: "Call", text: "Text", email: "Email", chat: "Chat" };
+const PREF_WORD = { phone: "a call", text: "texts", email: "email", chat: "chat" };
+// "today", "yesterday", "3 days ago"
+function agoText(iso) {
+  const d = new Date(iso || "");
+  if (isNaN(d)) return "";
+  const n = daysFrom(fmtKey(d), todayKey());
+  return n <= 0 ? "today" : n === 1 ? "yesterday" : `${n} days ago`;
+}
+// Every contact, oldest first. Ours: ch, ok (got through). Theirs: in (they replied).
+function trailOf(c) {
+  const out = [];
+  c.log.forEach((l) => {
+    const w = String(l.what || ""), k = l.kind;
+    if (k === "reply" && !/STOP/i.test(w)) { out.push({ ch: "text", in: true, at: l.at, what: w }); return; }
+    if (k === "contact" && /^They replied/.test(w)) { out.push({ ch: l.via || "text", in: true, at: l.at, what: w }); return; }
+    const ch = channelOf(l);
+    if (ch) out.push({ ch, ok: /^(Spoke to them|Booked)/.test(w), at: l.at, what: w });
+  });
+  return out;
+}
+// The dots on each row: the last 5 contacts, oldest on the left
+function trailHtml(c) {
+  const tr = trailOf(c).slice(-5);
+  if (!tr.length) return "";
+  return `<span class="rc-trail">${tr.map((x) => `<i class="is-${x.ch}${x.in ? " is-in" : x.ok ? " is-ok" : ""}" title="${esc(
+    `${x.in ? x.what : `${CH_NAME[x.ch]}: ${x.what.replace(/ · waiting to hear back$/, "")}`} · ${dayOf(x.at)}`)}"></i>`).join("")}</span>`;
+}
+// "Call after 3pm" → 15, "after 10:30am" → 10.5, "after 3" → 15
+const toHour = (m) => {
+  let h = Number(m[1]) + (Number(m[2]) || 0) / 60;
+  if (m[3] === "pm" && h < 12) h += 12;
+  else if (m[3] === "am" && h >= 12) h -= 12;
+  else if (!m[3] && h < 8) h += 12;
+  return h;
+};
+const hourText = (x) => {
+  const d = new Date();
+  d.setHours(Math.floor(x), Math.round((x % 1) * 60), 0, 0);
+  return d.toLocaleTimeString("en-AU", d.getMinutes() ? { hour: "numeric", minute: "2-digit" } : { hour: "numeric" });
+};
 function lastContactText(c) {
   const l = c.log.slice().reverse().find((x) => channelOf(x));
   if (!l) return "Not yet";
@@ -722,7 +763,7 @@ export function mountRecall(container, { staff = null } = {}) {
           : c.smsStop ? ` <span class="rc-dnc is-sms" title="${esc(smsStopText(c))}">No texts</span>` : ""}</strong><small>${meta}</small>${
           tagChipsHtml(c.tags, tagLib, { max: 3, cls: "is-row" })}</span>
         ${tag}
-        ${reachHtml(c)}
+        ${trailHtml(c)}${reachHtml(c)}
         ${side ? `<span class="rc-side">${esc(side)}</span>` : ""}
         ${contact}
       </div>`;
@@ -875,8 +916,9 @@ export function mountRecall(container, { staff = null } = {}) {
   // Call on top (unless it's drawn elsewhere), then Text · Email · Patient
   function contactHtml(c, withCall = true) {
     const tel = telOf(c.mobile);
-    return `<div class="rc-contact">
-      ${withCall ? (tel ? `<a class="rc-call is-main" href="tel:${esc(tel)}" data-call="${esc(c.id)}">${I.phone}<span>Call ${esc(mobileText(c.mobile))}</span></a>`
+    const tn = c.status === "open" ? callTimeNote(c) : null;
+    return `${tn ? `<p class="rc-time${tn.bad ? " is-bad" : " is-ok"}">${I.clock}<span>${esc(tn.text)}</span></p>` : ""}<div class="rc-contact">
+      ${withCall ? (tel ? `<a class="rc-call is-main${tn && tn.bad ? " is-offtime" : ""}" href="tel:${esc(tel)}" data-call="${esc(c.id)}">${I.phone}<span>Call ${esc(mobileText(c.mobile))}</span></a>`
         : '<span class="rc-nomob">No mobile on file</span>') : ""}
       ${tel && c.status !== "closed" ? (c.dnc || c.smsStop
         ? `<button type="button" class="lh-btn" disabled title="${esc(c.dnc ? dncTitle(c) : smsStopText(c))}">${I.msg}<span>Text</span></button>`
@@ -909,11 +951,142 @@ export function mountRecall(container, { staff = null } = {}) {
         <span class="rc-oncall-t" data-role="callTime">${clock(Date.now() - call.start)}</span></div>
       ${withSub ? `<p class="rc-oncall-sub">${esc(sub)}</p>` : ""}`;
   }
-  function viaHtml() {
-    return `<div class="rc-ask">How did you reach them?</div>
-      <div class="rc-via" role="radiogroup" aria-label="How did you reach them?">${VIAS.map(([k, l, ic], i) =>
-        `<button type="button" class="rc-via-b${draft.via === k ? " is-on" : ""}" data-via="${k}" role="radio" aria-checked="${draft.via === k}">
-          ${ic}<span>${esc(l)}</span><kbd>${i + 1}</kbd></button>`).join("")}</div>
+  // What their tags say: preferred way, no calls, best time to call
+  function prefsOf(c) {
+    const out = { via: "", noCalls: false, after: null, before: null };
+    (c.tags || []).forEach((id) => {
+      const tg = tagLib.find((x) => x.id === id);
+      const low = String((tg && tg.label) || "").toLowerCase();
+      if (!low) return;
+      if (/\b(no|don'?t|do not|never)\b[^,.]*\b(calls?|phone|ring)\b/.test(low)) out.noCalls = true;
+      if (/prefer|only|best|likes?/.test(low)) {
+        const v = /\b(text|texts|sms)\b/.test(low) ? "text" : /\be-?mails?\b/.test(low) ? "email"
+          : /\b(chat|messenger|facebook|fb|instagram|insta|whatsapp|dm)\b/.test(low) ? "chat"
+          : /\b(call|calls|phone|ring)\b/.test(low) ? "phone" : "";
+        if (v && !out.via && !(v === "phone" && out.noCalls)) out.via = v;
+      }
+      const a = /\bafter\s+(\d{1,2})(?::(\d{2}))?\s*(am|pm)?/.exec(low);
+      const b = /\bbefore\s+(\d{1,2})(?::(\d{2}))?\s*(am|pm)?/.exec(low);
+      if (a) out.after = toHour(a);
+      if (b) out.before = toHour(b);
+      if (/\bmornings?\b/.test(low) && out.before == null) out.before = 12;
+      if (/\bafternoons?\b/.test(low) && out.after == null) out.after = 12;
+      if (/\bevenings?\b/.test(low) && out.after == null) out.after = 17;
+    });
+    if (out.noCalls && out.via === "phone") out.via = "";
+    return out;
+  }
+
+  // Is now a good time to call them? null when their tags don't say
+  function callTimeNote(c) {
+    const p = prefsOf(c);
+    if (p.noCalls) return { bad: true, when: "", text: "Their tag says not to call. Text or email them instead." };
+    if (p.after == null && p.before == null) return null;
+    const now = new Date();
+    const h = now.getHours() + now.getMinutes() / 60;
+    const win = p.after != null && p.before != null ? `between ${hourText(p.after)} and ${hourText(p.before)}`
+      : p.after != null ? `after ${hourText(p.after)}` : `before ${hourText(p.before)}`;
+    const bad = (p.after != null && h < p.after) || (p.before != null && h >= p.before);
+    const nowT = now.toLocaleTimeString("en-AU", { hour: "numeric", minute: "2-digit" });
+    return { bad, when: `Best ${win}.`, text: bad ? `Prefers calls ${win}. It's ${nowT} now.` : `Prefers calls ${win}. Now's a good time.` };
+  }
+
+  // "Try next": one suggestion worked out from what's been tried. { via, text, tone } or null
+  function nextStep(c) {
+    if (c.status !== "open" || c.onHold) return null;
+    const p = prefsOf(c);
+    const f = first(c.patientName) || "They";
+    const canCall = !!telOf(c.mobile) && !p.noCalls;
+    const canText = isMobile(c.mobile) && !c.dnc && !c.smsStop;
+    const canEmail = !!c.email && !c.dnc;
+    const can = { phone: canCall, text: canText, email: canEmail, chat: !c.dnc };
+    const tn = callTimeNote(c);
+    const tip = tn && tn.bad && tn.when ? ` ${tn.when}` : "";
+    const ring = (text, tone) => ({ via: "phone", text: text + tip, tone });
+    const tr = trailOf(c);
+    const last = tr[tr.length - 1];
+    const age = (x) => (x ? daysFrom(fmtKey(new Date(x.at)), todayKey()) : 999);
+    const ON = { text: "by text", email: "by email", chat: "on chat" };
+    const DID = { text: "Texted", email: "Emailed", chat: "Messaged on chat" };
+
+    // 1. A text reply is waiting
+    if (c.replyOpen && c.reply) {
+      const yes = c.reply.kind === "yes";
+      return canCall ? ring(`${f} replied ${yes ? "YES" : "to a text"} ${agoText(c.reply.at)}${yes ? ": they want to book" : ""}. Give them a call.`, "good")
+        : { via: "text", text: `${f} replied ${agoText(c.reply.at)}. Text them back.`, tone: "good" };
+    }
+    // 2. They replied by email or chat lately
+    if (last && last.in && last.ch !== "phone" && age(last) <= 14) {
+      return { via: last.ch, text: `${f} replied ${ON[last.ch] || ""} ${agoText(last.at)}. Follow up there.`, tone: "good" };
+    }
+    // 3. Spoke to them lately
+    if (last && last.ok && age(last) <= 14) return { via: null, text: `Spoke to them ${agoText(last.at)}. Follow up as agreed.`, tone: "wait" };
+    // 4. Not contacted yet
+    if (!tr.length) {
+      if (p.via && can[p.via]) {
+        return p.via === "phone" ? ring("Not contacted yet. Their tag says they prefer a call.")
+          : { via: p.via, text: `Not contacted yet. Their tag says they prefer ${PREF_WORD[p.via]}.` };
+      }
+      if (canCall) return ring("Not contacted yet. Start with a call.");
+      if (canText) return { via: "text", text: "Their tag says not to call. Start with a text." };
+      if (canEmail) return { via: "email", text: `${p.noCalls ? "Their tag says not to call" : "No mobile on file"}. Start with an email.` };
+      return null;
+    }
+    const outs = tr.filter((x) => !x.in);
+    const heard = tr.some((x) => x.in || x.ok);
+    // 5. Something went out in the last 2 days: give them time
+    if (!last.in && last.ch !== "phone" && age(last) < 2) {
+      return { via: null, text: `${DID[last.ch]} ${agoText(last.at)}. Give them a day or two to reply.`, tone: "wait" };
+    }
+    // 6. Lots of tries, never heard back
+    if (!heard && outs.length >= 6) {
+      return { via: null, text: `Tried ${outs.length} times without hearing back. If the next try doesn't work, use Stop recall below.`, tone: "stop" };
+    }
+    // 7. Their preferred way wasn't the last one tried
+    if (p.via && can[p.via] && last.ch !== p.via) {
+      return p.via === "phone" ? ring("Their tag says they prefer a call. Try that next.")
+        : { via: p.via, text: `Their tag says they prefer ${PREF_WORD[p.via]}. Try that next.` };
+    }
+    // 8. Calls going unanswered
+    let miss = 0;
+    for (let i = tr.length - 1; i >= 0 && tr[i].ch === "phone" && !tr[i].ok && !tr[i].in; i--) miss++;
+    if (miss >= 2) {
+      const lastText = tr.slice().reverse().find((x) => x.ch === "text" && !x.in);
+      if (canText && age(lastText) > 3) return { via: "text", text: `${miss} calls with no answer. Try a text next.` };
+      if (canEmail) return { via: "email", text: `${miss} calls with no answer. Try an email next.` };
+    }
+    // 9. A text, email or chat with no reply
+    if (!last.in && last.ch !== "phone" && canCall) return ring(`${DID[last.ch]} ${agoText(last.at)} with no reply. Give them a call.`);
+    // 10. One missed call
+    if (miss === 1 && canCall) return ring(`No answer ${agoText(last.at)}. Try again at a different time of day.`);
+    return null;
+  }
+
+  // The button on "Try next" that does it
+  function nextBtn(c, nx) {
+    const tel = telOf(c.mobile);
+    if (nx.via === "phone" && tel) return `<a class="rc-next-go" href="tel:${esc(tel)}" data-call="${esc(c.id)}">${I.phone}<span>Call now</span></a>`;
+    if (nx.via === "text" && draft.sms == null) return `<button type="button" class="rc-next-go" data-act="sms">${I.msg}<span>Write a text</span></button>`;
+    if (nx.via === "email" && c.email) return `<a class="rc-next-go" href="mailto:${esc(c.email)}" data-card="${esc(c.id)}">${I.mail}<span>Write an email</span></a>`;
+    if (nx.via === "chat" && draft.via !== "chat") return `<button type="button" class="rc-next-go" data-via="chat">${I.chats}<span>Log a chat</span></button>`;
+    return "";
+  }
+
+  function viaHtml(c) {
+    const p = prefsOf(c);
+    const nx = nextStep(c);
+    const banner = nx ? `<div class="rc-next is-${nx.tone || "go"}">
+        <span class="rc-next-ic">${nx.via ? (VIAS.find((v) => v[0] === nx.via) || [])[2] || I.dot : nx.tone === "stop" ? I.ban : I.clock}</span>
+        <div class="rc-next-t"><small>Try next</small><strong>${esc(nx.text)}</strong></div>
+        ${nextBtn(c, nx)}</div>` : "";
+    return `${banner}<div class="rc-ask">How did you reach them?</div>
+      <div class="rc-via" role="radiogroup" aria-label="How did you reach them?">${VIAS.map(([k, l, ic], i) => {
+        const on = draft.via === k;
+        const cls = `${on ? " is-on" : ""}${nx && nx.via === k && !on ? " is-next" : ""}`;
+        return `<button type="button" class="rc-via-b${cls}" data-via="${k}" role="radio" aria-checked="${on}"${
+          p.via === k ? ' title="Their preferred way, from their tags"' : ""}>
+          ${p.via === k ? '<span class="rc-star" aria-label="Preferred">★</span>' : ""}${ic}<span>${esc(l)}</span><kbd>${i + 1}</kbd></button>`;
+      }).join("")}</div>
       ${VIA_HINT[draft.via] ? `<p class="rc-via-hint">${esc(VIA_HINT[draft.via])}</p>` : ""}`;
   }
   function workHtml(c, t, inSession) {
@@ -931,7 +1104,7 @@ export function mountRecall(container, { staff = null } = {}) {
     const via = onCall ? "phone" : draft.via || "phone";
     const ownDate = !!draft.remind && !PICKS.some(([, fn]) => fn(t) === draft.remind);   // picked from the calendar
     return `
-      ${onCall ? "" : viaHtml()}
+      ${onCall ? "" : viaHtml(c)}
       <div class="rc-ask">${onCall ? "How did it go?" : "What happened?"}</div>
       <div class="rc-tiles${via === "phone" ? "" : " is-3"}">${tilesFor(via).map(([k, l, key]) => `<button type="button" class="rc-tile${k === "booked" ? " is-good" : ""}" data-out="${k}">
         ${tileIcon(k, via)}<span>${esc(l)}</span><kbd>${key}</kbd></button>`).join("")}</div>
@@ -1167,7 +1340,7 @@ export function mountRecall(container, { staff = null } = {}) {
           <div><h3>${esc(c.patientName || "Unknown patient")}</h3><div class="rc-pchips">${chipsHtml(c, t)}</div></div></div>
         ${noticesHtml(c)}
         ${onCall ? onCallHtml(c, t, false) : `<div class="rc-ss-num">${tel ? esc(mobileText(c.mobile)) : "No mobile on file"}</div>
-          ${tel ? `<a class="rc-call is-main is-big" href="tel:${esc(tel)}" data-call="${esc(c.id)}">${I.phone}<span>Call</span><kbd>C</kbd></a>` : ""}`}
+          ${tel ? `<a class="rc-call is-main is-big${c.status === "open" && (callTimeNote(c) || {}).bad ? " is-offtime" : ""}" href="tel:${esc(tel)}" data-call="${esc(c.id)}">${I.phone}<span>Call</span><kbd>C</kbd></a>` : ""}`}
         ${contactHtml(c, false)}${smsBoxHtml()}
         ${ctxHtml(c, t)}
       </section>
@@ -1272,6 +1445,10 @@ export function mountRecall(container, { staff = null } = {}) {
     seenSel = inRows(id);
     draft = blank();
     moreOpen = false;
+    // Their preferred way (from their tags) is chosen for them, if it's possible for this patient
+    const oc = findCard(id);
+    const pv = oc && oc.status === "open" && !oc.dnc ? prefsOf(oc).via : "";
+    if (pv && pv !== "phone" && (pv !== "text" || (isMobile(oc.mobile) && !oc.smsStop)) && (pv !== "email" || oc.email)) draft.via = pv;
     drawList();
     drawPanel(true);
     if (session) return;

@@ -15243,3 +15243,50 @@ dialog.msx .msx-sel { width: 100%; min-height: 0; height: 36px; padding: 0 .45re
 .rc-reach-i.is-email { background: #f5f3ff; color: #6d28d9; }
 .rc-reach-i.is-chat { background: #fffbeb; color: #b45309; }
 @media (max-width: 480px) { .rc-reach { display: none; } }
+
+/* ---------- Recall: Try next ---------- */
+.rc-next { display: flex; align-items: center; gap: .7rem; margin: 0 0 .9rem; padding: .7rem .8rem;
+  border: 1px solid #99f6e4; border-left: 4px solid #0f766e; border-radius: 12px; background: #f0fdfa; color: #0f766e; }
+.rc-next.is-good { border-color: #bbf7d0; border-left-color: #15803d; background: #f0fdf4; color: #15803d; }
+.rc-next.is-wait { border-color: #e2e8f0; border-left-color: #64748b; background: #f8fafc; color: #475569; }
+.rc-next.is-stop { border-color: #fde68a; border-left-color: #b45309; background: #fffbeb; color: #b45309; }
+.rc-next-ic { display: grid; place-items: center; flex-shrink: 0; width: 34px; height: 34px; border-radius: 50%;
+  background: #fff; box-shadow: 0 1px 3px rgba(15, 23, 42, .08); }
+.rc-next-ic svg { width: 17px; height: 17px; }
+.rc-next-t { flex: 1; min-width: 0; }
+.rc-next-t small { display: block; font-size: .68rem; font-weight: 700; letter-spacing: .05em; text-transform: uppercase; opacity: .75; }
+.rc-next-t strong { display: block; color: #1e293b; font-size: .88rem; font-weight: 600; line-height: 1.35; }
+.rc-next-go { display: inline-flex; align-items: center; gap: .35rem; flex-shrink: 0; padding: .45rem .8rem;
+  border: 1.5px solid currentColor; border-radius: 999px; background: #fff; color: inherit; font: inherit;
+  font-size: .8rem; font-weight: 700; text-decoration: none; white-space: nowrap; cursor: pointer; }
+.rc-next-go:hover { background: currentColor; }
+.rc-next-go:hover span, .rc-next-go:hover svg { color: #fff; }
+.rc-next-go svg { width: 14px; height: 14px; }
+
+/* The preferred channel (★) and the suggested one (glow) */
+.rc-star { position: absolute; top: 3px; left: 6px; color: #f59e0b; font-size: .85rem; line-height: 1; }
+.rc-via-b.is-next { border-color: #f59e0b; box-shadow: 0 0 0 3px rgba(245, 158, 11, .22); animation: rcNextPulse 2.2s ease-in-out infinite; }
+@keyframes rcNextPulse { 50% { box-shadow: 0 0 0 5px rgba(245, 158, 11, .1); } }
+@media (prefers-reduced-motion: reduce) { .rc-via-b.is-next { animation: none; } }
+
+/* Best time to call */
+.rc-time { display: flex; align-items: center; gap: .45rem; margin: 0 0 .55rem; padding: .45rem .7rem;
+  border-radius: 10px; font-size: .8rem; font-weight: 600; line-height: 1.35; }
+.rc-time svg { width: 14px; height: 14px; flex-shrink: 0; }
+.rc-time.is-ok { background: #f0fdf4; color: #15803d; }
+.rc-time.is-bad { background: #fffbeb; color: #b45309; }
+.rc-call.is-main.is-offtime { background: #b45309; border-color: #b45309; }
+.rc-call.is-main.is-offtime:hover { background: #92400e; border-color: #92400e; }
+
+/* Contact trail on each row: oldest on the left */
+.rc-trail { position: relative; display: inline-flex; align-items: center; gap: 6px; flex-shrink: 0; padding: 0 3px; }
+.rc-trail::before { content: ""; position: absolute; left: 6px; right: 6px; top: 50%; height: 2px; margin-top: -1px;
+  border-radius: 2px; background: #e2e8f0; }
+.rc-trail i { position: relative; width: 9px; height: 9px; border-radius: 50%; background: currentColor; }
+.rc-trail i.is-phone { color: #0f766e; }
+.rc-trail i.is-text { color: #2563eb; }
+.rc-trail i.is-email { color: #7c3aed; }
+.rc-trail i.is-chat { color: #d97706; }
+.rc-trail i.is-ok { width: 11px; height: 11px; box-shadow: 0 0 0 2px #fff, 0 0 0 3.5px currentColor; }
+.rc-trail i.is-in { background: #fff; box-shadow: inset 0 0 0 2.5px currentColor; }
+@media (max-width: 1100px) { .rc-trail { display: none; } }
