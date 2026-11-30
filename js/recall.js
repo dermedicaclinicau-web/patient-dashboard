@@ -253,6 +253,23 @@ const setPref = (k, v) => { try { localStorage.setItem(k, v ? "1" : "0"); } catc
 // The note box grows with what's typed (up to 240px, then it scrolls)
 const grow = (ta) => { ta.style.height = "auto"; ta.style.height = `${Math.min(ta.scrollHeight + 2, 240)}px`; };
 const textedAt = (c) => { const d = new Date(c.lastTextAt || ""); return isNaN(d) ? 0 : d.getTime(); };
+// Handled: someone called, texted, emailed or chatted with them, and they haven't booked yet
+const HANDLED_WAIT = 2;       // days a handled card sits in "Handled · waiting to hear back" in My calls
+const HANDLED_TAB_DAYS = 7;   // how far back the Handled tab looks
+const isHandled = (c, t) => c.status === "open" && !c.replyOpen && !!c.lastContactDay && daysFrom(c.lastContactDay, t) < HANDLED_WAIT;
+const recentDone = (c, t) => c.status === "open" && !!c.lastContactDay && daysFrom(c.lastContactDay, t) < HANDLED_TAB_DAYS;
+// "No answer today", "Texted yesterday · Allie"
+function handledLabel(c, t) {
+  const l = c.log.slice().reverse().find((x) => x.byUid && channelOf(x));
+  if (!l) {
+    const n = daysFrom(c.lastContactDay, t);
+    return `Contacted ${n <= 0 ? "today" : n === 1 ? "yesterday" : `${n} days ago`}`;
+  }
+  const w = String(l.what || "");
+  const what = l.kind === "contact" ? ({ text: "Texted", email: "Emailed", chat: "Chat sent" }[l.via] || "Contacted")
+    : l.kind === "text" || w === "Sent a text" ? "Texted" : l.kind === "email" ? "Emailed" : w;
+  return `${what} ${agoText(l.at)}${l.byUid !== me() && l.by ? ` · ${first(l.by)}` : ""}`;
+}
 
 // Redraws a box without losing the cursor: the focused field (by data-role) and its selection come back
 function keepFocus(box, fn) {
@@ -309,6 +326,7 @@ function norm(snap) {
       ? { at: String(x.reply.at || ""), text: String(x.reply.text || ""), kind: String(x.reply.kind || "other") } : null,
     replyOpen: x.replyOpen === true, months: Number(x.months) || 0,
     lastTextAt: s("lastTextAt"), textHoldUntil: s("textHoldUntil"), texts: Number(x.texts) || 0,
+    lastContactDay: s("lastContactDay"), lastContactBy: s("lastContactBy"),
     flowState: s("flowState"), flowDueAt: Number(x.flowDueAt) || 0,
     joinedCat: s("joinedCat"), alsoDue: Array.isArray(x.alsoDue) ? x.alsoDue.map(String) : [],
     dnc: x.dnc === true, dncWhy: s("dncWhy"), nextAppt: s("nextAppt"), callBackDue: s("callBackDue"),
@@ -385,6 +403,7 @@ export function mountRecall(container, { staff = null } = {}) {
   let seenSel = false;
   let panelSig = "", panelId = "";
   let moreOpen = false;
+  let doneOpen = false;      // My calls → "Handled · waiting to hear back" unfolded
   let draft = blank();
   const saving = new Map();   // card id → what's being saved ("Saving: No answer")
   let autoNext = getPref("rc_autonext", true);
@@ -464,6 +483,12 @@ export function mountRecall(container, { staff = null } = {}) {
 
   /* ---------- What each tab loads ---------- */
   function tabBase(tab) {
+    if (tab === "handled") {
+      const w = [where("status", "==", "open"), where("lastContactDay", ">=", addDays(todayKey(), -(HANDLED_TAB_DAYS - 1)))];
+      if (ui.who === "mine") w.push(where("lastContactBy", "==", me()));
+      else if (ui.who !== "all") w.push(where("lastContactBy", "==", ui.who));
+      return w;
+    }
     if (tab === "mine") {
       const w = [where("status", "==", "open"), where("stage", "==", "call")];
       if (ui.who === "mine") w.push(where("assignedToId", "==", me()));
@@ -477,6 +502,7 @@ export function mountRecall(container, { staff = null } = {}) {
   function tabSections() {
     const t = todayKey(), d30 = addDays(t, -30), d182 = addDays(t, -182);
     const base = [...tabBase(ui.tab), ...(ui.cat ? [where("category", "==", ui.cat)] : []), ...apptWhere()];
+    if (ui.tab === "handled") return [{ key: "handled", title: "", where: base, order: ["lastContactDay", "desc"] }];
     const lv = lvRange();
     if (lv) return [{ key: ui.tab, title: "", where: [...base, ...lvWhere(lv)], order: ["lastVisit", "desc"] }];
     const due = ["dueDate", "desc"];
@@ -566,12 +592,13 @@ export function mountRecall(container, { staff = null } = {}) {
       waiting: countOf([...tabBase("waiting"), ...cat, ...lvc]),
       later: countOf([...tabBase("later"), ...cat, ...lvc]),
       booked: countOf([...tabBase("booked"), ...cat, ...lvc]),
+      handled: countOf([...tabBase("handled"), ...cat]),
       logged: countOf([where("lastContactBy", "==", uid), where("lastContactDay", "==", t)]),
       replies: countOf([...mine, where("replyOpen", "==", true)]),
       callBacks: countOf([...mine, where("callBackDue", ">", ""), where("callBackDue", "<=", t), orderBy("callBackDue")]),
       bookedMonth: countOf([where("bookedAt", ">=", keyDate(`${t.slice(0, 8)}01`).toISOString())]),
     };
-    cats.forEach((k) => { jobs[`cat:${k}`] = countOf([...tabBase(ui.tab), where("category", "==", k), ...apptWhere(), ...lvc]); });
+    cats.forEach((k) => { jobs[`cat:${k}`] = countOf([...tabBase(ui.tab), where("category", "==", k), ...apptWhere(), ...(ui.tab === "handled" ? [] : lvc)]); });
     sections.forEach((s) => { if (s.title) jobs[`sec:${s.key}`] = countOf([...s.where, orderBy(s.order[0], s.order[1])]); });
     const keys = Object.keys(jobs);
     const vals = await Promise.all(keys.map((k) => jobs[k]));
@@ -663,12 +690,12 @@ export function mountRecall(container, { staff = null } = {}) {
       return `<button type="button" class="rc-tab${on ? " is-on" : ""}" data-tab="${k}" role="tab" aria-selected="${on}">${esc(label)}${n != null ? ` <em>${n.toLocaleString()}</em>` : ""}</button>`;
     };
     $("tabs").innerHTML = tab("mine", ui.who === "mine" ? "My calls" : "Calls") + tab("waiting", "Waiting") +
-      tab("later", "Call back") + tab("booked", "Booked");
+      tab("later", "Call back") + tab("handled", "Handled") + tab("booked", "Booked");
   }
 
   function drawWho() {
     const s = $("who");
-    $("whoRow").hidden = ui.tab !== "mine";
+    $("whoRow").hidden = ui.tab !== "mine" && ui.tab !== "handled";
     const team = new Set(settings.team);
     const opts = [["mine", "Mine"], ["all", "Everyone's"],
       ...people.filter((p) => team.has(p.id) && p.id !== me()).map((p) => [p.id, p.name])];
@@ -696,7 +723,7 @@ export function mountRecall(container, { staff = null } = {}) {
     const searchingNow = ui.q.trim().length >= 2;
     $("filters").hidden = searchingNow;
     const active = [];
-    if (ui.tab === "mine" && ui.who !== "mine") {
+    if ((ui.tab === "mine" || ui.tab === "handled") && ui.who !== "mine") {
       const p = people.find((x) => x.id === ui.who);
       active.push(["who", ui.who === "all" ? "Everyone's calls" : `${p ? p.name : "Someone else"}'s calls`]);
     }
@@ -740,6 +767,7 @@ export function mountRecall(container, { staff = null } = {}) {
         ? `<span class="rc-tag is-${esc(c.reply.kind)}">${esc(REPLY_TAG[c.reply.kind] || "Replied")}</span>`
       : c.callBackDue && c.status === "open" && c.stage === "call"
         ? `<span class="rc-tag is-cb">${c.callBackDue < t ? `Call back · since ${esc(short(c.callBackDue))}` : "Call back today"}</span>`
+      : recentDone(c, t) ? `<span class="rc-tag is-done">${I.check}<span>${esc(handledLabel(c, t))}</span></span>`
       : c.status === "open" && c.flowState === "wait" && c.flowDueAt
         ? `<span class="rc-tag is-flow">Flow: waiting until ${esc(short(fmtKey(new Date(c.flowDueAt))))}</span>`
       : c.status === "open" && c.flowState === "joined" ? `<span class="rc-tag is-flow">With their ${esc(c.joinedCat || "other")} recall</span>`
@@ -775,9 +803,34 @@ export function mountRecall(container, { staff = null } = {}) {
     const block = (g, title, list) => (list.length
       ? `<div class="rc-sub-h" data-g="${g}">${esc(title)}</div><div class="rc-list">${list.map((c) => rowHtml(c, t)).join("")}</div>` : "");
     const rest = rows.filter((c) => !c.replyOpen && !isCallBack(c));
-    return block("replies", "Replied · follow up first", rows.filter((c) => c.replyOpen)) +
+    const todo = rest.filter((c) => !isHandled(c, t));
+    const done = rest.filter((c) => isHandled(c, t)).sort((a, b) => b.lastContactDay.localeCompare(a.lastContactDay));
+    const top = block("replies", "Replied · follow up first", rows.filter((c) => c.replyOpen)) +
       block("callbacks", "Call back today · as promised", callBacks(rows)) +
-      GROUPS.map(([g, title, test]) => block(g, title, bySpend(rest.filter((c) => test(daysFrom(c.dueDate, t)))))).join("");
+      GROUPS.map(([g, title, test]) => block(g, title, bySpend(todo.filter((c) => test(daysFrom(c.dueDate, t)))))).join("");
+    const allDone = !top && done.length ? `<div class="rc-alldone">${I.check}<div><strong>All done for now</strong>
+      <small>Everyone in these calls has been contacted. Anyone who doesn't reply moves back up here after ${HANDLED_WAIT} days.</small></div></div>` : "";
+    const handled = done.length ? `<details class="rc-done" data-role="doneGroup"${doneOpen || !top ? " open" : ""}${!top && !doneOpen ? ' data-auto="1"' : ""}>
+        <summary><span class="rc-done-ic">${I.check}</span>
+          <span class="rc-done-t"><strong>Handled · waiting to hear back</strong>
+            <small>Contacted in the last ${HANDLED_WAIT} days. They move back up if there's no reply.</small></span>
+          <em>${done.length}</em><span class="rc-done-chev">${I.chev}</span></summary>
+        <div class="rc-list">${done.map((c) => rowHtml(c, t)).join("")}</div></details>` : "";
+    return top + allDone + handled;
+  }
+  // Handled tab: grouped by the day they were contacted
+  function handledRows(rows, t) {
+    const groups = [];
+    rows.forEach((c) => {
+      let g = groups[groups.length - 1];
+      if (!g || g.k !== c.lastContactDay) groups.push((g = { k: c.lastContactDay, list: [] }));
+      g.list.push(c);
+    });
+    const label = (k) => (k === t ? "Today" : k === addDays(t, -1) ? "Yesterday" : short(k));
+    return `<p class="rc-done-intro">${I.check}<span>Contacted in the last ${HANDLED_TAB_DAYS} days and not booked yet.
+        Replies still show up in My calls.</span></p>` +
+      groups.map((g) => `<div class="rc-sub-h">${esc(label(g.k))} · ${g.list.length}</div>
+        <div class="rc-list">${g.list.map((c) => rowHtml(c, t)).join("")}</div>`).join("");
   }
   function scrollGroup(g) {
     if (!g) return;
@@ -787,6 +840,10 @@ export function mountRecall(container, { staff = null } = {}) {
   }
 
   function emptyText(sec) {
+    if (sec.key === "handled" && !ui.tag && !ui.spend && !ui.appt && !ui.cat) {
+      return ui.who === "mine" ? `You haven't contacted anyone in the last ${HANDLED_TAB_DAYS} days. Patients you call, text, email or chat with show up here.`
+        : `Nobody has been contacted in the last ${HANDLED_TAB_DAYS} days.`;
+    }
     if (ui.tag) return "Nobody here with that tag.";
     if (ui.spend) return "Nobody here in that spend tier.";
     if (ui.appt) return ui.appt === "yes" ? "Nobody here with an upcoming visit." : "Nobody here without an upcoming visit.";
@@ -809,7 +866,7 @@ export function mountRecall(container, { staff = null } = {}) {
     if (sec.error) return `<div class="rc-sec">${head}<p class="rc-empty">${esc(sec.error)}</p></div>`;
     if (!sec.loaded) return `<div class="rc-sec">${head}<div class="skeleton" style="height:140px;border-radius:12px"></div></div>`;
     const body = !sec.rows.length ? `<p class="rc-empty">${esc(emptyText(sec))}</p>`
-      : sec.key === "mine" ? groupedRows(sec.rows, t)
+      : sec.key === "mine" ? groupedRows(sec.rows, t) : sec.key === "handled" ? handledRows(sec.rows, t)
         : `<div class="rc-list">${sec.rows.map((c) => rowHtml(c, t)).join("")}</div>`;
     const more = sec.more ? `<button type="button" class="lh-btn is-quiet rc-more" data-more="${sec.key}">Load ${PAGE} more</button>` : "";
     return `<div class="rc-sec">${head}${body}${more}</div>`;
@@ -839,7 +896,8 @@ export function mountRecall(container, { staff = null } = {}) {
         s.rows.forEach((c) => { if (c.replyOpen) out.push(c.id); });
         callBacks(s.rows).forEach((c) => out.push(c.id));
         GROUPS.forEach(([, , test]) => bySpend(s.rows.filter((c) =>
-          !c.replyOpen && !isCallBack(c) && test(daysFrom(c.dueDate, t)))).forEach((c) => out.push(c.id)));
+          !c.replyOpen && !isCallBack(c) && !isHandled(c, t) && test(daysFrom(c.dueDate, t)))).forEach((c) => out.push(c.id)));
+        if (doneOpen) s.rows.filter((c) => !c.replyOpen && !isCallBack(c) && isHandled(c, t)).forEach((c) => out.push(c.id));
       }
       else s.rows.forEach((c) => out.push(c.id));
     });
@@ -1392,8 +1450,8 @@ export function mountRecall(container, { staff = null } = {}) {
 
   function startSession() {
     if (ui.tab !== "mine" || ui.q.trim().length >= 2) return;
-    const ids = shownIds().filter((id) => { const c = findCard(id); return c && c.status === "open"; });
-    if (!ids.length) { showToast("Nothing to call right now."); return; }
+    const ids = shownIds().filter((id) => { const c = findCard(id); return c && c.status === "open" && !isHandled(c, todayKey()); });
+    if (!ids.length) { showToast("Everyone here has been contacted. Nice work!"); return; }
     session = { ids, calls: 0, booked: 0, paused: false, done: false, waitMore: false };
     sessionSig = ""; sessionId = "";
     root.classList.add("is-session");
@@ -1792,6 +1850,7 @@ export function mountRecall(container, { staff = null } = {}) {
   root.addEventListener("toggle", (e) => {   // toggle doesn't bubble, so this listens on the way down
     const ds = e.target.dataset || {};
     if (ds.role === "more") moreOpen = e.target.open;
+    if (ds.role === "doneGroup" && !e.target.dataset.auto) doneOpen = e.target.open;
     if (ds.mail) { if (e.target.open) openMail.add(ds.mail); else openMail.delete(ds.mail); }
   }, true);
   root.addEventListener("change", async (e) => {
