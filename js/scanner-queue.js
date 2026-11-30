@@ -199,7 +199,8 @@ async function finish(it, prep, read) {
   // The Scan app asks straight away for a docket ("Receive it now?"); its other scans wait under "to finish"
   const inApp = document.body.classList.contains("scan-app");
   if (ok && read.kind === "docket" && inApp) {
-    window.dispatchEvent(new CustomEvent("scan:docket", { detail: { id: it.id, photo: prep.blob } }));
+    window.dispatchEvent(new CustomEvent("scan:docket", {
+      detail: { id: it.id, photo: prep.blob, base64: prep.base64, result: read.result } }));
     return;
   }
   const where = inApp ? "Tap “to finish” at the bottom of the camera screen" : "In the Scanner, find it under “Ready to check”";

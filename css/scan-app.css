@@ -139,7 +139,9 @@ button.sa-pill { cursor: pointer; touch-action: manipulation; }
 }
 
 /* ===== A docket was just read: "Receive it now?" ===== */
-.sa-ask[open] { width: min(420px, calc(100vw - 24px)); padding: 18px; border: 0; border-radius: 20px; text-align: center; }
+.sa-ask[open] { position: fixed; inset: 0; margin: auto; width: min(420px, calc(100vw - 24px)); height: fit-content;
+  max-height: calc(100dvh - 24px); overflow-y: auto; box-sizing: border-box; padding: 18px; border: 0; border-radius: 20px;
+  text-align: center; }
 .sa-ask::backdrop { background: rgba(15, 23, 42, .55); }
 .sa-ask-img { width: 100%; max-height: 40dvh; object-fit: contain; border-radius: 12px; background: #f1f5f9; }
 .sa-ask h3 { margin: 12px 0 4px; font-size: 20px; }
@@ -186,3 +188,14 @@ button.sa-pill { cursor: pointer; touch-action: manipulation; }
   background: #16a34a; color: #fff; font-size: 42px; font-weight: 700; }
 .sa-done h2 { margin: 0 0 6px; }
 .sa-done p { margin: 0 0 18px; color: #475569; line-height: 1.5; }
+
+/* While a photo is being read: "please wait" for dockets (the camera can still be used) */
+.scan-reading { position: absolute; left: 50%; bottom: 1rem; z-index: 2; transform: translateX(-50%);
+  display: flex; flex-direction: column; align-items: center; gap: .25rem; width: max-content; max-width: calc(100% - 1.5rem);
+  padding: .75rem 1.1rem; border-radius: 16px; background: rgba(6, 40, 36, .9); color: #fff; text-align: center; pointer-events: none; }
+.scan-reading[hidden] { display: none; }
+.scan-reading strong { display: flex; align-items: center; gap: .55rem; font-size: 1rem; }
+.scan-reading small { font-size: .85rem; opacity: .9; }
+.scan-reading-spin { flex: none; width: 16px; height: 16px; border: 2px solid rgba(255, 255, 255, .35); border-top-color: #5eead4;
+  border-radius: 50%; animation: sa-spin .8s linear infinite; }
+@media (prefers-reduced-motion: reduce) { .scan-reading-spin { animation-duration: 2s; } }
