@@ -15320,3 +15320,111 @@ dialog.msx .msx-sel { width: 100%; min-height: 0; height: 36px; padding: 0 .45re
 .rc-done-intro { display: flex; align-items: center; gap: .45rem; margin: 0 0 .4rem; padding: .55rem .8rem;
   border-radius: 10px; background: #f0fdf4; color: #15803d; font-size: .82rem; }
 .rc-done-intro svg { width: 15px; height: 15px; flex-shrink: 0; }
+
+/* ===================== Treatment plan: cards (redesign, step 1) ===================== */
+.tpx { --tpx-line: #e9e5f8; display: grid; gap: .25rem; }
+
+/* Priority headings: Now / Next / Later, with the subtotal on the right */
+.tpx-ph { display: flex; align-items: baseline; gap: .6rem; margin: 1rem .1rem .45rem; }
+.tpx-ph:first-child { margin-top: .25rem; }
+.tpx-ph::before { content: ""; align-self: center; width: 8px; height: 8px; flex: none; border-radius: 50%; background: var(--p, #7c3aed); }
+.tpx-ph strong { font-size: .95rem; color: #1e1b4b; }
+.tpx-ph small { font-size: .8rem; color: var(--muted); }
+.tpx-ph-tot { margin-left: auto; font-size: .82rem; font-weight: 700; color: #0f766e; font-variant-numeric: tabular-nums; }
+.tpx-ph-tot:empty { display: none; }
+
+/* One treatment (--c is the concern colour, set on the card) */
+.tpx-card { --c: #94a3b8; position: relative; margin-bottom: .5rem; padding: .85rem 1rem; border: 1px solid var(--tpx-line);
+  border-radius: 14px; background: #fff; box-shadow: 0 1px 2px rgba(15, 23, 42, .04); transition: border-color .15s, box-shadow .15s; }
+.tpx-card:hover { border-color: color-mix(in srgb, var(--c) 35%, var(--tpx-line)); }
+.tpx-card.is-warn { border-color: #fcd34d; }
+.tpx-card.is-off { background: #f8fafc; box-shadow: none; }
+.tpx-card.is-off :is(.tpx-name, .tpx-sess, .tpx-dot) { opacity: .55; }
+.tpx-card.is-flash { animation: tpx-flash 1.4s ease-out; }
+@keyframes tpx-flash { 0%, 35% { box-shadow: 0 0 0 3px rgba(15, 118, 110, .35); } 100% { box-shadow: 0 1px 2px rgba(15, 23, 42, .04); } }
+
+.tpx-top { display: flex; align-items: flex-start; gap: .75rem; }
+.tpx-main { flex: 1; min-width: 0; }
+.tpx-title { display: flex; flex-wrap: wrap; align-items: baseline; gap: .15rem .55rem; }
+.tpx-dot { align-self: center; width: 9px; height: 9px; flex: none; border-radius: 50%; background: var(--c);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--c) 18%, #fff); }
+.tpx-name { font-size: .98rem; font-weight: 600; color: #0f172a; overflow-wrap: anywhere; }
+.tpx-meta { font-size: .8rem; color: var(--muted); }
+.tpx-sched { margin: .2rem 0 0 1.1rem; font-size: .8rem; color: #64748b; }
+.tpx-sched b { font-weight: 600; color: #334155; }
+.tpx-nudge { padding: 0; border: 0; background: none; color: var(--primary); font: inherit; text-decoration: underline;
+  text-underline-offset: 2px; cursor: pointer; }
+.tpx-side { display: flex; align-items: center; gap: .3rem; flex: none; }
+
+/* The one action button, and the ⋯ menu */
+.tpx-act { display: inline-flex; align-items: center; gap: .35rem; height: 34px; padding: 0 .85rem; border: 1px solid var(--border);
+  border-radius: 10px; background: #fff; color: #334155; font: inherit; font-size: .82rem; font-weight: 600; white-space: nowrap;
+  cursor: pointer; transition: background .15s, border-color .15s, color .15s; }
+.tpx-act svg { width: 15px; height: 15px; flex: none; }
+.tpx-act:hover { border-color: var(--primary); background: var(--primary-soft); color: var(--primary); }
+.tpx-act.is-warn { border-color: #fcd34d; background: #fffbeb; color: #92400e; }
+.tpx-act.is-warn:hover { border-color: #f59e0b; }
+.tpx-act.is-on { border-color: var(--primary); background: var(--primary-soft); color: var(--primary-hover); }
+.tpx-more { display: grid; place-items: center; width: 34px; height: 34px; padding: 0; border: 0; border-radius: 10px;
+  background: none; color: var(--muted); font-size: 1.1rem; line-height: 1; cursor: pointer; }
+.tpx-more:hover { background: var(--surface-2); color: var(--text); }
+.tpx-act:focus-visible, .tpx-more:focus-visible, .tpx-nudge:focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; }
+
+/* Sessions: numbered circles, oldest on the left */
+.tpx-sess { display: flex; flex-wrap: wrap; align-items: center; gap: .4rem .3rem; margin: .65rem 0 0 1.1rem; }
+.tpx-s { display: inline-flex; align-items: center; gap: .35rem; padding: 2px 4px 2px 2px; border: 0; border-radius: 999px;
+  background: none; font: inherit; cursor: pointer; }
+.tpx-s:hover { background: var(--surface-2); }
+.tpx-s:focus-visible { outline: 2px solid var(--primary); outline-offset: 1px; }
+.tpx-c { display: grid; place-items: center; width: 24px; height: 24px; flex: none; box-sizing: border-box; border: 2px solid #cbd5e1;
+  border-radius: 50%; background: #fff; color: #64748b; font-size: .72rem; font-weight: 700; }
+.tpx-c svg { width: 13px; height: 13px; }
+.tpx-sl { font-size: .76rem; color: #64748b; white-space: nowrap; }
+.tpx-link { width: 14px; height: 2px; flex: none; border-radius: 2px; background: #e2e8f0; }
+.tpx-s-more { font-size: .74rem; color: var(--muted); }
+.tpx-s.is-done .tpx-c { border-color: var(--c); background: var(--c); color: #fff; }
+.tpx-s.is-done.is-manual .tpx-c { background: color-mix(in srgb, var(--c) 30%, #fff); color: color-mix(in srgb, var(--c) 80%, #0f172a); }
+.tpx-s.is-booked .tpx-c { border-color: #2563eb; background: #dbeafe; color: #1d4ed8; }
+.tpx-s.is-booked .tpx-sl { font-weight: 600; color: #1d4ed8; }
+.tpx-s.is-planned .tpx-c { border-color: var(--c); color: color-mix(in srgb, var(--c) 75%, #0f172a); }
+.tpx-s.is-due .tpx-c { border-color: #f59e0b; background: #fef3c7; color: #92400e; }
+.tpx-s.is-due .tpx-sl { font-weight: 600; color: #b45309; }
+.tpx-s.is-overdue .tpx-c { border-color: #dc2626; background: #fee2e2; color: #991b1b; }
+.tpx-s.is-overdue .tpx-sl { font-weight: 600; color: #b91c1c; }
+.tpx-s.is-none .tpx-c { border-style: dashed; color: #94a3b8; }
+.tpx-s.is-skipped .tpx-c { border-style: dashed; opacity: .5; }
+.tpx-s.is-skipped .tpx-sl { text-decoration: line-through; }
+.tpx-s.is-clash .tpx-c { box-shadow: 0 0 0 2px #fff, 0 0 0 4px #f97316; }
+.tpx-s.is-sel { background: var(--primary-soft); }
+.tpx-s.is-sel .tpx-c { box-shadow: 0 0 0 2px #fff, 0 0 0 4px var(--primary); }
+
+/* Pills under the sessions: booked, too close to an event, reception asked */
+.tpx-pills { display: flex; flex-wrap: wrap; gap: .3rem; margin: .55rem 0 0 1.1rem; }
+.tpx-pills:empty { display: none; }
+.tpx-pill { display: inline-flex; align-items: center; gap: .3rem; padding: .15rem .6rem; border-radius: 999px;
+  background: #f1f5f9; color: #475569; font-size: .74rem; font-weight: 600; white-space: nowrap; }
+.tpx-pill svg { width: 12px; height: 12px; flex: none; }
+.tpx-pill.is-booked { background: #ecfdf5; color: #047857; }
+.tpx-pill.is-warn { background: #fffbeb; color: #92400e; }
+.tpx-pill.is-clash { background: #fff7ed; color: #c2410c; }
+.tpx-pill.is-asked { background: #eff6ff; color: #1d4ed8; }
+.tpx-pill.is-waiting { border: 1px dashed #cbd5e1; background: #fff; color: #64748b; }
+
+/* The small panel that opens inside a card (session options, Pick a month, Ask to rebook) */
+.tpx-panel { display: grid; gap: .6rem; margin-top: .8rem; padding-top: .8rem; border-top: 1px solid #f1f5f9; animation: tpx-in .16s ease-out; }
+.tpx-panel-h { font-size: .9rem; font-weight: 600; color: #0f172a; }
+.tpx-panel-acts { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: .4rem; }
+@keyframes tpx-in { from { opacity: 0; transform: translateY(-3px); } }
+
+/* Phones: the button goes full width under the name */
+@media (max-width: 640px) {
+  .tpx-top { flex-wrap: wrap; }
+  .tpx-side { width: 100%; }
+  .tpx-act { flex: 1; justify-content: center; height: 42px; }
+  .tpx-sched, .tpx-sess, .tpx-pills { margin-left: 0; }
+}
+@media (pointer: coarse) {
+  .tpx-c { width: 30px; height: 30px; }
+  .tpx-more { width: 42px; height: 42px; }
+}
+@media (prefers-reduced-motion: reduce) { .tpx-card.is-flash, .tpx-panel { animation: none; } }
