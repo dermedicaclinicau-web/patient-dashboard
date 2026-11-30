@@ -1,5 +1,6 @@
 import { fetchDayAppointments } from "./appointments.js";
 import { fetchDayBadges } from "./calendar-badges.js";
+import { loadCheckRules, patientVisits, checkBooking } from "./treatment-check.js";
 import { logout } from "./auth.js";
 import { openEndOfDay, endOfDayStatus } from "./end-of-day.js";
 import { minToText } from "./shift.js";
@@ -33,6 +34,7 @@ export function mountCalendar(container, param) {
   let dateKey = parseDateKey(param) ? param : toDateKey();
   const cache = new Map(); // dateKey -> data, for this visit only
   const badgeCache = new Map(); // dateKey -> badgesFor(), for this visit only
+  const soonCache = new Map();  // dateKey -> Map(patient ID -> their visits), for the "! Too soon" badges
   let seq = 0;
 
   container.innerHTML = `
@@ -88,7 +90,7 @@ export function mountCalendar(container, param) {
 
   async function load(force = false) {
     const mySeq = ++seq;
-    if (force) badgeCache.delete(dateKey);
+    if (force) { badgeCache.delete(dateKey); soonCache.delete(dateKey); }
     renderHeader();
 
     if (!force && cache.has(dateKey)) {
@@ -203,6 +205,53 @@ export function mountCalendar(container, param) {
     } catch (err) {
       console.warn("Calendar badges failed:", err);
     }
+    if (mySeq === seq && board.isConnected) paintSoon(appts, key, mySeq);
+  }
+
+  // Each card's live bookings: who and which services (cancelled and no-show left out)
+  function cardsOf(appts) {
+    return [...board.querySelectorAll(".appt[data-i]")].map((card) => {
+      const rows = String(card.dataset.rows || card.dataset.i).split(",").map(Number).map((i) => appts[i]).filter(Boolean)
+        .filter((a) => !/cancel|no.?show|\bdna\b|did not attend/i.test(String(a.status || "")));
+      return {
+        card,
+        pid: rows.length ? String(rows[0].patientId || "").trim() : "",
+        name: rows.length ? String(rows[0].patientName || "") : "",
+        services: rows.flatMap((a) => a.services || []),
+      };
+    }).filter((c) => c.pid && c.services.length);
+  }
+
+  // "! Too soon" / "! Check": today and later. One read per patient, six at a time, after the other badges.
+  async function paintSoon(appts, key, mySeq) {
+    if (key < toDateKey()) return;
+    const cards = cardsOf(appts);
+    if (!cards.length) return;
+    let look;
+    try { look = await loadCheckRules(); } catch (err) { console.warn("Too-soon check: rules not read", err); return; }
+    if (!look || mySeq !== seq || !board.isConnected) return;   // no look: Categories and rules not set up yet
+
+    const hist = soonCache.get(key) || new Map();
+    soonCache.set(key, hist);
+    const todo = [...new Set(cards.map((c) => c.pid))].filter((p) => !hist.has(p));
+    for (let i = 0; i < todo.length; i += 6) {
+      await Promise.all(todo.slice(i, i + 6).map(async (pid) => {
+        const c = cards.find((x) => x.pid === pid);
+        try { hist.set(pid, await patientVisits({ id: pid, pttId: pid, name: c.name, mergedIds: [] })); }
+        catch (err) { console.warn("Too-soon check: visits not read for", pid, err); hist.set(pid, null); }
+      }));
+      if (mySeq !== seq || !board.isConnected) return;   // moved to another day
+    }
+
+    cards.forEach(({ card, pid, services }) => {
+      const slot = card.querySelector(".appt-badges");
+      if (!slot) return;
+      slot.querySelectorAll(".cb-soon").forEach((n) => n.remove());
+      const h = hist.get(pid);
+      if (!h || !h.found) return;
+      const res = checkBooking(look, { dateKey: key, services }, h.visits);
+      if (res.stop || res.check) slot.insertAdjacentHTML("beforeend", tooSoonHtml(res));
+    });
   }
 
   // Navigation
@@ -243,6 +292,7 @@ export function mountCalendar(container, param) {
   function bookingChanged(key) {
     cache.delete(key);
     badgeCache.delete(key);
+    soonCache.delete(key);
     window.dispatchEvent(new Event("appts:changed"));   // End of Day works out the finish time again
   }
   async function openBooking(defaults = {}, existing = null) {
@@ -495,6 +545,14 @@ function noConsentHtml(b) {
   ].join("\n");
   return `<span class="cb cb-nocons" title="${escapeHtml(tip)}">! Cs${b.code ? `<b class="cb-code">${escapeHtml(b.code)}</b>` : ""}</span>`;
 }
+// "! Too soon" (red) or "! Check" (amber): the reasons show on hover
+function tooSoonHtml(res) {
+  const lines = res.items.flatMap((it) => it.notes.filter((n) => n.level !== "info").map((n) => `${it.service}: ${n.text}`));
+  const tip = [res.stop ? "Too soon for this treatment." : "Check with the clinician.", ...lines,
+    "From Settings → Categories and rules, and their visits as of the last PCN update."].join("\n");
+  return `<span class="cb cb-soon${res.stop ? "" : " is-check"}" title="${escapeHtml(tip)}">! ${res.stop ? "Too soon" : "Check"}</span>`;
+}
+
 // A booking added in the portal: tagged, with Edit and Remove
 function manualCard(a) {
   const services = (a.services || []).map((s) => `<span class="appt-service">${escapeHtml(s)}</span>`).join("");
