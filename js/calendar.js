@@ -11,6 +11,7 @@ import {
 import { can } from "./perms.js";
 import { confirmDialog } from "./dialog.js";
 import { openBookingDialog } from "./booking-dialog.js";
+import { openConcierge } from "./concierge-panel.js";
 import { removeManualAppt } from "./manual-appts.js";
 import { openBillingSheets } from "./billing-sheets.js";
 import { openApptEdit, changeClass, changeTagsHtml } from "./appt-edit.js";
@@ -60,6 +61,7 @@ export function mountCalendar(container, param) {
         <div class="cal-actions">
           ${can("calendar.book") ? '<button type="button" class="btn-primary cal-addbook" data-addbook>+ Add booking</button>' : ""}
           ${can("calendar.billing") ? '<button type="button" class="btn-ghost" data-printsheets>Print billing sheets</button>' : ""}
+          <button type="button" class="btn-ghost cal-concierge" data-concierge><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3l1.9 5.8L20 10l-6.1 1.2L12 17l-1.9-5.8L4 10l6.1-1.2z"/><path d="M19 17l.7 2.1L22 20l-2.3.9L19 23l-.7-2.1L16 20l2.3-.9z"/></svg><span>Concierge</span></button>
           <button type="button" class="btn-ghost cal-refresh">${ICON_REFRESH}<span>Refresh</span></button>
         </div>
       </div>
@@ -281,6 +283,8 @@ export function mountCalendar(container, param) {
   refreshBtn.addEventListener("click", () => load(true));
   const printBtn = q("[data-printsheets]");   // only there for people who can print billing sheets
   if (printBtn) printBtn.addEventListener("click", () => openBillingSheets({ dateKey, appts: shown }));
+  const ccBtn = q("[data-concierge]");
+  if (ccBtn) ccBtn.addEventListener("click", () => openConcierge({ dateKey }));
 
   /* ---------- Bookings added here ---------- */
   // Names and services from the days already looked at, for the suggestions
