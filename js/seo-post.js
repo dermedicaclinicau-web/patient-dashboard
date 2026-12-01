@@ -245,6 +245,7 @@ export async function openPostEditor(opts = {}) {
       <button type="button" class="lh-btn is-quiet" data-a="close">← Back</button>
       <span data-p="status"></span><span class="ws-pe-saved" data-p="saved"></span>
       <span class="inv-spacer"></span>
+      ${isPage ? '<button type="button" class="lh-btn is-quiet" data-a="design" title="Change the page as it looks: the words in every section, their order, and what shows on phones">Design</button>' : ""}
       <button type="button" class="lh-btn is-quiet" data-a="preview" title="See it as it will look, on a computer and a phone">Preview</button>
       <span class="ws-pe-acts" data-p="acts"></span>
     </div>
@@ -845,9 +846,12 @@ export async function openPostEditor(opts = {}) {
     const box = $("pagebox");
     if (!box) return;
     if (st.id) {
-      box.innerHTML = `<section class="ws-pe-sec"><h4>Page</h4><p class="ws-pe-note">${item && item.elementor
-        ? `Built with Elementor. ${item.portalBlock ? "The text here is the page's main text block. " : ""}Change the other sections <a href="${esc(item.elementorUrl || st.editUrl)}" target="_blank" rel="noopener">in Elementor ↗</a>.`
-        : "Uses the website's standard layout."}</p></section>`;
+      const el = !!(item && item.elementor);
+      box.innerHTML = `<section class="ws-pe-sec"><h4>Page</h4><p class="ws-pe-note">${el
+        ? `Built with Elementor. ${item.portalBlock ? "The text in Write is the page's main text block. " : ""}${isLive()
+          ? `It's live, so change its design <a href="${esc(item.elementorUrl || st.editUrl)}" target="_blank" rel="noopener">in Elementor ↗</a>.`
+          : "Change the rest of the page in Design: the words in every section, their order, and what shows on phones."}`
+        : "Uses the website's standard layout."}</p>${el && !isLive() ? '<button type="button" class="lh-btn" data-a="design">Open Design</button>' : ""}</section>`;
       return;
     }
     const D = st.design;
@@ -972,6 +976,164 @@ export async function openPostEditor(opts = {}) {
     });
   }
 
+  /* ----- Design: the real page at computer, tablet or phone width, changed in place (Elementor drafts) ----- */
+  // The page runs the plugin's Design script (preview link + &dpc_design=1), which sends each change here.
+  // Changes are saved one at a time, in order, through Apps Script (designSave), and can be undone (designUndo).
+  async function openDesign() {
+    if (!isPage) return;
+    if (isLive()) { showToast("It's live, so change its design in Elementor."); return; }
+    if (!st.id || dirty()) { if (!(await save({}, "Draft saved"))) return; }
+    if (!item || !item.elementor) { showToast("Design works on pages that copy a page's design. This one uses the website's standard layout."); return; }
+    let info0;
+    try {
+      info0 = await api("designGet", { id: st.id });
+      if (!pvLink || pvLink.expires * 1000 < Date.now() + 3600e3) pvLink = await api("preview", { id: st.id });
+    } catch (ex) { showToast(errText(ex)); return; }
+    if (!info0.elementor) { showToast("This page's design couldn't be read. Open it in Elementor."); return; }
+    const origin = new URL(pvLink.url).origin;
+    const D = { dev: "desk", y: 0, undo: info0.canUndo || "", changed: false, q: Promise.resolve(), lib: {}, at: 0, ready: false };
+    const W = { desk: 1280, tab: 820, mob: 390 };
+    const m = document.createElement("div");
+    m.className = "np-pv np-dv";
+    m.innerHTML = `<div class="np-pv-bar">
+        <div class="np-seg"><button type="button" data-dv="write">Write</button><button type="button" class="on">Design</button></div>
+        <div class="np-seg"><button type="button" class="on" data-dev="desk">Computer</button><button type="button" data-dev="tab">Tablet</button><button type="button" data-dev="mob">Phone</button></div>
+        <span class="np-dv-st" data-role="st"></span><span class="inv-spacer"></span>
+        <button type="button" class="lh-btn" data-dv="undo">↶ Undo</button>
+        <a class="lh-btn is-quiet" href="${esc(item.elementorUrl || st.editUrl)}" target="_blank" rel="noopener">Open in Elementor ↗</a>
+        <button type="button" class="lh-btn is-primary" data-dv="x">Done</button></div>
+      <div class="np-dv-body">
+        <div class="np-pv-stage"><div class="np-pv-frame is-desk"><iframe title="Design view"></iframe></div></div>
+        <aside class="np-lib" hidden></aside></div>
+      <p class="np-pv-note">Click any words to change them. Hover a section for ↑ ↓, hide and remove, and use + to add a section. Each change saves to the draft straight away.</p>`;
+    ov.appendChild(m);
+    const stage = m.querySelector(".np-pv-stage"), frame = m.querySelector(".np-pv-frame"), ifr = m.querySelector("iframe");
+    const lib = m.querySelector(".np-lib"), stEl = m.querySelector('[data-role="st"]');
+    const status = (t) => { stEl.textContent = t; };
+    const drawUndo = () => { m.querySelector('[data-dv="undo"]').disabled = !D.undo; };
+    const fit = () => {
+      const w = W[D.dev], h = stage.clientHeight - 32;
+      const k = Math.min(1, (stage.clientWidth - 32) / w);
+      frame.className = `np-pv-frame is-${D.dev === "mob" ? "mob" : "desk"}`;
+      frame.style.width = `${Math.round(w * k)}px`;
+      frame.style.height = `${h}px`;
+      ifr.style.cssText = `width:${w}px;height:${Math.round(h / k)}px;transform:scale(${k});transform-origin:0 0`;
+    };
+    const load = () => {
+      D.ready = false;
+      status("Loading…");
+      ifr.src = `${pvLink.url}&dpc_design=1&dpc_y=${D.y}&dpc_t=${Date.now()}`;
+    };
+    ifr.addEventListener("load", () => setTimeout(() => {
+      if (!D.ready && m.isConnected) status("The page didn't answer. If it stays blank, the website is blocking it: use Open in Elementor.");
+    }, 2500));
+
+    // One change at a time, in order
+    async function saveOps(ops, reload) {
+      status("Saving…");
+      try {
+        const r = await api("designSave", { id: st.id, ops });
+        if (r.changed) {
+          D.changed = true;
+          D.undo = r.canUndo || D.undo;
+          status(`Saved ${new Date().toLocaleTimeString("en-AU", { hour: "numeric", minute: "2-digit" })}`);
+        } else {
+          status("");
+          showToast((r.skipped || []).includes("shared")
+            ? "That's part of a shared template used on other pages, so it wasn't changed. Change it in Elementor."
+            : "That couldn't be changed here. Change it in Elementor.");
+          reload = true;   // show the page as it really is
+        }
+      } catch (ex) { status(""); showToast(errText(ex)); reload = true; }
+      drawUndo();
+      if (reload && m.isConnected) load();
+    }
+    const queue = (ops, reload) => { D.q = D.q.then(() => saveOps(ops, reload)); return D.q; };
+
+    // Messages from the page: only from the website, only from this frame
+    const onMsg = (e) => {
+      if (e.origin !== origin || e.source !== ifr.contentWindow || !e.data || e.data.t !== "dpc") return;
+      const d = e.data;
+      if (d.type === "ready") { D.ready = true; status(d.ok ? "" : "This page's design couldn't be read here. Use Open in Elementor."); }
+      else if (d.type === "scroll") D.y = Number(d.y) || 0;
+      else if (d.type === "text") queue([{ op: "text", el: d.el, key: d.key, value: d.value }], false);
+      else if (d.type === "section") {
+        if (d.act === "remove" && !confirm("Remove this section from the page? You can undo it.")) return;
+        queue([d.act === "hide" ? { op: "hide", el: d.el, device: d.device, on: !!d.on }
+          : d.act === "remove" ? { op: "remove", el: d.el } : { op: "move", el: d.el, dir: d.act === "up" ? -1 : 1 }], true);
+      } else if (d.type === "add") { D.at = Math.max(0, Number(d.at) || 0); lib.hidden = false; drawLib(); fit(); }
+    };
+    window.addEventListener("message", onMsg);
+
+    // Add a section: copied from one of the website's Elementor pages
+    function drawLib() {
+      const els = pageList().filter((x) => x.elementor).sort((a, b) => String(a.title).localeCompare(String(b.title)));
+      const L = D.lib;
+      lib.innerHTML = `<div class="np-lib-h"><b>Add a section</b><button type="button" class="lh-btn is-quiet" data-dv="libx" aria-label="Close">✕</button></div>
+        <p class="ws-pe-note">Copied from one of your pages, so it matches the website. It goes ${D.at ? `after section ${D.at}` : "at the top"}.</p>
+        <select class="fe-input" data-dv-from aria-label="The page to copy from"><option value="0">Choose a page…</option>${
+          els.map((x) => `<option value="${x.id}"${x.id === L.from ? " selected" : ""}>${esc(x.title)}</option>`).join("")}</select>
+        ${L.busy ? '<p class="ws-pe-note">Reading its sections…</p>' : (L.sections || []).map((s) => `<div class="np-lib-s">
+          <div><b>${esc(s.heading || `Section ${s.i + 1}`)}</b><small>${esc(s.text || (s.widgets || []).join(", "))}</small>${s.shared ? "<small>Has a shared template</small>" : ""}</div>
+          <button type="button" class="lh-btn" data-dv-add="${s.i}">Add</button></div>`).join("")}`;
+    }
+    m.addEventListener("change", async (e) => {
+      if (!e.target.matches("[data-dv-from]")) return;
+      const id = Number(e.target.value) || 0;
+      D.lib = { from: id, sections: [], busy: !!id };
+      drawLib();
+      if (!id) return;
+      try { const r = await api("layout", { id }); if (D.lib.from === id) D.lib.sections = r.sections || []; }
+      catch (ex) { showToast(errText(ex)); }
+      if (D.lib.from === id) { D.lib.busy = false; drawLib(); }
+    });
+
+    const close = async () => {
+      window.removeEventListener("message", onMsg);
+      window.removeEventListener("resize", fit);
+      status("Finishing…");
+      await D.q;
+      m.remove();
+      if (D.changed) await refreshFromWp();
+    };
+    m.addEventListener("click", async (e) => {
+      const db = e.target.closest("[data-dev]");
+      if (db) { D.dev = db.dataset.dev; m.querySelectorAll("[data-dev]").forEach((b) => b.classList.toggle("on", b === db)); fit(); load(); return; }
+      const ad = e.target.closest("[data-dv-add]");
+      if (ad) { lib.hidden = true; fit(); queue([{ op: "add", from: D.lib.from, si: Number(ad.dataset.dvAdd), at: D.at }], true); return; }
+      const b = e.target.closest("[data-dv]");
+      if (!b) return;
+      const a = b.dataset.dv;
+      if (a === "x" || a === "write") await close();
+      else if (a === "libx") { lib.hidden = true; fit(); }
+      else if (a === "undo" && D.undo) {
+        D.q = D.q.then(async () => {
+          status("Undoing…");
+          try { const r = await api("designUndo", { id: st.id, fid: D.undo }); D.undo = r.canUndo || ""; D.changed = true; status("Undone"); }
+          catch (ex) { status(""); showToast(errText(ex)); }
+          drawUndo();
+          if (m.isConnected) load();
+        });
+      }
+    });
+    window.addEventListener("resize", fit);
+    fit(); drawUndo(); load();
+  }
+
+  // After Design: the draft as WordPress has it now (the main text block may have changed there)
+  async function refreshFromWp() {
+    try {
+      const r = await api("get", { id: st.id });
+      item = r.item;
+      if (!locked && item.content != null) {
+        body.innerHTML = cleanHtml(item.content || "");
+        base = { ...base, content: toBlocks(body) };
+      }
+      drawPage();
+      changed();
+    } catch (ex) { showToast(errText(ex)); }
+  }
+
   /* ----- the toolbar ----- */
   function run(cmd) {
     if (locked) return;
@@ -1087,6 +1249,7 @@ export async function openPostEditor(opts = {}) {
     else if (act === "assess") await runAssess();
     else if (act === "applyall") applyAll();
     else if (act === "preview") await openPreview();
+    else if (act === "design") await openDesign();
     else if (act === "linkfind") await linkFind();
     else if (act === "linkapply") await linkApply();
     else if (act === "linkundo") await linkUndo();
@@ -1193,10 +1356,11 @@ export async function mountNewContent(container, { param = "" } = {}) {
 }
 
 function injectCss() {
-  if (document.getElementById("np-css-2")) return;
+  if (document.getElementById("np-css-3")) return;
   document.getElementById("np-css")?.remove();
+  document.getElementById("np-css-2")?.remove();
   const s = document.createElement("style");
-  s.id = "np-css-2";
+  s.id = "np-css-3";
   s.textContent = `
 .np{max-width:1000px}
 .np-head h3{margin:0 0 4px;font-size:18px}
@@ -1287,6 +1451,19 @@ function injectCss() {
 .np-lres{list-style:none;margin:4px 0 6px;padding:0;font-size:12px;line-height:1.6}
 .np-lres .is-ok{color:#15803d}.np-lres .is-bad{color:#b45309}
 .np-menu{display:flex;flex-direction:column;gap:6px;margin:6px 0 8px}
+.np-dv-body{flex:1;min-height:0;display:flex;position:relative}
+.np-dv-body .np-pv-stage{flex:1;min-width:0}
+.np-dv-st{font-size:12px;color:#64748b;white-space:nowrap}
+.np-lib{width:320px;flex:none;background:#fff;border-left:1px solid #e5e7eb;overflow:auto;padding:12px 14px}
+.np-lib[hidden]{display:none}
+.np-lib-h{display:flex;align-items:center;justify-content:space-between;margin-bottom:6px;font-size:14px}
+.np-lib .fe-input{width:100%;margin:6px 0 10px}
+.np-lib-s{display:flex;gap:8px;align-items:flex-start;padding:8px 0;border-top:1px solid #eef0f3}
+.np-lib-s>div{flex:1;min-width:0;display:flex;flex-direction:column}
+.np-lib-s b{font-size:12.5px}
+.np-lib-s small{font-size:11.5px;color:#64748b;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.np-lib-s .lh-btn{padding:4px 10px;font-size:12px;min-height:0}
+@media (max-width:760px){.np-lib{position:absolute;right:0;top:0;bottom:0;width:min(320px,90vw);box-shadow:-8px 0 24px rgba(0,0,0,.15)}}
 @media (max-width:640px){.np-row{grid-template-columns:minmax(0,1fr) auto}.np-type{display:none}}`;
   document.head.appendChild(s);
 }

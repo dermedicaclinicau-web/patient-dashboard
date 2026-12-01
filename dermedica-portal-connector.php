@@ -2,12 +2,14 @@
 /**
  * Plugin Name: Dermedica Portal Connector
  * Description: Lets the Dermedica staff portal read and update pages and blog posts (titles, SEO, status, redirects) with signed requests. No passwords are shared.
- * Version: 1.1.0
+ * Version: 1.2.0
  * Author: Dermedica
  */
 if (!defined('ABSPATH')) exit;
 
 define('DPC_NS', 'dermedica-portal/v1');
+// The staff portal's address: the only site allowed to show preview pages in a frame and to receive Design view messages
+if (!defined('DPC_PORTAL_ORIGIN')) define('DPC_PORTAL_ORIGIN', 'https://dermedicaclinicau-web.github.io');
 
 function dpc_key() {
   $k = get_option('dpc_secret');
@@ -101,6 +103,9 @@ add_action('rest_api_init', function () {
   $r('/menus', 'GET', 'dpc_menus');
   $r('/item/(?P<id>\d+)/menu', 'POST', 'dpc_menu_add');
   $r('/item/(?P<id>\d+)/preview', 'POST', 'dpc_preview_link');
+  $r('/item/(?P<id>\d+)/design', 'GET', 'dpc_design_get');
+  $r('/item/(?P<id>\d+)/design', 'POST', 'dpc_design_save');
+  $r('/item/(?P<id>\d+)/design-undo', 'POST', 'dpc_design_undo');
 });
 
 /* ---------- SEO fields: Yoast and All in One SEO ---------- */
@@ -537,9 +542,275 @@ add_filter('posts_results', function ($posts, $q) {
     nocache_headers();
     add_action('wp_head', function () { echo "<meta name=\"robots\" content=\"noindex, nofollow\">\n"; }, 1);
     add_filter('show_admin_bar', '__return_false');
+    // The portal can show it in a frame (and only the portal)
+    header_remove('X-Frame-Options');
+    header("Content-Security-Policy: frame-ancestors 'self' " . DPC_PORTAL_ORIGIN);
+    if (!empty($_GET['dpc_design'])) add_action('wp_footer', function () use ($id) { dpc_design_script($id); }, 999);
   }
   return $posts;
 }, 10, 2);
+
+/* ---------- + New WebContent: Design view (Elementor drafts) ---------- */
+
+// Widgets whose words can be changed from the portal: widget type => [setting => 'text' (plain) or 'html']
+function dpc_design_keys() {
+  return [
+    'heading' => ['title' => 'text'],
+    'text-editor' => ['editor' => 'html'],
+    'button' => ['text' => 'text'],
+    'icon-box' => ['title_text' => 'text', 'description_text' => 'text'],
+    'image-box' => ['title_text' => 'text', 'description_text' => 'text'],
+  ];
+}
+
+// Where an element sits in the page's Elementor data (any depth), or null
+function dpc_el_path($els, $id, $path = []) {
+  foreach ((array) $els as $k => $el) {
+    if (!is_array($el)) continue;
+    if ((string) ($el['id'] ?? '') === $id) return array_merge($path, [$k]);
+    if (!empty($el['elements'])) {
+      $hit = dpc_el_path($el['elements'], $id, array_merge($path, [$k, 'elements']));
+      if ($hit) return $hit;
+    }
+  }
+  return null;
+}
+
+function dpc_top_index($data, $id) {
+  foreach ($data as $i => $el) if (is_array($el) && (string) ($el['id'] ?? '') === $id) return $i;
+  return -1;
+}
+
+// The page's sections: heading, first words, whether it holds the portal's text block, and where it's hidden
+function dpc_design_get(WP_REST_Request $r) {
+  $id = (int) $r['id'];
+  $p = dpc_post_or_error($id);
+  if (is_wp_error($p)) return $p;
+  if (get_post_meta($id, '_elementor_edit_mode', true) !== 'builder') return ['ok' => true, 'elementor' => false, 'sections' => []];
+  $data = json_decode((string) get_post_meta($id, '_elementor_data', true), true);
+  $out = [];
+  foreach ((array) $data as $i => $sec) {
+    $heads = []; $texts = []; $kinds = [];
+    dpc_layout_scan($sec, $heads, $texts, $kinds);
+    $s = is_array($sec['settings'] ?? null) ? $sec['settings'] : [];
+    $out[] = ['i' => (int) $i, 'id' => (string) ($sec['id'] ?? ''), 'heading' => $heads[0] ?? '',
+      'text' => mb_substr(trim(implode(' ', $texts)), 0, 120), 'portal' => dpc_content_find([$sec]) !== null,
+      'hide' => ['desktop' => !empty($s['hide_desktop']), 'tablet' => !empty($s['hide_tablet']), 'mobile' => !empty($s['hide_mobile'])]];
+  }
+  $log = get_post_meta($id, '_dpc_design_log', true);
+  return ['ok' => true, 'elementor' => true, 'sections' => $out, 'canUndo' => is_array($log) && $log ? (string) $log[0]['fid'] : ''];
+}
+
+// ops: text { el, key, value } · move { el, dir } · hide { el, device, on } · remove { el } · add { from, si, at }
+// Drafts and scheduled pages only. The last 5 changes are kept so they can be undone, newest first.
+function dpc_design_save(WP_REST_Request $r) {
+  $id = (int) $r['id'];
+  $p = dpc_post_or_error($id);
+  if (is_wp_error($p)) return $p;
+  if ($p->post_status === 'publish') return new WP_Error('dpc_live', "It's live on the website. Change live pages in Elementor, so nothing changes by accident.", ['status' => 409]);
+  if (get_post_meta($id, '_elementor_edit_mode', true) !== 'builder') return new WP_Error('dpc_bad', 'This page is not built with Elementor.', ['status' => 400]);
+  $b = (array) $r->get_json_params();
+  $fid = preg_replace('/[^a-z0-9_-]/i', '', (string) ($b['fid'] ?? ''));
+  $ops = array_slice((array) ($b['ops'] ?? []), 0, 40);
+  if (!$fid || !$ops) return new WP_Error('dpc_bad', 'Nothing to change.', ['status' => 400]);
+  $raw = (string) get_post_meta($id, '_elementor_data', true);
+  $data = json_decode($raw, true);
+  if (!is_array($data)) return new WP_Error('dpc_bad', "The page's design could not be read.", ['status' => 400]);
+  $keys = dpc_design_keys();
+  $done = 0; $skipped = [];
+  foreach ($ops as $o) {
+    $o = (array) $o;
+    $op = (string) ($o['op'] ?? '');
+    $el = (string) ($o['el'] ?? '');
+    if ($op === 'text') {
+      $path = dpc_el_path($data, $el);
+      if (!$path) { $skipped[] = 'shared'; continue; }   // not in this page's own data: a shared template
+      $ref = &$data;
+      foreach ($path as $k) $ref = &$ref[$k];
+      $type = (string) ($ref['widgetType'] ?? '');
+      $key = (string) ($o['key'] ?? '');
+      if (!isset($keys[$type][$key])) { unset($ref); $skipped[] = 'not_text'; continue; }
+      if (!is_array($ref['settings'] ?? null)) $ref['settings'] = [];
+      $v = (string) ($o['value'] ?? '');
+      $ref['settings'][$key] = $keys[$type][$key] === 'html' ? wp_kses_post($v) : esc_html($v);
+      unset($ref);
+      $done++;
+      continue;
+    }
+    if ($op === 'add') {
+      $from = absint($o['from'] ?? 0);
+      $si = (int) ($o['si'] ?? -1);
+      $src = $from && get_post_meta($from, '_elementor_edit_mode', true) === 'builder'
+        ? json_decode((string) get_post_meta($from, '_elementor_data', true), true) : null;
+      if (!is_array($src) || !isset($src[$si])) { $skipped[] = 'no_source'; continue; }
+      $at = max(0, min(count($data), (int) ($o['at'] ?? count($data))));
+      array_splice($data, $at, 0, [dpc_new_ids($src[$si])]);
+      $done++;
+      continue;
+    }
+    $i = dpc_top_index($data, $el);
+    if ($i < 0) { $skipped[] = 'not_found'; continue; }
+    if ($op === 'move') {
+      $j = $i + ((int) ($o['dir'] ?? 1) < 0 ? -1 : 1);
+      if ($j < 0 || $j >= count($data)) { $skipped[] = 'edge'; continue; }
+      $t = $data[$i]; $data[$i] = $data[$j]; $data[$j] = $t;
+      $done++;
+    } elseif ($op === 'hide') {
+      $dev = in_array($o['device'] ?? '', ['desktop', 'tablet', 'mobile'], true) ? $o['device'] : 'mobile';
+      if (!is_array($data[$i]['settings'] ?? null)) $data[$i]['settings'] = [];
+      $data[$i]['settings']['hide_' . $dev] = !empty($o['on']) ? 'hidden-' . $dev : '';
+      $done++;
+    } elseif ($op === 'remove') {
+      array_splice($data, $i, 1);
+      $done++;
+    }
+  }
+  $log = get_post_meta($id, '_dpc_design_log', true);
+  if (!is_array($log)) $log = [];
+  if (!$done) return ['ok' => true, 'changed' => 0, 'skipped' => $skipped, 'canUndo' => $log ? (string) $log[0]['fid'] : ''];
+  update_post_meta($id, '_elementor_data', wp_slash(wp_json_encode($data)));
+  delete_post_meta($id, '_elementor_element_cache');
+  delete_post_meta($id, '_elementor_css');   // Elementor makes the page's styles again on the next view
+  array_unshift($log, ['fid' => $fid, 'at' => time(), 'before' => $raw, 'after_hash' => md5((string) get_post_meta($id, '_elementor_data', true))]);
+  update_post_meta($id, '_dpc_design_log', wp_slash(array_slice($log, 0, 5)));
+  kses_remove_filters(); wp_update_post(['ID' => $id]); kses_init();   // a new "last modified" date
+  clean_post_cache($id);
+  return ['ok' => true, 'changed' => $done, 'skipped' => $skipped, 'canUndo' => $fid];
+}
+
+// Puts back the newest change, if the page hasn't been edited since
+function dpc_design_undo(WP_REST_Request $r) {
+  $id = (int) $r['id'];
+  $p = dpc_post_or_error($id);
+  if (is_wp_error($p)) return $p;
+  $fid = preg_replace('/[^a-z0-9_-]/i', '', (string) (((array) $r->get_json_params())['fid'] ?? ''));
+  $log = get_post_meta($id, '_dpc_design_log', true);
+  if (!is_array($log) || !$log || (string) $log[0]['fid'] !== $fid) return ['ok' => false, 'code' => 'not_found', 'message' => 'Only the newest change can be undone.'];
+  if (md5((string) get_post_meta($id, '_elementor_data', true)) !== $log[0]['after_hash']) return ['ok' => false, 'code' => 'changed', 'message' => 'The page has been edited since.'];
+  update_post_meta($id, '_elementor_data', wp_slash($log[0]['before']));
+  delete_post_meta($id, '_elementor_element_cache');
+  delete_post_meta($id, '_elementor_css');
+  array_shift($log);
+  update_post_meta($id, '_dpc_design_log', wp_slash($log));
+  clean_post_cache($id);
+  return ['ok' => true, 'canUndo' => $log ? (string) $log[0]['fid'] : ''];
+}
+
+// The Design view script, added to a draft's preview when the portal opens it with &dpc_design=1.
+// Makes the words clickable and adds section tools. It only sends messages to the portal; it can't save anything itself.
+function dpc_design_script($id) {
+  $js = <<<'JS'
+(function () {
+  var P = __P__, ID = __ID__;
+  var inFrame = window.parent !== window;
+  var send = function (m) { m.t = 'dpc'; if (inFrame) window.parent.postMessage(m, P); };
+  var root = document.querySelector('.elementor.elementor-' + ID);
+  var w = window.innerWidth, DEV = w < 768 ? 'mobile' : w < 1025 ? 'tablet' : 'desktop';
+  var NAME = { mobile: 'phones', tablet: 'tablets', desktop: 'computers' };
+  var css = document.createElement('style');
+  css.textContent = '.dpc-sec{position:relative}.dpc-sec:hover{outline:2px dashed #1D9E75;outline-offset:-2px}' +
+    '.dpc-bar{position:absolute;top:6px;right:6px;z-index:99999;display:none;gap:3px}.dpc-sec:hover>.dpc-bar{display:flex}' +
+    '.dpc-b{font:600 12px/1 system-ui,sans-serif!important;border:0!important;border-radius:6px!important;background:#0F6E56!important;color:#fff!important;padding:7px 9px!important;cursor:pointer;margin:0!important;box-shadow:none!important}' +
+    '.dpc-add{position:absolute!important;left:50%;top:4px;transform:translateX(-50%);z-index:99999;width:26px;height:26px;padding:0!important;border-radius:50%!important;opacity:.35}' +
+    '.dpc-add:hover{opacity:1}.dpc-add-end{top:auto;bottom:4px}' +
+    '.dpc-ed{outline:1px dashed rgba(55,138,221,.55);outline-offset:2px;cursor:text}.dpc-ed:focus{outline:2px solid #378ADD}' +
+    '.dpc-hid{opacity:.35}.dpc-tag{position:absolute;left:6px;top:6px;z-index:99999;font:600 11px system-ui,sans-serif;background:#FAEEDA;color:#633806;padding:3px 8px;border-radius:999px}' +
+    '.dpc-note{position:fixed;bottom:10px;left:10px;z-index:99999;font:13px system-ui,sans-serif;background:#fff;color:#111;border:1px solid #ccc;padding:8px 10px;border-radius:8px}';
+  document.head.appendChild(css);
+  if (!inFrame) {
+    var n = document.createElement('div');
+    n.className = 'dpc-note';
+    n.textContent = 'Design mode. Open it from the portal to save changes.';
+    document.body.appendChild(n);
+  }
+  if (!root) { send({ type: 'ready', ok: false }); return; }
+  // Links and forms do nothing while designing
+  document.addEventListener('click', function (e) { if (e.target.closest('a')) e.preventDefault(); }, true);
+  document.addEventListener('submit', function (e) { e.preventDefault(); }, true);
+
+  // The words
+  var KEYS = { heading: [['title', '.elementor-heading-title', 'text']], 'text-editor': [['editor', '', 'html']],
+    button: [['text', '.elementor-button-text', 'text']],
+    'icon-box': [['title_text', '.elementor-icon-box-title', 'text'], ['description_text', '.elementor-icon-box-description', 'text']],
+    'image-box': [['title_text', '.elementor-image-box-title', 'text'], ['description_text', '.elementor-image-box-description', 'text']] };
+  root.querySelectorAll('[data-element_type="widget"]').forEach(function (wg) {
+    var type = String(wg.getAttribute('data-widget_type') || '').split('.')[0];
+    (KEYS[type] || []).forEach(function (k) {
+      var el = k[1] ? wg.querySelector(k[1]) : (wg.querySelector(':scope > .elementor-widget-container') || wg);
+      if (!el) return;
+      if (k[2] === 'text' && el.children.length === 1 && el.firstElementChild.tagName === 'A') el = el.firstElementChild;
+      el.setAttribute('contenteditable', 'true');
+      el.classList.add('dpc-ed');
+      var start = el.innerHTML;
+      el.addEventListener('focus', function () { start = el.innerHTML; });
+      el.addEventListener('blur', function () {
+        if (el.innerHTML === start) return;
+        start = el.innerHTML;
+        send({ type: 'text', el: wg.getAttribute('data-id'), key: k[0],
+          value: k[2] === 'html' ? el.innerHTML : el.innerText.replace(/\s+/g, ' ').trim() });
+      });
+      el.addEventListener('keydown', function (e) { if (k[2] === 'text' && e.key === 'Enter') { e.preventDefault(); el.blur(); } });
+      el.addEventListener('paste', function (e) {
+        e.preventDefault();
+        document.execCommand('insertText', false, (e.clipboardData || window.clipboardData).getData('text/plain'));
+      });
+    });
+  });
+
+  // The sections: move, hide on this kind of device, remove, and + to add one
+  var tops = Array.prototype.filter.call(root.querySelectorAll('[data-element_type="section"],[data-element_type="container"]'), function (s) {
+    var p = s.parentElement && s.parentElement.closest('[data-element_type]');
+    return !p || !root.contains(p);
+  });
+  var btn = function (a, label, title) { return '<button type="button" class="dpc-b" data-a="' + a + '" title="' + title + '">' + label + '</button>'; };
+  var plus = function (s, at, end) {
+    var b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'dpc-b dpc-add' + (end ? ' dpc-add-end' : '');
+    b.textContent = '+';
+    b.title = 'Add a section here';
+    b.addEventListener('click', function (e) { e.preventDefault(); e.stopPropagation(); send({ type: 'add', at: at }); });
+    s.appendChild(b);
+  };
+  tops.forEach(function (s, i) {
+    s.classList.add('dpc-sec');
+    var hidden = s.classList.contains('elementor-hidden-' + DEV);
+    if (hidden) {
+      s.classList.add('dpc-hid');
+      s.style.setProperty('display', s.getAttribute('data-element_type') === 'container' ? 'flex' : 'block', 'important');
+      var tag = document.createElement('span');
+      tag.className = 'dpc-tag';
+      tag.textContent = 'Hidden on ' + NAME[DEV];
+      s.appendChild(tag);
+    }
+    var bar = document.createElement('div');
+    bar.className = 'dpc-bar';
+    bar.innerHTML = btn('up', '↑', 'Move up') + btn('down', '↓', 'Move down') +
+      btn('hide', (hidden ? 'Show on ' : 'Hide on ') + NAME[DEV], '') + btn('remove', '✕', 'Remove this section');
+    bar.addEventListener('click', function (e) {
+      var b = e.target.closest('[data-a]');
+      if (!b) return;
+      e.preventDefault(); e.stopPropagation();
+      send({ type: 'section', act: b.getAttribute('data-a'), el: s.getAttribute('data-id'), i: i, device: DEV, on: !hidden });
+    });
+    s.appendChild(bar);
+    plus(s, i, false);
+    if (i === tops.length - 1) plus(s, tops.length, true);
+  });
+
+  // Where the page was scrolled to, kept when the portal reloads it after a change
+  var y = Number(new URLSearchParams(location.search).get('dpc_y') || 0);
+  if (y) window.addEventListener('load', function () { window.scrollTo(0, y); });
+  var tm = 0;
+  window.addEventListener('scroll', function () {
+    clearTimeout(tm);
+    tm = setTimeout(function () { send({ type: 'scroll', y: Math.round(window.scrollY) }); }, 200);
+  });
+  send({ type: 'ready', ok: true, sections: tops.length, device: DEV });
+})();
+JS;
+  echo '<script id="dpc-design">' . str_replace(['__P__', '__ID__'], [wp_json_encode(DPC_PORTAL_ORIGIN), (string) (int) $id], $js) . "</script>\n";
+}
 
 /* ---------- Redirects (the Redirection plugin) ---------- */
 
