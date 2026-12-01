@@ -1,8 +1,8 @@
 // SEO → Website → blog posts: write one (or start from an Advisor draft), add the SEO details, check spelling and the
 // advertising rules, then save it as a draft, mark it ready for review, publish it or schedule it.
-// Saved through Apps Script (action "wordpress") as WordPress blocks (paragraphs, headings, lists, images, quotes, dividers),
-// so it can still be edited in WordPress. Posts built with Elementor or using other blocks (columns, embeds…) keep their
-// words locked here: edit those in WordPress. Everything else can still be changed.
+// Saved through Apps Script (action "wordpress") as WordPress's own blocks (paragraphs, headings, lists, images, quotes,
+// dividers, two columns, image and text, a button, FAQ), so it can still be edited in WordPress. Blocks are dragged in
+// from the left; any other WordPress block is kept exactly as it was. Posts built with Elementor keep their words locked here.
 import { callApi } from "./appointments.js";
 import { can } from "./perms.js";
 import { showToast } from "./utils.js";
@@ -82,6 +82,7 @@ async function shrink(file, max = 1600) {
 /* ---------- The words: tidy HTML in, WordPress blocks out ---------- */
 
 const BLOCKS = new Set(["P", "H2", "H3", "H4", "UL", "OL", "BLOCKQUOTE", "FIGURE", "HR"]);
+const HIDE = "dpc-hide-phone";   // the class that hides a block on phones (the plugin's rule on the website)
 const INLINE = new Set(["STRONG", "EM", "A", "BR", "IMG", "LI", "FIGCAPTION"]);
 
 // Pasted or saved HTML → only the tags the editor and WordPress blocks use
@@ -108,11 +109,13 @@ function cleanHtml(html) {
         const m = /wp-image-(\d+)/.exec(el.getAttribute("class") || "");
         if (m && !el.dataset.id) el.setAttribute("data-id", m[1]);
       }
+      const hide = BLOCKS.has(el.tagName) && el.classList.contains(HIDE);
       for (const a of [...el.attributes]) {
         const keep = (el.tagName === "A" && ["href", "target", "rel"].includes(a.name))
           || (el.tagName === "IMG" && ["src", "alt", "data-id"].includes(a.name));
         if (!keep) el.removeAttribute(a.name);
       }
+      if (hide) el.setAttribute("class", HIDE);
       if (el.tagName === "A" && !/^(https?:|mailto:|tel:|\/|#)/i.test(el.getAttribute("href") || "")) el.removeAttribute("href");
       if (el.tagName === "IMG" && !/^https:\/\//i.test(el.getAttribute("src") || "")) { el.remove(); continue; }
       walk(el);
@@ -140,11 +143,107 @@ function cleanHtml(html) {
   return out.innerHTML;
 }
 
-// Blocks the editor can rebuild exactly. Anything else (columns, embeds…) locks the words.
-const SAFE_BLOCKS = new Set(["paragraph", "heading", "list", "list-item", "image", "quote", "separator", "freeform"]);
-function unsafeBlocks(content) {
-  const names = [...String(content || "").matchAll(/<!--\s*wp:([a-z0-9-]+(?:\/[a-z0-9-]+)?)/g)].map((m) => m[1].replace(/^core\//, ""));
-  return [...new Set(names.filter((n) => !SAFE_BLOCKS.has(n)))];
+// Blocks shown as plain text in the editor (and rebuilt exactly). Columns, image and text, buttons and FAQ are widgets;
+// anything else is kept exactly as it was (a grey box), so nothing made in WordPress is lost.
+const FLOW = new Set(["paragraph", "heading", "list", "quote", "image", "separator", "freeform"]);
+
+// WordPress block markup → the top-level blocks { name, attrs, inner, raw }. Words outside any block are "freeform".
+function parseTop(src) {
+  const re = /<!--\s+(\/)?wp:([a-z][a-z0-9_-]*(?:\/[a-z][a-z0-9_-]*)?)\s+(\{[\s\S]*?\}\s+)?(\/)?-->/g;
+  const out = [];
+  const loose = (s) => { if (s.trim()) out.push({ name: "freeform", attrs: {}, inner: s, raw: s }); };
+  let depth = 0, last = 0, cur = null, m;
+  while ((m = re.exec(src))) {
+    const [all, close, nm, json, self] = m;
+    if (depth === 0) {
+      loose(src.slice(last, m.index));
+      last = re.lastIndex;
+      if (close) continue;
+      let attrs = {};
+      try { attrs = json ? JSON.parse(json) : {}; } catch { attrs = { unreadable: 1 }; }
+      const name = nm.replace(/^core\//, "");
+      if (self) { out.push({ name, attrs, inner: "", raw: all }); continue; }
+      cur = { name, attrs, start: m.index, from: re.lastIndex };
+      depth = 1;
+    } else if (!self) {
+      depth += close ? -1 : 1;
+      if (!depth) {
+        out.push({ name: cur.name, attrs: cur.attrs, inner: src.slice(cur.from, m.index), raw: src.slice(cur.start, re.lastIndex) });
+        last = re.lastIndex;
+      }
+    }
+  }
+  if (depth) out.push({ name: "?", attrs: {}, inner: "", raw: src.slice(cur.start) });   // never closed: kept as it is
+  else loose(src.slice(last));
+  return out;
+}
+
+const RAW = new Map();   // kept blocks: id → their markup, exactly as it was
+let rawN = 0;
+
+// A widget in the editor: its frame isn't editable, the words inside are
+function wHtml(t, d = {}) {
+  if (t === "raw") {
+    const id = `r${++rawN}`;
+    RAW.set(id, d.raw);
+    return `<div class="bk is-raw" data-bk="raw" data-raw="${id}" data-name="${esc(d.name === "?" ? "unfinished" : d.name)}" contenteditable="false"></div>`;
+  }
+  const head = `<div class="bk${d.hide ? ` ${HIDE}` : ""}" data-bk="${t}" contenteditable="false">`;
+  const cell = (h) => `<div class="bk-cell" contenteditable="true">${h || "<p><br></p>"}</div>`;
+  const img = d.src ? `<img src="${esc(d.src)}" alt="${esc(d.alt || "")}" data-id="${Number(d.id) || ""}">` : "";
+  if (t === "cols") return `${head}<div class="bk-cols">${cell(d.a)}${cell(d.b)}</div></div>`;
+  if (t === "media") return `${head}<div class="bk-media"><div class="bk-img">${img}<button type="button" class="lh-btn bk-pick">${
+    img ? "Change image" : "Choose an image"}</button></div>${cell(d.a)}</div></div>`;
+  if (t === "btn") return `${head}<div class="bk-btnrow"><span class="bk-btn" contenteditable="true" data-ph="Button words">${esc(d.label || "")}</span>
+    <button type="button" class="lh-btn is-quiet bk-url" data-url="${esc(d.href || "")}">${d.href ? `🔗 ${esc(d.href)}` : "Add the link"}</button></div></div>`;
+  if (t === "faq") return `${head}<div class="bk-faq"><div class="bk-q" contenteditable="true" data-ph="The question">${esc(d.q || "")}</div>${cell(d.a)}</div></div>`;
+  return "";
+}
+
+// Only these settings (and the phone class) → it can be rebuilt exactly; anything more stays as it was
+const plainAttrs = (a, ok) => Object.keys(a || {}).every((k) => ok.includes(k)
+  && (k !== "className" || String(a[k]).trim().split(/\s+/).every((c) => c === HIDE)));
+const hidOf = (a) => String((a && a.className) || "").split(/\s+/).includes(HIDE);
+const kidsOf = (inner) => parseTop(inner).filter((x) => x.name !== "freeform");
+const flowOf = (list) => (list.every((x) => FLOW.has(x.name)) ? cleanHtml(list.map((x) => x.raw).join("")) : null);
+const frag = (h) => { const t = document.createElement("template"); t.innerHTML = h; return t.content; };
+
+function widgetFrom(b) {
+  const a = b.attrs || {}, hide = hidOf(a);
+  if (b.name === "columns" && plainAttrs(a, ["className"])) {
+    const cols = parseTop(b.inner).filter((x) => x.name === "column");
+    if (cols.length !== 2 || cols.some((c) => !plainAttrs(c.attrs, []))) return null;
+    const [x, y] = cols.map((c) => flowOf(kidsOf(c.inner)));
+    return x == null || y == null ? null : wHtml("cols", { a: x, b: y, hide });
+  }
+  if (b.name === "media-text" && plainAttrs(a, ["className", "mediaId", "mediaLink", "mediaType"]) && (a.mediaType || "image") === "image") {
+    const img = frag(b.inner).querySelector(".wp-block-media-text__media img");
+    const txt = flowOf(kidsOf(b.inner));
+    if (!img || txt == null || !/^https:\/\//i.test(img.getAttribute("src") || "")) return null;
+    return wHtml("media", { src: img.getAttribute("src"), alt: img.getAttribute("alt") || "", id: a.mediaId, a: txt, hide });
+  }
+  if (b.name === "buttons" && plainAttrs(a, ["className"])) {
+    const bs = parseTop(b.inner).filter((x) => x.name === "button");
+    if (bs.length !== 1 || !plainAttrs(bs[0].attrs, [])) return null;
+    const link = frag(bs[0].inner).querySelector("a");
+    if (!link || link.children.length || [...link.attributes].some((x) => !["class", "href"].includes(x.name))) return null;
+    return wHtml("btn", { label: link.textContent.trim(), href: link.getAttribute("href") || "", hide });
+  }
+  if (b.name === "details" && plainAttrs(a, ["className"])) {
+    const s = frag(b.inner).querySelector("summary");
+    const ans = flowOf(kidsOf(b.inner));
+    if (!s || s.children.length || ans == null) return null;
+    return wHtml("faq", { q: s.textContent.trim(), a: ans, hide });
+  }
+  return null;
+}
+
+// Saved content → the editor
+function toEditor(content) {
+  const src = String(content || "");
+  if (!/<!--\s+wp:/.test(src)) return cleanHtml(src);
+  return parseTop(src).map((b) => (FLOW.has(b.name) ? cleanHtml(b.raw)
+    : widgetFrom(b) || wHtml("raw", { raw: b.raw, name: b.name }))).join("");
 }
 
 const blk = (name, html, attrs) => `<!-- wp:${name}${attrs ? ` ${JSON.stringify(attrs)}` : ""} -->\n${html}\n<!-- /wp:${name} -->`;
@@ -154,41 +253,78 @@ function toBlocks(root) {
   for (const n of root.childNodes) {
     if (n.nodeType === 3) { if (n.textContent.trim()) out.push(blk("paragraph", `<p>${esc(n.textContent.trim())}</p>`)); continue; }
     if (n.nodeType !== 1) continue;
-    const tag = n.tagName;
+    if (n.dataset.bk) { const w = widgetBlocks(n); if (w) out.push(w); continue; }
+    const tag = n.tagName, on = n.classList.contains(HIDE);
+    const ca = (a) => (on ? { ...(a || {}), className: HIDE } : a);
+    const cl = (c) => { const v = [c, on ? HIDE : ""].filter(Boolean).join(" "); return v ? ` class="${v}"` : ""; };
     if (tag === "P" || tag === "DIV") {
-      if (n.querySelector("img")) { n.querySelectorAll("img").forEach((img) => out.push(imageBlock(img, null))); continue; }
+      if (n.querySelector("img")) { n.querySelectorAll("img").forEach((img) => out.push(imageBlock(img, null, on))); continue; }
       if (!n.textContent.trim()) continue;
-      out.push(blk("paragraph", `<p>${n.innerHTML}</p>`));
+      out.push(blk("paragraph", `<p${cl("")}>${n.innerHTML}</p>`, ca(null)));
     } else if (/^H[1-6]$/.test(tag)) {
       if (!n.textContent.trim()) continue;
       const lv = Math.min(4, Math.max(2, Number(tag[1])));
-      out.push(blk("heading", `<h${lv} class="wp-block-heading">${n.innerHTML}</h${lv}>`, lv === 2 ? null : { level: lv }));
+      out.push(blk("heading", `<h${lv}${cl("wp-block-heading")}>${n.innerHTML}</h${lv}>`, ca(lv === 2 ? null : { level: lv })));
     } else if (tag === "UL" || tag === "OL") {
       const items = [...n.children].filter((li) => li.tagName === "LI" && li.textContent.trim())
         .map((li) => blk("list-item", `<li>${li.innerHTML}</li>`)).join("\n");
       if (!items) continue;
       const t = tag.toLowerCase();
-      out.push(blk("list", `<${t} class="wp-block-list">${items}</${t}>`, tag === "OL" ? { ordered: true } : null));
+      out.push(blk("list", `<${t}${cl("wp-block-list")}>${items}</${t}>`, ca(tag === "OL" ? { ordered: true } : null)));
     } else if (tag === "BLOCKQUOTE") {
+      if (!n.textContent.trim()) continue;
       const ps = [...n.querySelectorAll("p")].filter((p) => p.textContent.trim());
       const inner = (ps.length ? ps.map((p) => p.innerHTML) : [n.innerHTML]).map((h) => blk("paragraph", `<p>${h}</p>`)).join("\n");
-      out.push(blk("quote", `<blockquote class="wp-block-quote">${inner}</blockquote>`));
+      out.push(blk("quote", `<blockquote${cl("wp-block-quote")}>${inner}</blockquote>`, ca(null)));
     } else if (tag === "FIGURE" || tag === "IMG") {
       const img = tag === "IMG" ? n : n.querySelector("img");
-      if (img) out.push(imageBlock(img, tag === "FIGURE" ? n.querySelector("figcaption") : null));
+      if (img) out.push(imageBlock(img, tag === "FIGURE" ? n.querySelector("figcaption") : null, on));
     } else if (tag === "HR") {
-      out.push(blk("separator", '<hr class="wp-block-separator has-alpha-channel-opacity"/>'));
+      out.push(blk("separator", `<hr${cl("wp-block-separator has-alpha-channel-opacity")}/>`, ca(null)));
     } else if (n.textContent.trim()) {
-      out.push(blk("paragraph", `<p>${n.innerHTML}</p>`));
+      out.push(blk("paragraph", `<p${cl("")}>${n.innerHTML}</p>`, ca(null)));
     }
   }
   return out.join("\n\n");
 }
-function imageBlock(img, cap) {
+// The widgets → WordPress's own blocks (columns, media-text, buttons, details); kept blocks exactly as they were
+function widgetBlocks(n) {
+  const t = n.dataset.bk, on = n.classList.contains(HIDE);
+  const cls = on ? ` ${HIDE}` : "", ca = on ? { className: HIDE } : null;
+  if (t === "raw") return RAW.get(n.dataset.raw) || "";
+  if (t === "cols") {
+    const cells = [...n.querySelectorAll(".bk-cols > .bk-cell")];
+    if (!cells.some((c) => c.textContent.trim() || c.querySelector("img"))) return "";
+    const cols = cells.map((c) => blk("column", `<div class="wp-block-column">${toBlocks(c)}</div>`)).join("\n");
+    return blk("columns", `<div class="wp-block-columns${cls}">${cols}</div>`, ca);
+  }
+  if (t === "media") {
+    const img = n.querySelector(".bk-img img"), inner = toBlocks(n.querySelector(".bk-media > .bk-cell"));
+    if (!img) return inner;   // no image chosen yet: just the words
+    const id = Number(img.dataset.id) || 0;
+    return blk("media-text", `<div class="wp-block-media-text is-stacked-on-mobile${cls}"><figure class="wp-block-media-text__media"><img src="${
+      esc(img.getAttribute("src"))}" alt="${esc(img.getAttribute("alt") || "")}" class="${id ? `wp-image-${id} ` : ""}size-full"/></figure><div class="wp-block-media-text__content">${
+      inner}</div></div>`, { ...(id ? { mediaId: id } : {}), mediaType: "image", ...(ca || {}) });
+  }
+  if (t === "btn") {
+    const label = n.querySelector(".bk-btn").textContent.replace(/\s+/g, " ").trim();
+    const href = n.querySelector(".bk-url").dataset.url || "";
+    if (!label) return "";
+    return blk("buttons", `<div class="wp-block-buttons${cls}">${blk("button", `<div class="wp-block-button"><a class="wp-block-button__link wp-element-button"${
+      href ? ` href="${esc(href)}"` : ""}>${esc(label)}</a></div>`)}</div>`, ca);
+  }
+  if (t === "faq") {
+    const q = n.querySelector(".bk-q").textContent.replace(/\s+/g, " ").trim();
+    if (!q) return "";
+    return blk("details", `<details class="wp-block-details${cls}"><summary>${esc(q)}</summary>${toBlocks(n.querySelector(".bk-faq > .bk-cell"))}</details>`, ca);
+  }
+  return "";
+}
+function imageBlock(img, cap, on) {
   const id = Number(img.dataset.id) || 0;
-  const attrs = id ? { id, sizeSlug: "large", linkDestination: "none" } : { sizeSlug: "large", linkDestination: "none" };
+  const attrs = { ...(id ? { id } : {}), sizeSlug: "large", linkDestination: "none", ...(on ? { className: HIDE } : {}) };
   const capHtml = cap && cap.textContent.trim() ? `<figcaption class="wp-element-caption">${cap.innerHTML}</figcaption>` : "";
-  return blk("image", `<figure class="wp-block-image size-large"><img src="${esc(img.getAttribute("src"))}" alt="${esc(img.getAttribute("alt") || "")}"${
+  return blk("image", `<figure class="wp-block-image size-large${on ? ` ${HIDE}` : ""}"><img src="${esc(img.getAttribute("src"))}" alt="${esc(img.getAttribute("alt") || "")}"${
     id ? ` class="wp-image-${id}"` : ""}/>${capHtml}</figure>`, attrs);
 }
 
@@ -222,7 +358,7 @@ export async function openPostEditor(opts = {}) {
   const isPage = kind === "page";
   const noun = isPage ? "page" : "post";
   const s0 = item ? (item.seo && (item.seo.aioseo || item.seo.yoast)) || {} : {};
-  const unsafe = item ? unsafeBlocks(item.content || "") : [];
+
   const st = {
     id: item ? item.id : 0, status: item ? item.status : "draft", date: item ? item.date : "",
     link: item ? item.link : "", path: item ? item.path : "", editUrl: item ? item.editUrl : "",
@@ -234,7 +370,6 @@ export async function openPostEditor(opts = {}) {
   };
   const isLive = () => LIVE.includes(st.status);
   const lockReason = () => (item && item.elementor && !item.portalBlock ? `This ${noun} is built with Elementor, so its words are edited in Elementor.`
-    : unsafe.length ? `This ${noun} uses WordPress blocks the portal can't safely rebuild (${unsafe.slice(0, 4).join(", ")}). Edit its words in WordPress.`
     : isLive() && !pub ? "It's live, so changing the words needs \"Website: publish and remove\". Everything on the right can still be changed." : "");
   // Clinicians first in the sign-off list
   const clin = people.filter((p) => p.ahpraNo || p.injector || /clinician|doctor|nurse/i.test(p.role || ""));
@@ -255,8 +390,15 @@ export async function openPostEditor(opts = {}) {
         <input class="ws-pe-title" name="title" placeholder="${isPage ? "Page title" : "Post title"}" maxlength="200" value="${esc(item ? item.title : (dr && dr.title) || "")}" />
         <div class="ws-pe-banner" data-p="lock" hidden></div>
         <div class="ws-pe-tools" data-p="tools">${TOOLS.map(([k, l, t]) => (k === "|" ? "<i></i>"
-          : `<button type="button" data-cmd="${k}" title="${esc(t)}" aria-label="${esc(t)}">${l}</button>`)).join("")}</div>
-        <div class="ws-pe-body" data-p="body" data-ph="Start writing…"></div>
+          : `<button type="button" data-cmd="${k}" title="${esc(t)}" aria-label="${esc(t)}">${l}</button>`)).join("")}
+          <div class="np-seg bb-dev" data-p="dev" role="group" aria-label="Width"><button type="button" class="on" data-bdev="desk">Computer</button><button type="button" data-bdev="tab">Tablet</button><button type="button" data-bdev="mob">Phone</button></div></div>
+        <div class="bb-wrap" data-p="wrap">
+          <div class="bb-pal" data-p="pal"></div>
+          <div class="bb-stage" data-p="stage">
+            <div class="ws-pe-body" data-p="body" data-ph="Start writing…"></div>
+            <div class="bb-hl" data-p="hl" hidden></div><div class="bb-drop" data-p="drop" hidden></div><div class="bb-bar" data-p="bar" hidden></div>
+          </div>
+        </div>
         <input type="file" accept="image/*" data-p="file" hidden />
       </main>
       <aside class="ws-pe-side">
@@ -294,13 +436,18 @@ export async function openPostEditor(opts = {}) {
   const $ = (k) => ov.querySelector(`[data-p="${k}"]`);
   const F = (n) => ov.querySelector(`[name="${n}"]`);
   const body = $("body");
-  body.innerHTML = cleanHtml(item ? item.content || "" : dr ? dr.html || textToHtml(dr.text) : "");
+  body.innerHTML = toEditor(item ? item.content || "" : dr ? dr.html || textToHtml(dr.text) : "");
+  tidy();
   let locked = false;
   const applyLock = () => {
     const why = lockReason();
     locked = !!why;
     body.contentEditable = locked ? "false" : "true";
+    body.querySelectorAll("[data-bk] [contenteditable]").forEach((x) => { x.contentEditable = locked ? "false" : "true"; });
     $("tools").hidden = locked;
+    $("pal").hidden = locked;
+    $("wrap").classList.toggle("is-locked", locked);
+    if (locked) { $("bar").hidden = true; $("hl").hidden = true; }
     $("lock").hidden = !locked;
     $("lock").innerHTML = locked ? `${esc(why)}${st.editUrl ? ` <a href="${esc(st.editUrl)}" target="_blank" rel="noopener">Edit in WordPress ↗</a>` : ""}` : "";
   };
@@ -823,8 +970,17 @@ export async function openPostEditor(opts = {}) {
     try {
       const sh = await shrink(file);
       const r = await api("media", { data: sh.data, name: sh.name, alt: alt.trim(), post: st.id || 0 });
+      const imgTag = `<img src="${esc(r.url)}" alt="${esc(alt.trim())}" data-id="${Number(r.id) || ""}">`;
       if (pickFor === "featured") { st.featured = r.id; st.featuredUrl = r.url; drawFeat(); }
-      else {
+      else if (pickFor && pickFor.media) {   // the picture in an Image and text block
+        if (pickFor.media.isConnected) pickFor.media.querySelector(".bk-img").innerHTML = `${imgTag}<button type="button" class="lh-btn bk-pick">Change image</button>`;
+      } else if (typeof pickFor === "object" && pickFor && "before" in pickFor) {   // an Image block dragged in
+        push();
+        const f = document.createElement("figure");
+        f.innerHTML = imgTag;
+        body.insertBefore(f, pickFor.before && pickFor.before.parentNode === body ? pickFor.before : null);
+        tidy();
+      } else {
         body.focus();
         const sel = window.getSelection();
         if (savedRange) { sel.removeAllRanges(); sel.addRange(savedRange); }
@@ -843,6 +999,7 @@ export async function openPostEditor(opts = {}) {
     return p ? String(p.path || "/").replace(/\/?$/, "/") : "/";
   };
   function drawPage() {
+    drawPal();
     const box = $("pagebox");
     if (!box) return;
     if (st.id) {
@@ -1126,7 +1283,8 @@ export async function openPostEditor(opts = {}) {
       const r = await api("get", { id: st.id });
       item = r.item;
       if (!locked && item.content != null) {
-        body.innerHTML = cleanHtml(item.content || "");
+        body.innerHTML = toEditor(item.content || "");
+        tidy();
         base = { ...base, content: toBlocks(body) };
       }
       drawPage();
@@ -1134,12 +1292,208 @@ export async function openPostEditor(opts = {}) {
     } catch (ex) { showToast(errText(ex)); }
   }
 
+  /* ----- the builder: blocks dragged in from the left, moved with ⠿, hidden on phones, and a width to check ----- */
+  const stage = $("stage"), bar = $("bar"), hl = $("hl"), dropLine = $("drop");
+  const PAL = [["h", "Heading", "H"], ["p", "Text", "¶"], ["img", "Image", "▣"], ["media", "Image and text", "◧"], ["cols", "Two columns", "◫"],
+    ["btn", "Button", "▭"], ["list", "List", "•"], ["quote", "Quote", "“"], ["faq", "FAQ", "?"], ["hr", "Divider", "―"]];
+  const WIDE = new Set(["media", "cols", "btn", "faq"]);
+  const NEW = { h: "<h2><br></h2>", p: "<p><br></p>", list: "<ul><li><br></li></ul>", quote: "<blockquote><p><br></p></blockquote>", hr: "<hr>" };
+  // Pages that copy an Elementor design keep their text in one Elementor block, so only plain blocks go there
+  const simple = () => isPage && (item ? !!item.elementor : !!st.design);
+  let hov = null, drag = null, dropAt = -1, lastTop = null, structLast = false;
+  const ustack = [];   // the words before each move, add or remove, for ↶
+  const tops = () => [...body.children];
+  const topOf = (n) => { while (n && n.parentNode !== body) n = n.parentNode; return n && n.nodeType === 1 ? n : null; };
+
+  function tidy() {   // loose words into paragraphs, and a line to type on after a block at the end
+    for (const n of [...body.childNodes]) {
+      if (n.nodeType === 1) continue;
+      if (n.nodeType === 3 && n.data.trim()) { const p = document.createElement("p"); n.replaceWith(p); p.appendChild(n); }
+      else n.remove();
+    }
+    const last = body.lastElementChild;
+    if (last && last.matches("[data-bk],figure,hr")) body.insertAdjacentHTML("beforeend", "<p><br></p>");
+  }
+  function push() { ustack.push(body.innerHTML); if (ustack.length > 30) ustack.shift(); structLast = true; }
+
+  function drawPal() {
+    const s = simple();
+    $("pal").innerHTML = `<div class="bb-pal-h">Drag into the ${noun}</div>${PAL.map(([k, l, ic]) => {
+      const off = s && WIDE.has(k);
+      return `<div class="bb-pi${off ? " is-off" : ""}" role="button" tabindex="0" data-add="${k}"${off ? ' aria-disabled="true"' : ' draggable="true"'}
+        title="${off ? "On pages that copy a design, add sections like this in Design" : `Drag into the ${noun}, or click to add it after the line you're on`}"><span aria-hidden="true">${ic}</span>${esc(l)}</div>`;
+    }).join("")}`;
+  }
+  function hideBar() { hov = null; bar.hidden = true; hl.hidden = true; }
+  function showBar(el) {
+    hov = el;
+    const raw = el.dataset.bk === "raw";
+    bar.innerHTML = `<span class="bb-hd" draggable="true" title="Drag to move" aria-label="Drag to move">⠿</span>
+      <button type="button" data-bb="up" title="Move up" aria-label="Move up">↑</button>
+      <button type="button" data-bb="dn" title="Move down" aria-label="Move down">↓</button>
+      <button type="button" data-bb="copy">Copy</button>
+      ${raw ? "" : `<button type="button" data-bb="hide">${el.classList.contains(HIDE) ? "Show on phones" : "Hide on phones"}</button>`}
+      <button type="button" data-bb="rm" title="Remove" aria-label="Remove">✕</button>`;
+    bar.hidden = false;
+    hl.hidden = false;
+    const sr = stage.getBoundingClientRect(), r = el.getBoundingClientRect();
+    Object.assign(hl.style, { top: `${r.top - sr.top - 4}px`, left: `${r.left - sr.left - 6}px`, width: `${r.width + 12}px`, height: `${r.height + 8}px` });
+    bar.style.top = `${r.top - sr.top - bar.offsetHeight + 2}px`;
+    bar.style.left = `${Math.max(0, r.right - sr.left - bar.offsetWidth + 6)}px`;
+  }
+  function makeBlock(t) {
+    const tpl = document.createElement("template");
+    tpl.innerHTML = NEW[t] || wHtml(t, t === "btn" ? { label: "Book a consultation" } : {});
+    return tpl.content.firstElementChild;
+  }
+  function caretIn(el) {
+    if (el.tagName === "HR") return;
+    const w = el.matches("[data-bk]");
+    const host = w ? el.querySelector('[contenteditable="true"]') : body;
+    if (!host) return;
+    const at = w ? host.querySelector("p,li") || host : el.querySelector("li,p") || el;
+    host.focus();
+    const r = document.createRange();
+    r.selectNodeContents(at);
+    r.collapse(true);
+    const s = window.getSelection();
+    s.removeAllRanges();
+    s.addRange(r);
+    lastTop = el;
+  }
+  // A block dragged or clicked in, or one moved, to position "at" among the blocks
+  function place(d, at) {
+    const ref = tops()[at] || null;
+    if (d.move) {
+      if (!d.move.isConnected || d.move === ref || d.move.nextElementSibling === ref) return;
+      push();
+      body.insertBefore(d.move, ref);
+    } else if (d.add === "img") { pickImage({ before: ref }); return; }
+    else {
+      push();
+      const el = makeBlock(d.add);
+      body.insertBefore(el, ref);
+      tidy();
+      caretIn(el);
+    }
+    tidy();
+    changed();
+  }
+  const idxAt = (y) => {
+    const L = tops();
+    for (let i = 0; i < L.length; i++) { const r = L[i].getBoundingClientRect(); if (y < r.top + r.height / 2) return i; }
+    return L.length;
+  };
+  function drawDrop() {
+    const L = tops(), sr = stage.getBoundingClientRect();
+    const y = !L.length ? 0 : dropAt < L.length ? L[dropAt].getBoundingClientRect().top - sr.top - 4 : L[L.length - 1].getBoundingClientRect().bottom - sr.top + 2;
+    dropLine.hidden = false;
+    dropLine.style.top = `${y}px`;
+  }
+  const endDrag = () => { drag = null; dropAt = -1; dropLine.hidden = true; };
+  const startDrag = (e, d) => {
+    drag = d;
+    tidy();
+    e.dataTransfer.setData("application/x-dpc", d.add || "move");
+    e.dataTransfer.effectAllowed = d.add ? "copy" : "move";
+  };
+
+  stage.addEventListener("mousemove", (e) => {
+    if (locked || drag || bar.contains(e.target)) return;
+    const el = topOf(e.target);
+    if (el && el !== hov) showBar(el);
+  });
+  stage.addEventListener("mouseleave", () => { if (!drag) hideBar(); });
+  body.addEventListener("input", () => { structLast = false; if (hov) hideBar(); });
+  body.addEventListener("keydown", (e) => {   // the button words and the FAQ question are one line
+    if (e.key === "Enter" && e.target.closest && e.target.closest(".bk-btn,.bk-q")) e.preventDefault();
+  });
+  const noteTop = () => { const s = window.getSelection(); if (s && s.rangeCount && body.contains(s.anchorNode)) lastTop = topOf(s.anchorNode); };
+  body.addEventListener("keyup", noteTop);
+  body.addEventListener("mouseup", noteTop);
+
+  bar.addEventListener("mousedown", (e) => { if (!e.target.closest(".bb-hd")) e.preventDefault(); });
+  bar.addEventListener("click", (e) => {
+    const b = e.target.closest("[data-bb]");
+    if (!b || !hov) return;
+    const el = hov, k = b.dataset.bb;
+    if (k === "rm" && el.dataset.bk === "raw"
+      && !confirm("Remove this block? It was made in WordPress and can't be rebuilt here. ↶ brings it back until you leave.")) return;
+    push();
+    if (k === "up" && el.previousElementSibling) el.previousElementSibling.before(el);
+    else if (k === "dn" && el.nextElementSibling) el.nextElementSibling.after(el);
+    else if (k === "copy") {
+      const c = el.cloneNode(true);
+      if (c.dataset.raw) { const id = `r${++rawN}`; RAW.set(id, RAW.get(el.dataset.raw)); c.dataset.raw = id; }
+      el.after(c);
+    } else if (k === "hide") el.classList.toggle(HIDE);
+    else if (k === "rm") el.remove();
+    tidy();
+    changed();
+    if (el.isConnected) showBar(el); else hideBar();
+  });
+
+  $("pal").addEventListener("dragstart", (e) => {
+    const p = e.target.closest("[data-add]");
+    if (!p || p.classList.contains("is-off") || locked) { e.preventDefault(); return; }
+    startDrag(e, { add: p.dataset.add });
+  });
+  bar.addEventListener("dragstart", (e) => {
+    if (!hov || !e.target.closest(".bb-hd")) return;
+    startDrag(e, { move: hov });
+    try { e.dataTransfer.setDragImage(hov, 16, 16); } catch { /* older browsers */ }
+  });
+  stage.addEventListener("dragover", (e) => {
+    if (!drag) return;
+    e.preventDefault();
+    e.dataTransfer.dropEffect = drag.add ? "copy" : "move";
+    dropAt = idxAt(e.clientY);
+    drawDrop();
+  });
+  stage.addEventListener("dragleave", (e) => { if (drag && !stage.contains(e.relatedTarget)) dropLine.hidden = true; });
+  stage.addEventListener("drop", (e) => {
+    if (!drag) return;
+    e.preventDefault();
+    const d = drag, at = dropAt < 0 ? tops().length : dropAt;
+    endDrag();
+    hideBar();
+    place(d, at);
+  });
+  ov.addEventListener("dragend", endDrag);
+
+  $("pal").addEventListener("click", (e) => {
+    const p = e.target.closest("[data-add]");
+    if (!p || locked) return;
+    if (p.classList.contains("is-off")) { showToast("On pages that copy a design, add sections like this in Design."); return; }
+    tidy();
+    const L = tops(), i = lastTop && lastTop.parentNode === body ? L.indexOf(lastTop) + 1 : L.length;
+    place({ add: p.dataset.add }, i);
+  });
+  $("pal").addEventListener("keydown", (e) => {
+    if ((e.key === "Enter" || e.key === " ") && e.target.closest("[data-add]")) { e.preventDefault(); e.target.click(); }
+  });
+  $("dev").addEventListener("click", (e) => {
+    const b = e.target.closest("[data-bdev]");
+    if (!b) return;
+    const d = b.dataset.bdev;
+    $("dev").querySelectorAll("[data-bdev]").forEach((x) => x.classList.toggle("on", x === b));
+    stage.classList.toggle("is-tab", d === "tab");
+    stage.classList.toggle("is-mob", d === "mob");
+    body.style.maxWidth = d === "tab" ? "820px" : d === "mob" ? "390px" : "";
+    hideBar();
+  });
+
   /* ----- the toolbar ----- */
   function run(cmd) {
     if (locked) return;
-    body.focus();
+    const s0 = window.getSelection();   // keeps the place inside a column or an FAQ answer
+    if (!s0 || !s0.rangeCount || !body.contains(s0.anchorNode)) body.focus();
     const ex = (c, v = null) => document.execCommand(c, false, v);
-    if (cmd === "p" || cmd === "h2" || cmd === "h3") ex("formatBlock", cmd.toUpperCase());
+    if (cmd === "undo" && structLast && ustack.length) {   // the last change was a block moved, added or removed
+      body.innerHTML = ustack.pop();
+      structLast = ustack.length > 0;
+      hideBar();
+    } else if (cmd === "p" || cmd === "h2" || cmd === "h3") ex("formatBlock", cmd.toUpperCase());
     else if (cmd === "quote") ex("formatBlock", "BLOCKQUOTE");
     else if (cmd === "bold" || cmd === "italic" || cmd === "undo" || cmd === "redo") ex(cmd);
     else if (cmd === "ul") ex("insertUnorderedList");
@@ -1184,6 +1538,12 @@ export async function openPostEditor(opts = {}) {
   body.addEventListener("paste", (e) => {
     if (locked) return;
     e.preventDefault();
+    const host = e.target.nodeType === 1 ? e.target : e.target.parentElement;
+    if (host && host.closest(".bk-btn,.bk-q")) {   // one line: words only
+      document.execCommand("insertText", false, e.clipboardData.getData("text/plain").replace(/\s+/g, " ").trim());
+      changed();
+      return;
+    }
     const html = e.clipboardData.getData("text/html");
     const text = e.clipboardData.getData("text/plain");
     document.execCommand("insertHTML", false, html ? cleanHtml(html) : textToHtml(text));
@@ -1235,6 +1595,20 @@ export async function openPostEditor(opts = {}) {
       const x = chk && chk.issues.find((i) => i.id === ap.dataset.ap);
       if (x && applyOne(x)) { x.done = "applied"; chkSig = sigOf(); changed(); drawChecks(); }
       else showToast("Couldn't find those exact words any more. Change it by hand, or check again.");
+      return;
+    }
+    const pk = e.target.closest(".bk-pick");
+    if (pk) { if (!locked) pickImage({ media: pk.closest("[data-bk]") }); return; }
+    const bu = e.target.closest(".bk-url");
+    if (bu) {
+      if (locked) return;
+      const u = prompt("Where the button goes: a page on your website starting with / (e.g. /contact/), or a full address (https://…)", bu.dataset.url || "/");
+      if (u === null) return;
+      const v = u.trim();
+      if (v && !/^(https?:\/\/|\/|mailto:|tel:)/i.test(v)) { showToast("Start the address with https:// or /"); return; }
+      bu.dataset.url = v;
+      bu.textContent = v ? `🔗 ${v}` : "Add the link";
+      changed();
       return;
     }
     const sk = e.target.closest("[data-skip]");
@@ -1356,11 +1730,10 @@ export async function mountNewContent(container, { param = "" } = {}) {
 }
 
 function injectCss() {
-  if (document.getElementById("np-css-3")) return;
-  document.getElementById("np-css")?.remove();
-  document.getElementById("np-css-2")?.remove();
+  if (document.getElementById("np-css-4")) return;
+  ["np-css", "np-css-2", "np-css-3"].forEach((id) => document.getElementById(id)?.remove());
   const s = document.createElement("style");
-  s.id = "np-css-3";
+  s.id = "np-css-4";
   s.textContent = `
 .np{max-width:1000px}
 .np-head h3{margin:0 0 4px;font-size:18px}
@@ -1464,6 +1837,48 @@ function injectCss() {
 .np-lib-s small{font-size:11.5px;color:#64748b;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .np-lib-s .lh-btn{padding:4px 10px;font-size:12px;min-height:0}
 @media (max-width:760px){.np-lib{position:absolute;right:0;top:0;bottom:0;width:min(320px,90vw);box-shadow:-8px 0 24px rgba(0,0,0,.15)}}
-@media (max-width:640px){.np-row{grid-template-columns:minmax(0,1fr) auto}.np-type{display:none}}`;
+@media (max-width:640px){.np-row{grid-template-columns:minmax(0,1fr) auto}.np-type{display:none}}
+.ws-pe-tools .bb-dev{margin-left:auto;padding:2px}
+.ws-pe-tools .bb-dev button{border:0;background:none;box-shadow:none;min-width:0;height:auto;padding:4px 10px;font-size:12px;border-radius:7px}
+.ws-pe-tools .bb-dev button.on{background:#fff;box-shadow:0 1px 2px rgba(0,0,0,.1);font-weight:600}
+.bb-wrap{display:grid;grid-template-columns:128px minmax(0,1fr);gap:16px;align-items:start}
+.bb-wrap.is-locked{grid-template-columns:minmax(0,1fr)}
+.bb-pal{position:sticky;top:70px;display:flex;flex-direction:column;gap:4px;padding-top:10px}
+.bb-pal[hidden],.bb-bar[hidden],.bb-hl[hidden],.bb-drop[hidden]{display:none}
+.bb-pal-h{font-size:11.5px;color:#64748b;margin:0 0 2px}
+.bb-pi{display:flex;align-items:center;gap:7px;padding:6px 9px;border:1px solid #e5e7eb;border-radius:9px;background:#fff;font-size:12.5px;color:#0f172a;cursor:grab;user-select:none}
+.bb-pi:hover,.bb-pi:focus-visible{border-color:#14b8a6;outline:none}
+.bb-pi span{width:16px;text-align:center;color:#0f766e;font-weight:700}
+.bb-pi.is-off{opacity:.45;cursor:not-allowed}
+.bb-stage{position:relative;min-width:0}
+.bb-stage .ws-pe-body{margin-left:auto;margin-right:auto}
+.bb-stage.is-tab .ws-pe-body,.bb-stage.is-mob .ws-pe-body{outline:1px dashed #cbd5e1;outline-offset:6px}
+.bb-hl{position:absolute;pointer-events:none;border:1.5px solid #5eead4;border-radius:8px}
+.bb-drop{position:absolute;left:0;right:0;height:3px;border-radius:2px;background:#2563eb;pointer-events:none}
+.bb-bar{position:absolute;z-index:3;display:flex;align-items:center;gap:1px;padding:2px;border-radius:8px;background:#0f766e;box-shadow:0 2px 8px rgba(15,23,42,.18)}
+.bb-bar button,.bb-hd{border:0;background:none;color:#fff;font:inherit;font-size:11.5px;line-height:1.2;padding:3px 7px;border-radius:6px;cursor:pointer;min-height:0;height:auto}
+.bb-bar button:hover{background:rgba(255,255,255,.18)}
+.bb-hd{cursor:grab;font-size:14px}
+.ws-pe-body>.dpc-hide-phone{border-left:3px solid #fcd34d;padding-left:9px}
+.bb-stage.is-mob .ws-pe-body>.dpc-hide-phone{opacity:.35}
+.ws-pe-body .bk{margin:14px 0}
+.bk-cols,.bk-media{display:grid;grid-template-columns:1fr 1fr;gap:14px;align-items:start}
+.bb-stage.is-mob .bk-cols,.bb-stage.is-mob .bk-media{grid-template-columns:minmax(0,1fr)}
+.bk-cell{min-height:44px;padding:4px 10px;border:1px dashed #cbd5e1;border-radius:8px;outline:none}
+.bk-cell:focus-within{border-color:#14b8a6}
+.bk-img{display:flex;flex-direction:column;align-items:flex-start;justify-content:center;gap:6px;min-height:110px;padding:8px;border:1px dashed #cbd5e1;border-radius:8px;background:#f8fafc}
+.bk-img img{max-width:100%;border-radius:6px}
+.bk-btnrow{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.bk-btn{display:inline-block;min-width:80px;padding:9px 18px;border-radius:8px;background:#0f766e;color:#fff;font-weight:600;outline:none}
+.bk-btn:focus{box-shadow:0 0 0 3px #99f6e4}
+.bk-url{font-size:12px}
+.bk-faq{padding:8px 0;border-top:1px solid #e5e7eb;border-bottom:1px solid #e5e7eb}
+.bk-faq .bk-q{padding:4px 10px;margin-bottom:6px;font-weight:700;border:1px dashed transparent;border-radius:8px;outline:none}
+.bk-faq .bk-q:focus{border-color:#14b8a6}
+.bk [data-ph]:empty::before{content:attr(data-ph);color:#94a3b8}
+.bk.is-raw{padding:12px 14px;border:1px solid #e2e8f0;border-radius:10px;background:#f1f5f9;font-size:12.5px;color:#475569}
+.bk.is-raw::before{content:"WordPress block: " attr(data-name);display:block;font-weight:700;color:#0f172a}
+.bk.is-raw::after{content:"Kept exactly as it is. Change it in WordPress.";display:block}
+@media (max-width:900px){.bb-wrap{grid-template-columns:minmax(0,1fr)}.bb-pal{position:static;flex-direction:row;flex-wrap:wrap;padding-top:0}.bb-pal-h{width:100%}}`;
   document.head.appendChild(s);
 }
