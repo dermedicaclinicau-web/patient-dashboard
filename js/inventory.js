@@ -202,7 +202,7 @@ function openDialog(cls, html, { editWording = false } = {}) {
 function moveWhen(m) {
   const eff = /^\d{4}-\d{2}-\d{2}$/.test(m.effectiveDate || "") ? m.effectiveDate : "";
   if (!eff || (m.at && dayKey(m.at) === eff)) return esc(when(m.at));
-  return `${esc(niceDate(eff))}<small class="inv-m-entered">Entered ${esc(when(m.at))}</small>`;
+  return `<span title="Entered ${esc(when(m.at))}">${esc(niceDate(eff))}</span>`;
 }
 // Dates saved in notes ("Written off 2026-11-02") shown as "2 Nov 2026"
 const niceNote = (t) => String(t || "").replace(/\b\d{4}-\d{2}-\d{2}\b/g, (k) => niceDate(k) || k);
