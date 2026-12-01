@@ -4,7 +4,7 @@
 // The Dermedica Delivery Docket Form can instead be an internal transfer: JT storage → Shelf, confirmed here.
 import { auth } from "./firebase-config.js";
 import {
-  INV_CATEGORIES, batchName, batchText, plural, unitPlural, listAllLots, findJtLot, transferFromJt, listReleases,
+  INV_CATEGORIES, batchName, batchText, plural, unitPlural, listAllLots, findJtLot, transferFromJt, listReleases, locLabel,
 } from "./inventory-api.js";
 import {
   reviewDocket, rankPos, listOpenPos, poSupplier, staffList, matchStaff, saveDocketScan, markDocketTransferred,
@@ -15,6 +15,7 @@ import { callApi } from "./appointments.js";
 import { confirmDialog } from "./dialog.js";
 import { showToast } from "./utils.js";
 import { can } from "./perms.js";
+import { deliveryStatus } from "./receive-po.js";
 
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 const pad2 = (n) => String(n).padStart(2, "0");
@@ -174,9 +175,9 @@ export function mountDocketResult(el, { photo, photoUrl, result, products, staff
         <button type="button" class="scan-name" data-dkfix="${i}">${esc(p ? p.name : "Not matched")}<small>change</small></button>
         <small>${esc(l.text)}${l.code ? ` · ${esc(l.code)}` : ""}${l.count > 1 ? ` · ${l.count} lines on the docket` : ""}${
           l.edited ? ' <em class="dk-edited">edited</em>' : ""}</small>
-        ${flags.map(([t, m]) => `<span class="scan-flag is-${t}">${esc(m)}</span>`).join("")}
+        ${flags.length || extra ? `<div class="dk-tagline">${flags.map(([t, m]) => `<span class="scan-flag is-${t}">${esc(m)}</span>`).join("")}${
+          extra ? `<button type="button" class="scan-pat-btn dk-skip" data-dkskip="${i}">${l.skip ? "Receive this after all" : "Don't receive this"}</button>` : ""}</div>` : ""}
         ${extra ? "" : vsHtml(l, i)}
-        ${extra ? `<button type="button" class="scan-pat-btn dk-skip" data-dkskip="${i}">${l.skip ? "Receive this after all" : "Don't receive this"}</button>` : ""}
         ${s.fixing === i ? fixHtml(l, i) : ""}
       </div>
       ${l.skip ? "" : `<div class="dk-fields">
@@ -210,20 +211,131 @@ export function mountDocketResult(el, { photo, photoUrl, result, products, staff
     const ordered = orderKey ? `Ordered ${niceDate(orderKey)} (${ago(orderKey)})${po.createdBy ? ` by ${po.createdBy}` : ""}` : "";
     const sentKey = po.sentDate || keyOf(po.sentAt);
     const sent = sentKey ? `Sent ${niceDate(sentKey)}${po.sentBy ? ` by ${po.sentBy}` : ""}${po.sentVia ? ` · ${po.sentVia}` : ""}` : "";
-    const facts = [po.status === "part" ? "Part received" : "", po.expectedDate && `Needed by ${niceDate(po.expectedDate) || po.expectedDate}`,
+    const facts = [po.expectedDate && `Needed by ${niceDate(po.expectedDate) || po.expectedDate}`,
       `${n} line${n === 1 ? "" : "s"}`].filter(Boolean).join(" · ");
-    return `<label class="dk-po${po.id === s.poId ? " is-on" : ""}">
+    return `<label class="dk-po${po.id === s.poId ? " is-on" : ""}" data-dkcard="${esc(po.id)}">
       <input type="radio" name="dk-po" value="${esc(po.id)}" data-dkpo${po.id === s.poId ? " checked" : ""} />
       <span class="dk-po-txt">
-        <span class="dk-po-title"><strong>${esc(po.number || "Purchase order")}</strong><span>${esc(poSupplier(po) || "No supplier")}</span>${
+        <span class="dk-po-title"><strong>${esc(po.number || "Purchase order")}</strong><span>${esc(poSupplier(po) || "No supplier")}</span>
+          <em class="dk-po-st${po.status === "part" ? " is-part" : ""}">${esc(deliveryStatus(po))}</em>${
           best ? '<em class="dkx-best">Best match</em>' : ""}</span>
         ${ordered ? `<small class="dk-po-who">${esc(ordered)}</small>` : ""}
         ${sent ? `<small class="dk-po-who">${esc(sent)}</small>` : ""}
         <small>${esc(facts)}</small>
         ${tags.length ? `<span class="dk-tags">${tags.map((t) => `<em>${esc(t)}</em>`).join("")}</span>` : ""}
+        ${n ? `<button type="button" class="dk-po-see" data-dkpeek="${esc(po.id)}" aria-expanded="false">See items</button>` : ""}
       </span>
     </label>`;
   };
+
+  /* ---------- The items on an order: hover a card, or tap "See items" ---------- */
+  let peek = null, peekId = "", peekTimer = 0, peekPinned = false;
+  const canHover = () => window.matchMedia("(hover: hover)").matches;
+
+  function peekHtml(po) {
+    const onDocket = new Set(s.review.lines.filter((l) => !l.skip && l.productId).map((l) => l.productId));
+    const on = idsOn(po);
+    const rows = (po.lines || []).map((l) => {
+      const p = byId.get(l.productId);
+      const name = l.name || l.productName || (p && p.name) || "An item";
+      const qty = Number(l.qty) || 0;
+      const left = Math.max(0, qty - (Number(l.received) || 0));
+      const sub = [l.loc && `For ${locLabel(l.loc)}`, l.supplierCode && `Code ${l.supplierCode}`].filter(Boolean).join(" · ");
+      return `<li><span class="dk-peek-name"><b>${esc(name)}</b>${l.productId && onDocket.has(l.productId)
+          ? '<em class="dk-peek-on">On the docket</em>' : ""}${sub ? `<small>${esc(sub)}</small>` : ""}</span>
+        <span class="dk-peek-n${left ? "" : " is-done"}">${left
+          ? esc(`${left} of ${plural(qty, l.orderUnit || "item")} to come`) : "All received"}</span></li>`;
+    }).join("");
+    const notOn = [...new Set(s.review.lines.filter((l) => !l.skip && l.qty > 0 && !(l.productId && on.has(l.productId)))
+      .map((l) => (byId.get(l.productId) || {}).name || l.text).filter(Boolean))];
+    return `<div class="dk-peek-h"><strong>${esc(po.number || "Purchase order")}</strong>
+        <span>${esc(poSupplier(po) || "No supplier")}</span>
+        <em class="dk-po-st${po.status === "part" ? " is-part" : ""}">${esc(deliveryStatus(po))}</em>
+        <button type="button" class="dk-peek-x" data-peekx aria-label="Close">×</button></div>
+      ${rows ? `<ul class="dk-peek-list">${rows}</ul>` : '<p class="dk-muted">No items on this order.</p>'}
+      ${notOn.length ? `<p class="dk-peek-extra"><b>On the docket, not on this order:</b> ${esc(notOn.slice(0, 4).join(", "))}${
+        notOn.length > 4 ? ` and ${notOn.length - 4} more` : ""}</p>` : ""}`;
+  }
+
+  function hidePeek() {
+    clearTimeout(peekTimer);
+    if (!peek) return;
+    peek.remove();
+    peek = null;
+    peekId = "";
+    peekPinned = false;
+    el.querySelectorAll(".dk-po.is-peek").forEach((c) => c.classList.remove("is-peek"));
+    el.querySelectorAll("[data-dkpeek]").forEach((b) => b.setAttribute("aria-expanded", "false"));
+    document.removeEventListener("pointerdown", peekOutside, true);
+    document.removeEventListener("keydown", peekKey);
+    window.removeEventListener("scroll", peekScroll, true);
+    window.removeEventListener("resize", hidePeek);
+  }
+  function peekOutside(e) { if (peek && !peek.contains(e.target) && !e.target.closest(".dk-po")) hidePeek(); }
+  function peekKey(e) { if (e.key === "Escape") hidePeek(); }
+  function peekScroll(e) { if (peek && !peek.contains(e.target)) hidePeek(); }
+
+  // Beside the card's empty right side on wide screens; otherwise beside or under it. Phones: docked at the bottom (CSS).
+  function placePeek(card) {
+    if (window.innerWidth <= 640) return;
+    const r = card.getBoundingClientRect(), w = peek.offsetWidth, h = peek.offsetHeight, m = 12, gap = 10;
+    let left, top = r.top + 8;
+    if (r.width >= w + 340) left = r.right - w - 10;
+    else if (window.innerWidth - r.right >= w + gap + m) left = r.right + gap;
+    else if (r.left >= w + gap + m) left = r.left - w - gap;
+    else {
+      left = Math.min(Math.max(m, r.left), window.innerWidth - w - m);
+      top = r.bottom + 6;
+      if (top + h > window.innerHeight - m) top = r.top - h - 6;
+    }
+    top = Math.min(Math.max(m, top), Math.max(m, window.innerHeight - h - m));
+    Object.assign(peek.style, { left: `${left}px`, top: `${top}px` });
+  }
+
+  function showPeek(id, card, pinned = false) {
+    const x = s.ranked.find((r) => r.po.id === id);
+    if (!x || !card || !el.isConnected) return;
+    if (peek && peekId === id) { if (pinned) peekPinned = true; return; }
+    hidePeek();
+    peek = document.createElement("div");
+    peek.className = "dk-peek";
+    peek.setAttribute("role", "dialog");
+    peek.setAttribute("aria-label", `Items on ${x.po.number || "this order"}`);
+    peek.innerHTML = peekHtml(x.po);
+    document.body.appendChild(peek);
+    peekId = id;
+    peekPinned = pinned;
+    card.classList.add("is-peek");
+    const btn = card.querySelector("[data-dkpeek]");
+    if (btn) btn.setAttribute("aria-expanded", "true");
+    placePeek(card);
+    peek.addEventListener("click", (e) => { if (e.target.closest("[data-peekx]")) hidePeek(); });
+    peek.addEventListener("mouseenter", () => clearTimeout(peekTimer));
+    peek.addEventListener("mouseleave", (e) => {
+      if (peekPinned || card.contains(e.relatedTarget)) return;
+      peekTimer = setTimeout(hidePeek, 150);
+    });
+    document.addEventListener("pointerdown", peekOutside, true);
+    document.addEventListener("keydown", peekKey);
+    window.addEventListener("scroll", peekScroll, true);
+    window.addEventListener("resize", hidePeek);
+  }
+
+  el.addEventListener("mouseover", (e) => {
+    if (!canHover()) return;
+    const card = e.target.closest && e.target.closest(".dk-po[data-dkcard]");
+    if (!card) return;
+    clearTimeout(peekTimer);
+    if (card.dataset.dkcard === peekId) return;
+    peekTimer = setTimeout(() => showPeek(card.dataset.dkcard, card), 200);   // a moment, so it doesn't flicker as the mouse passes
+  });
+  el.addEventListener("mouseout", (e) => {
+    const card = e.target.closest && e.target.closest(".dk-po[data-dkcard]");
+    if (!card || card.contains(e.relatedTarget) || (peek && peek.contains(e.relatedTarget))) return;
+    clearTimeout(peekTimer);
+    if (peekId === card.dataset.dkcard && !peekPinned) peekTimer = setTimeout(hidePeek, 150);
+  });
+  window.addEventListener("hashchange", hidePeek, { once: true });
 
   // Two lines on the button: what it does, then which order
   const receiveLabel = (po) => (app
@@ -462,6 +574,7 @@ export function mountDocketResult(el, { photo, photoUrl, result, products, staff
   }
 
   function draw() {
+    hidePeek();
     const r = s.review;
     const transfer = s.mode === "transfer";
     const po = transfer ? null : selected();
@@ -717,6 +830,13 @@ export function mountDocketResult(el, { photo, photoUrl, result, products, staff
   /* ---------- Events ---------- */
 
   el.addEventListener("click", (e) => {
+    const pk = e.target.closest("[data-dkpeek]");
+    if (pk) {
+      e.preventDefault();   // inside the card's label: don't choose the order
+      if (peekId === pk.dataset.dkpeek && peekPinned) hidePeek();
+      else showPeek(pk.dataset.dkpeek, pk.closest(".dk-po"), true);
+      return;
+    }
     const md = e.target.closest("[data-dkmode]");
     if (md) {
       s.mode = md.dataset.dkmode;

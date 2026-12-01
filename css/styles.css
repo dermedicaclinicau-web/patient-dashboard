@@ -15975,3 +15975,55 @@ body:not(.scan-app) .dkx-doc { top: calc(var(--topbar-h) + var(--recbar-h, 0px) 
 .rcv-dk-card.is-on .rcv-dk-use { background: #fff; color: #0f766e; }
 /* Purchase orders: a docket linked, waiting to be received */
 .rq-status.is-dk { background: #ede9fe; color: #5b21b6; }
+
+/* Receive a delivery: each item row is the name, then the quantity on the right */
+.dkx .dk-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: start; gap: 10px 18px; }
+.dkx .dk-row.is-skip { grid-template-columns: minmax(0, 1fr); }
+.dkx .dk-main { min-width: 0; }
+.dkx .dk-fields { flex-wrap: wrap; justify-content: flex-end; }
+.dk-tagline { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; margin-top: 2px; }
+.dk-tagline .dk-skip { margin-top: 0; }
+@container (max-width: 560px) {
+  .dkx .dk-row { grid-template-columns: minmax(0, 1fr); }
+  .dkx .dk-fields { justify-content: flex-start; }
+  .dkx .dk-f-batch, .dkx .dk-f-exp { flex: 1 1 140px; }
+  .dkx .dk-f-batch .dk-input, .dkx .dk-f-exp .dk-input { width: 100%; }
+}
+
+/* Order cards: status, "See items", and the card whose items are showing */
+.dk-po-st { padding: 1px 8px; border-radius: 999px; background: #e0f2fe; color: #075985; font-size: 11px; font-style: normal; font-weight: 700; }
+.dk-po-st.is-part { background: #fef3c7; color: #92400e; }
+.dk-po-see { align-self: flex-start; margin-top: 4px; padding: 0; border: 0; background: none; color: #0f766e;
+  font: inherit; font-size: 12.5px; font-weight: 600; text-decoration: underline; text-underline-offset: 2px; cursor: pointer; }
+.dk-po-see:focus-visible { outline: 2px solid #0f766e; outline-offset: 2px; border-radius: 4px; }
+.dk-po.is-peek:not(.is-on) { border-color: #99d5cf; }
+
+/* The items on an order */
+.dk-peek { position: fixed; z-index: 1500; width: min(380px, calc(100vw - 24px)); max-height: min(70vh, 520px); overflow-y: auto;
+  padding: 12px 14px; border: 1px solid #e2e8f0; border-radius: 14px; background: #fff;
+  box-shadow: 0 18px 44px -14px rgba(15, 23, 42, .35); animation: dk-peek-in .14s ease-out; }
+@keyframes dk-peek-in { from { opacity: 0; transform: translateY(4px); } }
+.dk-peek-h { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; padding: 0 28px 8px 0; position: relative;
+  border-bottom: 1px solid #f1f5f9; }
+.dk-peek-h strong { font-size: 15px; }
+.dk-peek-h > span { font-size: 13px; color: #64748b; }
+.dk-peek-x { position: absolute; top: -4px; right: -6px; width: 30px; height: 30px; border: 0; border-radius: 8px; background: none;
+  color: #94a3b8; font-size: 20px; line-height: 1; cursor: pointer; }
+.dk-peek-x:hover { background: #f1f5f9; color: #334155; }
+.dk-peek-list { margin: 0; padding: 0; list-style: none; }
+.dk-peek-list li { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: start; gap: 4px 12px;
+  padding: 8px 0; border-bottom: 1px solid #f1f5f9; font-size: 13px; }
+.dk-peek-list li:last-child { border-bottom: 0; }
+.dk-peek-name { min-width: 0; }
+.dk-peek-name b { font-weight: 600; color: #0f172a; overflow-wrap: anywhere; }
+.dk-peek-name small { display: block; margin-top: 2px; font-size: 12px; color: #64748b; }
+.dk-peek-on { display: inline-block; margin-left: 6px; padding: 0 7px; border-radius: 999px; background: #ecfdf3; color: #027a48;
+  font-size: 11px; font-style: normal; font-weight: 600; vertical-align: 1px; }
+.dk-peek-n { max-width: 150px; font-size: 12.5px; color: #334155; text-align: right; }
+.dk-peek-n.is-done { color: #15803d; font-weight: 600; }
+.dk-peek-extra { margin: 8px 0 0; padding: 8px 10px; border-radius: 10px; background: #fffbeb; color: #92400e; font-size: 12.5px; line-height: 1.45; }
+@media (max-width: 640px) {
+  .dk-peek { left: 12px !important; right: 12px; top: auto !important; bottom: calc(12px + env(safe-area-inset-bottom));
+    width: auto; max-height: 60vh; }
+}
+@media (prefers-reduced-motion: reduce) { .dk-peek { animation: none; } }
