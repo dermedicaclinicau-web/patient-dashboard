@@ -1436,13 +1436,44 @@ match /inv_count_drafts/{id} {
           || (request.resource.data.kind == 'rx' && can('scanner.rx')));
       // Delivery dockets: linked to the delivery received, or the internal transfer done
       allow update: if isStaff() && resource.data.kind == 'docket'
-        && !(resource.data.status in ['received', 'transferred'])
+        && !(resource.data.status in ['received', 'transferred', 'deleted'])
         && ((request.resource.data.status == 'received'
               && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'receiptId', 'linkedAt'])
               && request.resource.data.receiptId is string && request.resource.data.receiptId.size() > 0)
           || (request.resource.data.status == 'transferred'
               && request.resource.data.diff(resource.data).affectedKeys()
                    .hasOnly(['status', 'transferType', 'moved', 'releaseIds', 'linkedAt'])));
+
+      // A docket waiting to be received: its order and details (Inventory → Dockets, and the docket screen)
+      allow update: if invReceive() && resource.data.kind == 'docket'
+        && resource.data.status in ['linked', 'unlinked']
+        && request.resource.data.status in ['linked', 'unlinked']
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+             'status', 'supplierName', 'poId', 'poNumber', 'receivedBy', 'receivedByUid', 'receivedAt', 'lines', 'note',
+             'poLinkedBy', 'poLinkedByUid', 'poLinkedAt', 'events', 'updatedAt'])
+        && request.resource.data.get('lines', []) is list && request.resource.data.get('lines', []).size() <= 80
+        && request.resource.data.get('events', []) is list && request.resource.data.get('events', []).size() <= 50
+        && (!request.resource.data.diff(resource.data).affectedKeys().hasAny(['poLinkedByUid'])
+          || request.resource.data.poLinkedByUid == request.auth.uid);
+      // Deleting a docket scanned wrongly: kept, with who and why. Only while it's waiting.
+      allow update: if invReceive() && resource.data.kind == 'docket'
+        && resource.data.status in ['linked', 'unlinked']
+        && request.resource.data.status == 'deleted'
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+             'status', 'deleteReason', 'deletedAt', 'deletedBy', 'deletedByUid', 'events'])
+        && request.resource.data.deletedByUid == request.auth.uid
+        && request.resource.data.deleteReason is string
+        && request.resource.data.deleteReason.size() >= 3 && request.resource.data.deleteReason.size() <= 300
+        && request.resource.data.events is list && request.resource.data.events.size() <= 50;
+      // Putting a deleted docket back on the list
+      allow update: if invReceive() && resource.data.kind == 'docket'
+        && resource.data.status == 'deleted'
+        && request.resource.data.status in ['linked', 'unlinked']
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+             'status', 'restoredBy', 'restoredByUid', 'restoredAt', 'events'])
+        && request.resource.data.restoredByUid == request.auth.uid
+        && request.resource.data.events is list && request.resource.data.events.size() <= 50;
+        
       // Billing sheets and prescriptions: corrected or deleted from Scanner → Today, with the history kept
       allow update: if isStaff() && resource.data.kind in ['billing', 'rx']
         && resource.data.status != 'deleted'

@@ -970,3 +970,70 @@ export async function updateDocketScan(id, { review, lines, po, receivedBy, rece
     updatedAt: serverTimestamp(),
   });
 }
+
+/* ---------- Inventory → Dockets: link to an order, delete, put back ---------- */
+// Who's doing it (the name from the login token; the uid is what the rules check)
+async function docketWho() {
+  const u = auth.currentUser;
+  if (!u) throw new Error("Your session has ended. Log in again.");
+  let name = "";
+  try { name = String((await u.getIdTokenResult()).claims.staffName || ""); } catch { /* the uid is enough */ }
+  return { uid: u.uid, name: name.slice(0, 120) };
+}
+
+// One transaction: checks the docket is still in a state that can be changed, then adds a line to its history
+async function changeDocket(id, from, build) {
+  const who = await docketWho();
+  const ref = doc(db, "scans", String(id || ""));
+  await runTransaction(db, async (tx) => {
+    const s = await tx.get(ref);
+    if (!s.exists()) throw new Error("This docket no longer exists.");
+    const d = s.data();
+    if (d.kind !== "docket") throw new Error("This isn't a delivery docket.");
+    if (!from.includes(d.status)) {
+      throw new Error(d.status === "deleted" ? "This docket has already been deleted."
+        : d.status === "received" ? "This docket has already been received."
+        : d.status === "transferred" ? "This docket has already been moved to the Shelf."
+        : "This docket can't be changed now.");
+    }
+    const { patch, what, note = "" } = build(d, who);
+    patch.events = [...(Array.isArray(d.events) ? d.events : []), {
+      at: new Date().toISOString(), by: who.name, byUid: who.uid,
+      what: String(what).slice(0, 200), note: String(note).slice(0, 300),
+    }].slice(-50);
+    tx.update(ref, patch);
+  });
+}
+
+// Link a waiting docket to an order, change it, or (po null) remove the link
+export async function linkDocketPo(id, po) {
+  await changeDocket(id, ["linked", "unlinked"], (d, who) => {
+    const was = String(d.poNumber || "");
+    const now = po ? String(po.number || "") : "";
+    return {
+      patch: {
+        status: po ? "linked" : "unlinked", poId: po ? po.id : "", poNumber: now,
+        supplierName: po ? poSupplier(po) || String(d.supplierName || "") : String(d.supplierRead || d.supplierName || ""),
+        poLinkedBy: who.name, poLinkedByUid: who.uid, poLinkedAt: serverTimestamp(), updatedAt: serverTimestamp(),
+      },
+      what: !po ? `Link to ${was || "its order"} removed` : was && was !== now ? `Order changed from ${was} to ${now}` : `Linked to ${now}`,
+    };
+  });
+}
+
+// A docket scanned wrongly: marked deleted, never removed
+export async function deleteDocketScan(id, reason) {
+  const why = String(reason || "").trim().slice(0, 300);
+  if (why.length < 3) throw new Error("Add why it's being deleted.");
+  await changeDocket(id, ["linked", "unlinked"], (d, who) => ({
+    patch: { status: "deleted", deleteReason: why, deletedAt: serverTimestamp(), deletedBy: who.name, deletedByUid: who.uid },
+    what: "Deleted", note: why,
+  }));
+}
+
+export async function restoreDocketScan(id) {
+  await changeDocket(id, ["deleted"], (d, who) => ({
+    patch: { status: d.poId ? "linked" : "unlinked", restoredBy: who.name, restoredByUid: who.uid, restoredAt: serverTimestamp() },
+    what: "Put back on the list",
+  }));
+}
