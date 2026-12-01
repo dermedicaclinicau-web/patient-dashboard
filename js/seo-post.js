@@ -13,10 +13,38 @@ const LIM = { title: [30, 60], desc: [120, 160] };
 const STATUS = { publish: "Published", draft: "Draft", pending: "Ready for review", private: "Private", future: "Scheduled" };
 const LIVE = ["publish", "future", "private"];
 const DRAFT_KEY = "dm.seo.postdraft";
-const TOOLS = [["p", "¶", "Paragraph"], ["h2", "H2", "Heading"], ["h3", "H3", "Subheading"], ["|"], ["bold", "<b>B</b>", "Bold"],
-  ["italic", "<i>I</i>", "Italic"], ["link", "Link", "Link the selected words"], ["|"], ["ul", "• List", "Bullet list"],
-  ["ol", "1. List", "Numbered list"], ["quote", "“ Quote", "Quote"], ["hr", "―", "Divider"], ["image", "Image", "Add an image"],
-  ["|"], ["undo", "↶", "Undo"], ["redo", "↷", "Redo"]];
+// The toolbar that appears over selected words
+const TOOLS = [["bold", "<b>B</b>", "Bold"], ["italic", "<i>I</i>", "Italic"], ["link", "", "Link the selected words"], ["|"],
+  ["h2", "H2", "Heading"], ["h3", "H3", "Subheading"], ["p", "¶", "Text"], ["|"],
+  ["ul", "• List", "Bullet list"], ["ol", "1. List", "Numbered list"], ["quote", "“", "Quote"]];
+// Line icons for the builder (24 × 24)
+const ICON = {
+  h: '<path d="M6 5v14M18 5v14M6 12h12"/>',
+  p: '<path d="M4 7h16M4 12h16M4 17h10"/>',
+  list: '<path d="M9 7h11M9 12h11M9 17h11"/><circle cx="4.5" cy="7" r=".8"/><circle cx="4.5" cy="12" r=".8"/><circle cx="4.5" cy="17" r=".8"/>',
+  quote: '<path d="M6 17c0-4 1-7 4-9M14 17c0-4 1-7 4-9"/>',
+  img: '<rect x="3" y="5" width="18" height="14" rx="2"/><circle cx="9" cy="10" r="1.5"/><path d="M21 16l-5-5-9 8"/>',
+  media: '<rect x="3" y="5" width="8" height="14" rx="1.5"/><path d="M14 8h7M14 12h7M14 16h5"/>',
+  cols: '<rect x="3" y="5" width="18" height="14" rx="2"/><path d="M12 5v14"/>',
+  btn: '<rect x="3" y="8" width="18" height="8" rx="4"/><path d="M9 12h6"/>',
+  faq: '<circle cx="12" cy="12" r="9"/><path d="M9.6 9.4a2.5 2.5 0 1 1 3.4 2.4c-.6.3-1 .8-1 1.5v.4M12 16.8v.1"/>',
+  hr: '<path d="M3 12h18"/>',
+  undo: '<path d="M9 14L4 9l5-5"/><path d="M4 9h10.5a5.5 5.5 0 0 1 0 11H12"/>',
+  redo: '<path d="M15 14l5-5-5-5"/><path d="M20 9H9.5a5.5 5.5 0 0 0 0 11H12"/>',
+  desk: '<rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4"/>',
+  tab: '<rect x="5" y="3" width="14" height="18" rx="2"/><path d="M11 18h2"/>',
+  mob: '<rect x="7" y="3" width="10" height="18" rx="2"/><path d="M11 18h2"/>',
+  outl: '<rect x="3" y="4" width="18" height="6" rx="1.5" stroke-dasharray="2.5 2"/><rect x="3" y="14" width="18" height="6" rx="1.5" stroke-dasharray="2.5 2"/>',
+  up: '<path d="M12 19V5M6 11l6-6 6 6"/>',
+  down: '<path d="M12 5v14M6 13l6 6 6-6"/>',
+  copy: '<rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2"/>',
+  phoneoff: '<rect x="7" y="3" width="10" height="18" rx="2"/><path d="M3 3l18 18"/>',
+  trash: '<path d="M4 7h16M10 11v6M14 11v6M6 7l1 12a2 2 0 0 0 2 2h6a2 2 0 0 0 2-2l1-12M9 7V4h6v3"/>',
+  plus: '<path d="M12 5v14M5 12h14"/>',
+  grip: '<circle cx="9" cy="6" r="1"/><circle cx="15" cy="6" r="1"/><circle cx="9" cy="12" r="1"/><circle cx="15" cy="12" r="1"/><circle cx="9" cy="18" r="1"/><circle cx="15" cy="18" r="1"/>',
+  link: '<path d="M10 14a4 4 0 0 0 5.7 0l3-3a4 4 0 0 0-5.7-5.7l-1 1M14 10a4 4 0 0 0-5.7 0l-3 3a4 4 0 0 0 5.7 5.7l1-1"/>',
+};
+const svg = (k, n = 18) => `<svg viewBox="0 0 24 24" width="${n}" height="${n}" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${ICON[k] || ""}</svg>`;
 
 async function api(op, data = {}) {
   const r = await callApi({ action: "wordpress", op, ...data });
@@ -385,18 +413,34 @@ export async function openPostEditor(opts = {}) {
       <span class="ws-pe-acts" data-p="acts"></span>
     </div>
     <div class="ws-pe-grid">
-      <main class="ws-pe-main">
+      <main class="ws-pe-main bb-main">
         ${dr && dr.note ? `<div class="ws-pe-banner">${esc(dr.note)}</div>` : ""}
-        <input class="ws-pe-title" name="title" placeholder="${isPage ? "Page title" : "Post title"}" maxlength="200" value="${esc(item ? item.title : (dr && dr.title) || "")}" />
         <div class="ws-pe-banner" data-p="lock" hidden></div>
-        <div class="ws-pe-tools" data-p="tools">${TOOLS.map(([k, l, t]) => (k === "|" ? "<i></i>"
-          : `<button type="button" data-cmd="${k}" title="${esc(t)}" aria-label="${esc(t)}">${l}</button>`)).join("")}
-          <div class="np-seg bb-dev" data-p="dev" role="group" aria-label="Width"><button type="button" class="on" data-bdev="desk">Computer</button><button type="button" data-bdev="tab">Tablet</button><button type="button" data-bdev="mob">Phone</button></div></div>
         <div class="bb-wrap" data-p="wrap">
           <div class="bb-pal" data-p="pal"></div>
-          <div class="bb-stage" data-p="stage">
-            <div class="ws-pe-body" data-p="body" data-ph="Start writing…"></div>
-            <div class="bb-hl" data-p="hl" hidden></div><div class="bb-drop" data-p="drop" hidden></div><div class="bb-bar" data-p="bar" hidden></div>
+          <div class="bb-cv">
+            <div class="bb-pill" data-p="tools">
+              <button type="button" data-cmd="undo" title="Undo" aria-label="Undo">${svg("undo")}</button>
+              <button type="button" data-cmd="redo" title="Redo" aria-label="Redo">${svg("redo")}</button><i></i>
+              <span data-p="dev">${[["desk", "Computer"], ["tab", "Tablet"], ["mob", "Phone"]].map(([k, l], n) =>
+                `<button type="button"${n ? "" : ' class="on"'} data-bdev="${k}" title="${l} width" aria-label="${l} width">${svg(k)}</button>`).join("")}</span><i></i>
+              <button type="button" data-p="outl" title="Show the outline of every block" aria-label="Show the outline of every block">${svg("outl")}</button>
+            </div>
+            <div class="bb-page" data-p="page">
+              <input class="ws-pe-title" name="title" placeholder="${isPage ? "Page title" : "Post title"}" maxlength="200" value="${esc(item ? item.title : (dr && dr.title) || "")}" />
+              <div class="bb-stage" data-p="stage">
+                <div class="ws-pe-body" data-p="body" data-ph="Write, or drag a block in from the left"></div>
+                <div class="bb-hl" data-p="hl" hidden><span></span></div>
+                <div class="bb-sel" data-p="sel" hidden><span></span></div>
+                <div class="bb-drop" data-p="drop" hidden></div>
+                <div class="bb-hint" data-p="hint" hidden>Type / for a block</div>
+                <div class="bb-gut" data-p="gut" hidden><button type="button" data-g="add" title="Add a block below" aria-label="Add a block below">${svg("plus", 16)}</button><span class="bb-grip" draggable="true" title="Drag to move" aria-label="Drag to move">${svg("grip", 16)}</span></div>
+                <div class="bb-bar" data-p="bar" hidden></div>
+                <div class="bb-fmt" data-p="fmt" hidden>${TOOLS.map(([k, l, t]) => (k === "|" ? "<i></i>"
+                  : `<button type="button" data-cmd="${k}" title="${esc(t)}" aria-label="${esc(t)}">${k === "link" ? svg("link", 15) : l}</button>`)).join("")}</div>
+                <div class="bb-slash" data-p="slash" role="listbox" aria-label="Blocks" hidden></div>
+              </div>
+            </div>
           </div>
         </div>
         <input type="file" accept="image/*" data-p="file" hidden />
@@ -447,7 +491,7 @@ export async function openPostEditor(opts = {}) {
     $("tools").hidden = locked;
     $("pal").hidden = locked;
     $("wrap").classList.toggle("is-locked", locked);
-    if (locked) { $("bar").hidden = true; $("hl").hidden = true; }
+    if (locked) ["bar", "hl", "sel", "gut", "fmt", "slash", "hint"].forEach((k) => { $(k).hidden = true; });
     $("lock").hidden = !locked;
     $("lock").innerHTML = locked ? `${esc(why)}${st.editUrl ? ` <a href="${esc(st.editUrl)}" target="_blank" rel="noopener">Edit in WordPress ↗</a>` : ""}` : "";
   };
@@ -1292,15 +1336,23 @@ export async function openPostEditor(opts = {}) {
     } catch (ex) { showToast(errText(ex)); }
   }
 
-  /* ----- the builder: blocks dragged in from the left, moved with ⠿, hidden on phones, and a width to check ----- */
-  const stage = $("stage"), bar = $("bar"), hl = $("hl"), dropLine = $("drop");
-  const PAL = [["h", "Heading", "H"], ["p", "Text", "¶"], ["img", "Image", "▣"], ["media", "Image and text", "◧"], ["cols", "Two columns", "◫"],
-    ["btn", "Button", "▭"], ["list", "List", "•"], ["quote", "Quote", "“"], ["faq", "FAQ", "?"], ["hr", "Divider", "―"]];
+  /* ----- the builder: the page on a grey canvas, an outline and a label on every block, a toolbar over selected words,
+           + and ⠿ in the margin, and / for a block on an empty line ----- */
+  const stage = $("stage"), page = $("page"), wrap = $("wrap");
+  const bar = $("bar"), hl = $("hl"), selBox = $("sel"), gut = $("gut"), dropLine = $("drop");
+  const hint = $("hint"), fmt = $("fmt"), slash = $("slash");
+  const PAL = [["h", "Heading"], ["p", "Text"], ["list", "List"], ["quote", "Quote"], ["img", "Image"], ["media", "Image and text"],
+    ["cols", "Columns"], ["btn", "Button"], ["faq", "FAQ"], ["hr", "Divider"]];
+  const PALN = Object.fromEntries(PAL);
+  const GROUPS = [["Text", ["h", "p", "list", "quote"]], ["Media", ["img", "media"]], ["Layout", ["cols", "btn", "faq", "hr"]]];
   const WIDE = new Set(["media", "cols", "btn", "faq"]);
   const NEW = { h: "<h2><br></h2>", p: "<p><br></p>", list: "<ul><li><br></li></ul>", quote: "<blockquote><p><br></p></blockquote>", hr: "<hr>" };
+  const KIND = { H2: "Heading", H3: "Subheading", H4: "Subheading", P: "Text", UL: "List", OL: "Numbered list", BLOCKQUOTE: "Quote", FIGURE: "Image", HR: "Divider" };
+  const BKIND = { cols: "Columns", media: "Image and text", btn: "Button", faq: "FAQ", raw: "WordPress block" };
+  const kindOf = (el) => `${el.dataset.bk ? BKIND[el.dataset.bk] || "Block" : KIND[el.tagName] || "Text"}${el.classList.contains(HIDE) ? " · hidden on phones" : ""}`;
   // Pages that copy an Elementor design keep their text in one Elementor block, so only plain blocks go there
   const simple = () => isPage && (item ? !!item.elementor : !!st.design);
-  let hov = null, drag = null, dropAt = -1, lastTop = null, structLast = false;
+  let hov = null, cur = null, gutEl = null, drag = null, dropAt = -1, lastTop = null, structLast = false, slashFor = null, slashIx = 0;
   const ustack = [];   // the words before each move, add or remove, for ↶
   const tops = () => [...body.children];
   const topOf = (n) => { while (n && n.parentNode !== body) n = n.parentNode; return n && n.nodeType === 1 ? n : null; };
@@ -1318,29 +1370,100 @@ export async function openPostEditor(opts = {}) {
 
   function drawPal() {
     const s = simple();
-    $("pal").innerHTML = `<div class="bb-pal-h">Drag into the ${noun}</div>${PAL.map(([k, l, ic]) => {
+    $("pal").innerHTML = `<div class="bb-pal-in">${GROUPS.map(([g, ks]) => `<div class="bb-gh">${g}</div><div class="bb-tiles">${ks.map((k) => {
       const off = s && WIDE.has(k);
-      return `<div class="bb-pi${off ? " is-off" : ""}" role="button" tabindex="0" data-add="${k}"${off ? ' aria-disabled="true"' : ' draggable="true"'}
-        title="${off ? "On pages that copy a design, add sections like this in Design" : `Drag into the ${noun}, or click to add it after the line you're on`}"><span aria-hidden="true">${ic}</span>${esc(l)}</div>`;
-    }).join("")}`;
+      return `<div class="bb-tile${off ? " is-off" : ""}" role="button" tabindex="0" data-add="${k}"${off ? ' aria-disabled="true"' : ' draggable="true"'}
+        title="${off ? "On pages that copy a design, add sections like this in Design" : "Drag into the page, or click to add it after the line you're on"}">${svg(k, 20)}<span>${esc(PALN[k])}</span></div>`;
+    }).join("")}</div>`).join("")}</div>`;
   }
-  function hideBar() { hov = null; bar.hidden = true; hl.hidden = true; }
-  function showBar(el) {
-    hov = el;
-    const raw = el.dataset.bk === "raw";
-    bar.innerHTML = `<span class="bb-hd" draggable="true" title="Drag to move" aria-label="Drag to move">⠿</span>
-      <button type="button" data-bb="up" title="Move up" aria-label="Move up">↑</button>
-      <button type="button" data-bb="dn" title="Move down" aria-label="Move down">↓</button>
-      <button type="button" data-bb="copy">Copy</button>
-      ${raw ? "" : `<button type="button" data-bb="hide">${el.classList.contains(HIDE) ? "Show on phones" : "Hide on phones"}</button>`}
-      <button type="button" data-bb="rm" title="Remove" aria-label="Remove">✕</button>`;
-    bar.hidden = false;
-    hl.hidden = false;
-    const sr = stage.getBoundingClientRect(), r = el.getBoundingClientRect();
-    Object.assign(hl.style, { top: `${r.top - sr.top - 4}px`, left: `${r.left - sr.left - 6}px`, width: `${r.width + 12}px`, height: `${r.height + 8}px` });
-    bar.style.top = `${r.top - sr.top - bar.offsetHeight + 2}px`;
-    bar.style.left = `${Math.max(0, r.right - sr.left - bar.offsetWidth + 6)}px`;
+
+  /* the outlines, labels and tools around the block under the mouse and the selected one */
+  function paint() {
+    if (!ov.isConnected) return;
+    if (cur && !cur.isConnected) { cur = null; drawBar(); }
+    if (hov && !hov.isConnected) hov = null;
+    const sr = stage.getBoundingClientRect();
+    const box = (o, el) => {
+      if (!el || locked) { o.hidden = true; return null; }
+      const r = el.getBoundingClientRect();
+      o.hidden = false;
+      Object.assign(o.style, { top: `${r.top - sr.top - 6}px`, left: `${r.left - sr.left - 8}px`, width: `${r.width + 16}px`, height: `${r.height + 12}px` });
+      o.firstElementChild.textContent = kindOf(el);
+      return r;
+    };
+    box(hl, hov !== cur ? hov : null);
+    const r = box(selBox, cur);
+    if (r) {
+      bar.hidden = false;
+      bar.style.top = `${r.top - sr.top - 6 - bar.offsetHeight / 2}px`;
+      bar.style.left = `${Math.max(0, r.right - sr.left - bar.offsetWidth - 2)}px`;
+    } else bar.hidden = true;
+    gutEl = locked ? null : hov || cur;
+    if (gutEl) {
+      const g = gutEl.getBoundingClientRect();
+      gut.hidden = false;
+      gut.style.top = `${g.top - sr.top + Math.min(g.height, 28) / 2 - 12}px`;
+      gut.style.left = `${g.left - sr.left - 50}px`;
+    } else gut.hidden = true;
   }
+  function drawBar() {
+    if (!cur) { bar.innerHTML = ""; return; }
+    const raw = cur.dataset.bk === "raw", hid = cur.classList.contains(HIDE);
+    bar.innerHTML = `<button type="button" data-bb="up" title="Move up" aria-label="Move up">${svg("up", 16)}</button>
+      <button type="button" data-bb="dn" title="Move down" aria-label="Move down">${svg("down", 16)}</button>
+      <button type="button" data-bb="copy" title="Copy" aria-label="Copy">${svg("copy", 16)}</button>
+      ${raw ? "" : `<button type="button" data-bb="hide"${hid ? ' class="on"' : ""} title="${hid ? "Hidden on phones: show it" : "Hide on phones"}" aria-label="${
+        hid ? "Show on phones" : "Hide on phones"}">${svg("phoneoff", 16)}</button>`}
+      <button type="button" data-bb="rm" title="Remove" aria-label="Remove">${svg("trash", 16)}</button>`;
+  }
+  function select(el) { if (cur === el) return; cur = el; drawBar(); paint(); }
+  function hideBar() { hov = null; cur = null; drawBar(); paint(); }
+
+  // "Type / for a block" on the empty line you're on
+  function drawHint() {
+    const el = lastTop;
+    const show = !locked && !slashFor && el && el.isConnected && el.tagName === "P" && !el.textContent.trim() && !el.querySelector("img")
+      && document.activeElement === body;
+    hint.hidden = !show;
+    if (!show) return;
+    const r = el.getBoundingClientRect(), sr = stage.getBoundingClientRect();
+    hint.style.top = `${r.top - sr.top}px`;
+    hint.style.left = `${r.left - sr.left}px`;
+  }
+
+  // The / menu: replaces the line it was opened on
+  function openSlash(el, q) {
+    const list = PAL.filter(([k, l]) => !(simple() && WIDE.has(k)) && (!q || l.toLowerCase().includes(q)));
+    if (!list.length) { closeSlash(); return; }
+    if (slashFor !== el) slashIx = 0;
+    slashFor = el;
+    slashIx = Math.min(slashIx, list.length - 1);
+    slash.innerHTML = list.map(([k, l], i) => `<button type="button" role="option" class="${i === slashIx ? "on" : ""}" data-sl="${k}">${svg(k)}<span>${esc(l)}</span></button>`).join("");
+    const r = el.getBoundingClientRect(), sr = stage.getBoundingClientRect();
+    slash.hidden = false;
+    slash.style.top = `${r.bottom - sr.top + 6}px`;
+    slash.style.left = `${Math.max(0, r.left - sr.left)}px`;
+    hint.hidden = true;
+  }
+  function closeSlash() { slashFor = null; slashIx = 0; slash.hidden = true; }
+  const slashMark = () => [...slash.children].forEach((b, i) => b.classList.toggle("on", i === slashIx));
+  function slashCheck() {
+    const s = window.getSelection();
+    const el = s && s.rangeCount && body.contains(s.anchorNode) ? topOf(s.anchorNode) : null;
+    const t = el && el.tagName === "P" ? el.textContent : "";
+    if (el && /^\/[a-z ]{0,20}$/i.test(t)) openSlash(el, t.slice(1).trim().toLowerCase());
+    else if (slashFor && !(el === slashFor && !t.trim())) closeSlash();
+  }
+  function pickSlash(k) {
+    const el = slashFor;
+    closeSlash();
+    if (!el || !el.isConnected) return;
+    const at = tops().indexOf(el);
+    el.remove();
+    if (k === "img") { tidy(); changed(); pickImage({ before: tops()[at] || null }); return; }
+    place({ add: k }, at);
+  }
+
   function makeBlock(t) {
     const tpl = document.createElement("template");
     tpl.innerHTML = NEW[t] || wHtml(t, t === "btn" ? { label: "Book a consultation" } : {});
@@ -1363,11 +1486,13 @@ export async function openPostEditor(opts = {}) {
   }
   // A block dragged or clicked in, or one moved, to position "at" among the blocks
   function place(d, at) {
+    closeSlash();
     const ref = tops()[at] || null;
     if (d.move) {
       if (!d.move.isConnected || d.move === ref || d.move.nextElementSibling === ref) return;
       push();
       body.insertBefore(d.move, ref);
+      select(d.move);
     } else if (d.add === "img") { pickImage({ before: ref }); return; }
     else {
       push();
@@ -1375,6 +1500,7 @@ export async function openPostEditor(opts = {}) {
       body.insertBefore(el, ref);
       tidy();
       caretIn(el);
+      select(el);
     }
     tidy();
     changed();
@@ -1386,37 +1512,86 @@ export async function openPostEditor(opts = {}) {
   };
   function drawDrop() {
     const L = tops(), sr = stage.getBoundingClientRect();
-    const y = !L.length ? 0 : dropAt < L.length ? L[dropAt].getBoundingClientRect().top - sr.top - 4 : L[L.length - 1].getBoundingClientRect().bottom - sr.top + 2;
+    const y = !L.length ? 0 : dropAt < L.length ? L[dropAt].getBoundingClientRect().top - sr.top - 8 : L[L.length - 1].getBoundingClientRect().bottom - sr.top + 6;
     dropLine.hidden = false;
     dropLine.style.top = `${y}px`;
   }
   const endDrag = () => { drag = null; dropAt = -1; dropLine.hidden = true; };
   const startDrag = (e, d) => {
     drag = d;
+    closeSlash();
+    fmt.hidden = true;
     tidy();
     e.dataTransfer.setData("application/x-dpc", d.add || "move");
     e.dataTransfer.effectAllowed = d.add ? "copy" : "move";
   };
 
+  // Hover, select, let go
   stage.addEventListener("mousemove", (e) => {
-    if (locked || drag || bar.contains(e.target)) return;
+    if (locked || drag || gut.contains(e.target) || bar.contains(e.target) || fmt.contains(e.target) || slash.contains(e.target)) return;
     const el = topOf(e.target);
-    if (el && el !== hov) showBar(el);
+    if (el && el !== hov) { hov = el; paint(); }
   });
-  stage.addEventListener("mouseleave", () => { if (!drag) hideBar(); });
-  body.addEventListener("input", () => { structLast = false; if (hov) hideBar(); });
-  body.addEventListener("keydown", (e) => {   // the button words and the FAQ question are one line
-    if (e.key === "Enter" && e.target.closest && e.target.closest(".bk-btn,.bk-q")) e.preventDefault();
+  stage.addEventListener("mouseleave", () => { if (!drag && hov) { hov = null; paint(); } });
+  body.addEventListener("mousedown", (e) => { if (!locked) select(topOf(e.target)); });
+  wrap.addEventListener("mousedown", (e) => {
+    if (!page.contains(e.target) && !$("pal").contains(e.target) && !$("tools").contains(e.target)) select(null);   // the grey canvas
+    if (!slash.contains(e.target)) closeSlash();
   });
-  const noteTop = () => { const s = window.getSelection(); if (s && s.rangeCount && body.contains(s.anchorNode)) lastTop = topOf(s.anchorNode); };
+  new MutationObserver(() => requestAnimationFrame(() => { paint(); drawHint(); }))
+    .observe(body, { childList: true, subtree: true, characterData: true, attributes: true, attributeFilter: ["class"] });
+  const onResize = () => { if (!ov.isConnected) { window.removeEventListener("resize", onResize); return; } paint(); };
+  window.addEventListener("resize", onResize);
+  body.addEventListener("load", paint, true);   // an image finished loading: heights changed
+  page.addEventListener("transitionend", paint);
+
+  // Typing
+  const noteTop = () => {
+    const s = window.getSelection();
+    if (s && s.rangeCount && body.contains(s.anchorNode)) lastTop = topOf(s.anchorNode);
+    drawHint();
+  };
   body.addEventListener("keyup", noteTop);
   body.addEventListener("mouseup", noteTop);
+  body.addEventListener("focus", noteTop);
+  body.addEventListener("blur", () => { hint.hidden = true; });
+  body.addEventListener("input", () => { structLast = false; noteTop(); slashCheck(); });
+  body.addEventListener("keydown", (e) => {
+    if (slashFor && !slash.hidden) {
+      const n = slash.children.length;
+      if (e.key === "ArrowDown" || e.key === "ArrowUp") { e.preventDefault(); slashIx = (slashIx + (e.key === "ArrowDown" ? 1 : n - 1)) % n; slashMark(); return; }
+      if (e.key === "Enter") { e.preventDefault(); const b = slash.children[slashIx]; if (b) pickSlash(b.dataset.sl); return; }
+      if (e.key === "Escape") { e.preventDefault(); closeSlash(); return; }
+    }
+    if (e.key === "Escape") { select(null); return; }
+    if (e.key === "Enter" && e.target.closest && e.target.closest(".bk-btn,.bk-q")) e.preventDefault();   // one line
+  });
+  slash.addEventListener("mousedown", (e) => {
+    const b = e.target.closest("[data-sl]");
+    if (!b) return;
+    e.preventDefault();
+    pickSlash(b.dataset.sl);
+  });
 
-  bar.addEventListener("mousedown", (e) => { if (!e.target.closest(".bb-hd")) e.preventDefault(); });
+  // The toolbar over selected words
+  const onSel = () => {
+    if (!ov.isConnected) { document.removeEventListener("selectionchange", onSel); return; }
+    const s = window.getSelection();
+    const a = s && s.anchorNode ? (s.anchorNode.nodeType === 1 ? s.anchorNode : s.anchorNode.parentElement) : null;
+    if (locked || drag || !s || !s.rangeCount || s.isCollapsed || !body.contains(s.anchorNode) || (a && a.closest(".bk-btn,.bk-q"))) { fmt.hidden = true; return; }
+    const r = s.getRangeAt(0).getBoundingClientRect(), sr = stage.getBoundingClientRect();
+    fmt.hidden = false;
+    fmt.style.top = `${r.top - sr.top - fmt.offsetHeight - 8}px`;
+    fmt.style.left = `${Math.max(0, Math.min(sr.width - fmt.offsetWidth, r.left - sr.left + r.width / 2 - fmt.offsetWidth / 2))}px`;
+  };
+  document.addEventListener("selectionchange", onSel);
+
+  // The selected block's tools
+  bar.addEventListener("mousedown", (e) => e.preventDefault());
   bar.addEventListener("click", (e) => {
     const b = e.target.closest("[data-bb]");
-    if (!b || !hov) return;
-    const el = hov, k = b.dataset.bb;
+    if (!b || !cur) return;
+    const el = cur, k = b.dataset.bb;
     if (k === "rm" && el.dataset.bk === "raw"
       && !confirm("Remove this block? It was made in WordPress and can't be rebuilt here. ↶ brings it back until you leave.")) return;
     push();
@@ -1426,22 +1601,38 @@ export async function openPostEditor(opts = {}) {
       const c = el.cloneNode(true);
       if (c.dataset.raw) { const id = `r${++rawN}`; RAW.set(id, RAW.get(el.dataset.raw)); c.dataset.raw = id; }
       el.after(c);
+      cur = c;
     } else if (k === "hide") el.classList.toggle(HIDE);
-    else if (k === "rm") el.remove();
+    else if (k === "rm") { el.remove(); cur = null; hov = null; }
     tidy();
+    drawBar();
     changed();
-    if (el.isConnected) showBar(el); else hideBar();
+    paint();
   });
 
+  // The margin: + opens the block list on a new line below, ⠿ selects and drags
+  gut.addEventListener("mousedown", (e) => { if (e.target.closest("[data-g]")) e.preventDefault(); else if (gutEl) select(gutEl); });
+  gut.addEventListener("click", (e) => {
+    if (!e.target.closest('[data-g="add"]') || !gutEl || locked) return;
+    push();
+    const p = document.createElement("p");
+    p.innerHTML = "<br>";
+    gutEl.after(p);
+    caretIn(p);
+    select(p);
+    openSlash(p, "");
+  });
+  gut.addEventListener("dragstart", (e) => {
+    if (!gutEl || !e.target.closest(".bb-grip")) return;
+    startDrag(e, { move: gutEl });
+    try { e.dataTransfer.setDragImage(gutEl, 16, 16); } catch { /* older browsers */ }
+  });
+
+  // Dragging in from the left, and dropping
   $("pal").addEventListener("dragstart", (e) => {
     const p = e.target.closest("[data-add]");
     if (!p || p.classList.contains("is-off") || locked) { e.preventDefault(); return; }
     startDrag(e, { add: p.dataset.add });
-  });
-  bar.addEventListener("dragstart", (e) => {
-    if (!hov || !e.target.closest(".bb-hd")) return;
-    startDrag(e, { move: hov });
-    try { e.dataTransfer.setDragImage(hov, 16, 16); } catch { /* older browsers */ }
   });
   stage.addEventListener("dragover", (e) => {
     if (!drag) return;
@@ -1456,11 +1647,9 @@ export async function openPostEditor(opts = {}) {
     e.preventDefault();
     const d = drag, at = dropAt < 0 ? tops().length : dropAt;
     endDrag();
-    hideBar();
     place(d, at);
   });
   ov.addEventListener("dragend", endDrag);
-
   $("pal").addEventListener("click", (e) => {
     const p = e.target.closest("[data-add]");
     if (!p || locked) return;
@@ -1472,17 +1661,31 @@ export async function openPostEditor(opts = {}) {
   $("pal").addEventListener("keydown", (e) => {
     if ((e.key === "Enter" || e.key === " ") && e.target.closest("[data-add]")) { e.preventDefault(); e.target.click(); }
   });
+
+  // Width, and the outlines
   $("dev").addEventListener("click", (e) => {
     const b = e.target.closest("[data-bdev]");
     if (!b) return;
     const d = b.dataset.bdev;
     $("dev").querySelectorAll("[data-bdev]").forEach((x) => x.classList.toggle("on", x === b));
-    stage.classList.toggle("is-tab", d === "tab");
-    stage.classList.toggle("is-mob", d === "mob");
-    body.style.maxWidth = d === "tab" ? "820px" : d === "mob" ? "390px" : "";
-    hideBar();
+    page.classList.toggle("is-tab", d === "tab");
+    page.classList.toggle("is-mob", d === "mob");
+    page.style.maxWidth = d === "tab" ? "680px" : d === "mob" ? "400px" : "";
+    requestAnimationFrame(paint);
   });
-
+  let outl = true;
+  try { outl = localStorage.getItem("dm.bb.outl") !== "0"; } catch { /* private mode */ }
+  const drawOutl = () => {
+    wrap.classList.toggle("is-outl", outl);
+    $("outl").classList.toggle("on", outl);
+    $("outl").setAttribute("aria-pressed", String(outl));
+  };
+  $("outl").addEventListener("click", () => {
+    outl = !outl;
+    try { localStorage.setItem("dm.bb.outl", outl ? "1" : "0"); } catch { /* private mode */ }
+    drawOutl();
+  });
+  drawOutl();
   /* ----- the toolbar ----- */
   function run(cmd) {
     if (locked) return;
@@ -1730,10 +1933,10 @@ export async function mountNewContent(container, { param = "" } = {}) {
 }
 
 function injectCss() {
-  if (document.getElementById("np-css-4")) return;
-  ["np-css", "np-css-2", "np-css-3"].forEach((id) => document.getElementById(id)?.remove());
+  if (document.getElementById("np-css-5")) return;
+  ["np-css", "np-css-2", "np-css-3", "np-css-4"].forEach((id) => document.getElementById(id)?.remove());
   const s = document.createElement("style");
-  s.id = "np-css-4";
+  s.id = "np-css-5";
   s.textContent = `
 .np{max-width:1000px}
 .np-head h3{margin:0 0 4px;font-size:18px}
@@ -1838,47 +2041,77 @@ function injectCss() {
 .np-lib-s .lh-btn{padding:4px 10px;font-size:12px;min-height:0}
 @media (max-width:760px){.np-lib{position:absolute;right:0;top:0;bottom:0;width:min(320px,90vw);box-shadow:-8px 0 24px rgba(0,0,0,.15)}}
 @media (max-width:640px){.np-row{grid-template-columns:minmax(0,1fr) auto}.np-type{display:none}}
-.ws-pe-tools .bb-dev{margin-left:auto;padding:2px}
-.ws-pe-tools .bb-dev button{border:0;background:none;box-shadow:none;min-width:0;height:auto;padding:4px 10px;font-size:12px;border-radius:7px}
-.ws-pe-tools .bb-dev button.on{background:#fff;box-shadow:0 1px 2px rgba(0,0,0,.1);font-weight:600}
-.bb-wrap{display:grid;grid-template-columns:128px minmax(0,1fr);gap:16px;align-items:start}
+.ws-pe-main.bb-main{padding:0;overflow:visible}
+.bb-main>.ws-pe-banner{margin:12px 16px 0}
+.bb-wrap{display:grid;grid-template-columns:172px minmax(0,1fr);min-height:calc(100vh - 140px)}
 .bb-wrap.is-locked{grid-template-columns:minmax(0,1fr)}
-.bb-pal{position:sticky;top:70px;display:flex;flex-direction:column;gap:4px;padding-top:10px}
-.bb-pal[hidden],.bb-bar[hidden],.bb-hl[hidden],.bb-drop[hidden]{display:none}
-.bb-pal-h{font-size:11.5px;color:#64748b;margin:0 0 2px}
-.bb-pi{display:flex;align-items:center;gap:7px;padding:6px 9px;border:1px solid #e5e7eb;border-radius:9px;background:#fff;font-size:12.5px;color:#0f172a;cursor:grab;user-select:none}
-.bb-pi:hover,.bb-pi:focus-visible{border-color:#14b8a6;outline:none}
-.bb-pi span{width:16px;text-align:center;color:#0f766e;font-weight:700}
-.bb-pi.is-off{opacity:.45;cursor:not-allowed}
-.bb-stage{position:relative;min-width:0}
-.bb-stage .ws-pe-body{margin-left:auto;margin-right:auto}
-.bb-stage.is-tab .ws-pe-body,.bb-stage.is-mob .ws-pe-body{outline:1px dashed #cbd5e1;outline-offset:6px}
-.bb-hl{position:absolute;pointer-events:none;border:1.5px solid #5eead4;border-radius:8px}
-.bb-drop{position:absolute;left:0;right:0;height:3px;border-radius:2px;background:#2563eb;pointer-events:none}
-.bb-bar{position:absolute;z-index:3;display:flex;align-items:center;gap:1px;padding:2px;border-radius:8px;background:#0f766e;box-shadow:0 2px 8px rgba(15,23,42,.18)}
-.bb-bar button,.bb-hd{border:0;background:none;color:#fff;font:inherit;font-size:11.5px;line-height:1.2;padding:3px 7px;border-radius:6px;cursor:pointer;min-height:0;height:auto}
-.bb-bar button:hover{background:rgba(255,255,255,.18)}
-.bb-hd{cursor:grab;font-size:14px}
+.bb-pal[hidden],.bb-pill[hidden],.bb-hl[hidden],.bb-sel[hidden],.bb-gut[hidden],.bb-bar[hidden],.bb-drop[hidden],.bb-hint[hidden],.bb-fmt[hidden],.bb-slash[hidden]{display:none}
+.bb-pal{padding:14px 12px;border-right:1px solid #eef0f3;background:#fff;border-radius:14px 0 0 14px}
+.bb-pal-in{position:sticky;top:14px}
+.bb-gh{font-size:11px;font-weight:600;color:#94a3b8;margin:14px 2px 6px}
+.bb-gh:first-child{margin-top:0}
+.bb-tiles{display:grid;grid-template-columns:1fr 1fr;gap:6px}
+.bb-tile{display:flex;flex-direction:column;align-items:center;gap:5px;padding:10px 4px 8px;border:1px solid #e5e7eb;border-radius:10px;background:#fff;color:#475569;font-size:11.5px;line-height:1.2;text-align:center;cursor:grab;user-select:none;transition:border-color .15s,background .15s}
+.bb-tile svg{color:#0f172a}
+.bb-tile:hover,.bb-tile:focus-visible{border-color:#14b8a6;background:#f0fdfa;outline:none}
+.bb-tile.is-off{opacity:.4;cursor:not-allowed}
+.bb-cv{position:relative;min-width:0;padding:64px 28px 48px;background:#f1f5f9;border-radius:0 14px 14px 0}
+.bb-wrap.is-locked .bb-cv{border-radius:14px}
+.bb-pill{position:absolute;top:14px;left:50%;transform:translateX(-50%);z-index:4;display:flex;align-items:center;gap:2px;padding:3px;border:1px solid #e5e7eb;border-radius:999px;background:#fff}
+.bb-pill span{display:flex;gap:2px}
+.bb-pill button{display:grid;place-items:center;width:32px;height:30px;min-height:0;padding:0;border:0;border-radius:999px;background:none;color:#64748b;cursor:pointer}
+.bb-pill button:hover{background:#f1f5f9;color:#0f172a}
+.bb-pill button.on{background:#e2e8f0;color:#0f172a}
+.bb-pill>i{width:1px;height:16px;margin:0 3px;background:#e5e7eb}
+.bb-page{position:relative;max-width:860px;margin:0 auto;padding:30px 44px 40px 66px;border:1px solid #e5e7eb;border-radius:14px;background:#fff;transition:max-width .2s}
+.bb-page .ws-pe-title{margin-bottom:16px}
+.bb-stage{position:relative}
+.bb-wrap.is-outl .ws-pe-body>*{outline:1px dashed #cbd5e1;outline-offset:4px}
+.bb-hl,.bb-sel{position:absolute;z-index:2;pointer-events:none;border-radius:8px}
+.bb-hl{border:1.5px solid #99f6e4}
+.bb-sel{border:2px solid #0d9488}
+.bb-hl span,.bb-sel span{position:absolute;top:-10px;left:10px;padding:1px 7px;border-radius:6px;font-size:10.5px;font-weight:600;line-height:16px;white-space:nowrap}
+.bb-hl span{background:#ccfbf1;color:#115e59}
+.bb-sel span{background:#0d9488;color:#fff}
+.bb-gut{position:absolute;z-index:3;display:flex;align-items:center;justify-content:flex-end;width:50px;padding-right:6px}
+.bb-gut button,.bb-grip{display:grid;place-items:center;width:20px;height:24px;min-height:0;padding:0;border:0;border-radius:5px;background:none;color:#94a3b8;cursor:pointer}
+.bb-grip{cursor:grab}
+.bb-gut button:hover,.bb-grip:hover{background:#e2e8f0;color:#0f172a}
+.bb-bar{position:absolute;z-index:4;display:flex;gap:1px;padding:2px;border:1px solid #e2e8f0;border-radius:9px;background:#fff;box-shadow:0 2px 8px rgba(15,23,42,.08)}
+.bb-bar button{display:grid;place-items:center;width:28px;height:26px;min-height:0;padding:0;border:0;border-radius:7px;background:none;color:#475569;cursor:pointer}
+.bb-bar button:hover{background:#f1f5f9;color:#0f172a}
+.bb-bar button.on{background:#fef3c7;color:#92400e}
+.bb-bar button[data-bb="rm"]:hover{background:#fee2e2;color:#b91c1c}
+.bb-drop{position:absolute;left:-8px;right:-8px;z-index:3;height:3px;border-radius:2px;background:#2563eb;pointer-events:none}
+.bb-hint{position:absolute;z-index:1;color:#94a3b8;pointer-events:none}
+.bb-fmt{position:absolute;z-index:5;display:flex;align-items:center;gap:1px;padding:3px;border-radius:10px;background:#0f172a;box-shadow:0 6px 18px rgba(15,23,42,.25)}
+.bb-fmt button{display:grid;place-items:center;height:28px;min-width:28px;min-height:0;padding:0 8px;border:0;border-radius:7px;background:none;color:#fff;font:inherit;font-size:12.5px;cursor:pointer}
+.bb-fmt button:hover{background:rgba(255,255,255,.14)}
+.bb-fmt>i{width:1px;height:16px;margin:0 3px;background:rgba(255,255,255,.2)}
+.bb-slash{position:absolute;z-index:5;display:flex;flex-direction:column;width:220px;max-height:300px;overflow:auto;padding:5px;border:1px solid #e2e8f0;border-radius:12px;background:#fff;box-shadow:0 10px 28px rgba(15,23,42,.14)}
+.bb-slash button{display:flex;align-items:center;gap:10px;min-height:0;padding:7px 9px;border:0;border-radius:8px;background:none;font:inherit;font-size:13px;color:#0f172a;text-align:left;cursor:pointer}
+.bb-slash button.on,.bb-slash button:hover{background:#f1f5f9}
+.bb-slash svg{color:#475569}
 .ws-pe-body>.dpc-hide-phone{border-left:3px solid #fcd34d;padding-left:9px}
-.bb-stage.is-mob .ws-pe-body>.dpc-hide-phone{opacity:.35}
-.ws-pe-body .bk{margin:14px 0}
+.bb-page.is-mob .ws-pe-body>.dpc-hide-phone{opacity:.35}
+.ws-pe-body .bk{margin:16px 0}
 .bk-cols,.bk-media{display:grid;grid-template-columns:1fr 1fr;gap:14px;align-items:start}
-.bb-stage.is-mob .bk-cols,.bb-stage.is-mob .bk-media{grid-template-columns:minmax(0,1fr)}
+.bb-page.is-tab .bk-cols,.bb-page.is-mob .bk-cols,.bb-page.is-mob .bk-media{grid-template-columns:minmax(0,1fr)}
 .bk-cell{min-height:44px;padding:4px 10px;border:1px dashed #cbd5e1;border-radius:8px;outline:none}
-.bk-cell:focus-within{border-color:#14b8a6}
-.bk-img{display:flex;flex-direction:column;align-items:flex-start;justify-content:center;gap:6px;min-height:110px;padding:8px;border:1px dashed #cbd5e1;border-radius:8px;background:#f8fafc}
-.bk-img img{max-width:100%;border-radius:6px}
+.bk-cell:focus-within{border-color:#14b8a6;background:#f8fffd}
+.bk-img{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:8px;min-height:130px;padding:10px;border:1.5px dashed #cbd5e1;border-radius:10px;background:#f8fafc;color:#64748b;font-size:12.5px;text-align:center}
+.bk-img img{max-width:100%;border-radius:8px}
 .bk-btnrow{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
 .bk-btn{display:inline-block;min-width:80px;padding:9px 18px;border-radius:8px;background:#0f766e;color:#fff;font-weight:600;outline:none}
 .bk-btn:focus{box-shadow:0 0 0 3px #99f6e4}
 .bk-url{font-size:12px}
 .bk-faq{padding:8px 0;border-top:1px solid #e5e7eb;border-bottom:1px solid #e5e7eb}
-.bk-faq .bk-q{padding:4px 10px;margin-bottom:6px;font-weight:700;border:1px dashed transparent;border-radius:8px;outline:none}
+.bk-faq .bk-q{margin-bottom:6px;padding:4px 10px;border:1px dashed transparent;border-radius:8px;font-weight:700;outline:none}
 .bk-faq .bk-q:focus{border-color:#14b8a6}
 .bk [data-ph]:empty::before{content:attr(data-ph);color:#94a3b8}
 .bk.is-raw{padding:12px 14px;border:1px solid #e2e8f0;border-radius:10px;background:#f1f5f9;font-size:12.5px;color:#475569}
 .bk.is-raw::before{content:"WordPress block: " attr(data-name);display:block;font-weight:700;color:#0f172a}
 .bk.is-raw::after{content:"Kept exactly as it is. Change it in WordPress.";display:block}
-@media (max-width:900px){.bb-wrap{grid-template-columns:minmax(0,1fr)}.bb-pal{position:static;flex-direction:row;flex-wrap:wrap;padding-top:0}.bb-pal-h{width:100%}}`;
-  document.head.appendChild(s);
+@media (max-width:900px){.bb-wrap{grid-template-columns:minmax(0,1fr)}.bb-pal{border-right:0;border-bottom:1px solid #eef0f3;border-radius:14px 14px 0 0}.bb-pal-in{position:static}.bb-tiles{grid-template-columns:repeat(auto-fill,minmax(84px,1fr))}.bb-cv{padding:60px 12px 32px;border-radius:0 0 14px 14px}.bb-page{padding:22px 16px 28px 52px}}`;
+ document.head.appendChild(s);
 }
