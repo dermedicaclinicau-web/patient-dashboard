@@ -104,6 +104,48 @@ export async function renderDockets(body, { canScanInbox = false } = {}) {
       && (!q || `${d.supplier} ${d.docNo} ${d.title} ${d.notes} ${d.kindName} ${d.find || ""}`.toLowerCase().includes(q)));
   };
 
+  /* ---------- Previous / next in the docket window: the list as it's shown now ---------- */
+  const neighbours = (id) => {
+    const list = shown();
+    const i = list.findIndex((x) => x.id === id);
+    return { i, n: list.length, prev: i > 0 ? list[i - 1].id : "", next: i >= 0 && i < list.length - 1 ? list[i + 1].id : "" };
+  };
+  // Where to go after an action: the next one, or the one before at the end of the list
+  const nextAfter = (id) => { const nb = neighbours(id); return nb.next || nb.prev; };
+  const posHtml = (id) => { const nb = neighbours(id); return nb.i >= 0 && nb.n > 1 ? `<span class="dk-pos">${nb.i + 1} of ${nb.n}</span>` : ""; };
+  const navHtml = (id) => {
+    const nb = neighbours(id);
+    if (nb.i < 0 || nb.n < 2) return "";
+    return `<button type="button" class="dk-nav is-prev" data-dk-nav="${esc(nb.prev)}" aria-label="Previous docket"${nb.prev ? "" : " disabled"}>‹</button>
+      <button type="button" class="dk-nav is-next" data-dk-nav="${esc(nb.next)}" aria-label="Next docket"${nb.next ? "" : " disabled"}>›</button>`;
+  };
+  // Arrows, ← → keys and a swipe on the photo. Not while a panel (link, delete) is open or the photo is zoomed.
+  function wireNav(dlg, id, close) {
+    const go = (to) => { if (!to) return; close(); openDocket(to); };
+    dlg.addEventListener("click", (e) => {
+      const b = e.target.closest("[data-dk-nav]");
+      if (b && !b.disabled) go(b.dataset.dkNav);
+    });
+    dlg.addEventListener("keydown", (e) => {
+      if (e.target.closest("input, select, textarea") || dlg.classList.contains("is-panel")) return;
+      const nb = neighbours(id);
+      if (e.key === "ArrowLeft" && nb.prev) { e.preventDefault(); go(nb.prev); }
+      else if (e.key === "ArrowRight" && nb.next) { e.preventDefault(); go(nb.next); }
+    });
+    const view = dlg.querySelector(".dk-view");
+    if (!view) return;
+    let sx = 0, sy = 0;
+    view.addEventListener("touchstart", (e) => { const t = e.touches[0]; sx = t.clientX; sy = t.clientY; }, { passive: true });
+    view.addEventListener("touchend", (e) => {
+      if (view.classList.contains("is-zoom") || dlg.classList.contains("is-panel")) return;
+      const t = e.changedTouches[0];
+      const dx = t.clientX - sx, dy = t.clientY - sy;
+      if (Math.abs(dx) < 60 || Math.abs(dy) > 50) return;
+      const nb = neighbours(id);
+      go(dx < 0 ? nb.next : nb.prev);
+    });
+  }
+
   const pill = (d) => {
     const s = docketState(d, st.pos);
     if (!s) return "<span></span>";
@@ -197,6 +239,7 @@ export async function renderDockets(body, { canScanInbox = false } = {}) {
     const canFix = can("inventory.receive") || can("inventory.order") || can("inventory.manage");
     const waiting = stt[2] === "wait";
     const scanId = d.id.replace(/^scan:/, "");
+    const after = nextAfter(d.id);   // shown next once this one is linked, deleted or put back
     const where = d.deleted ? `Deleted${d.deletedBy ? ` by ${d.deletedBy}` : ""}${d.deleteReason ? `: ${d.deleteReason}` : ""}`
       : d.status === "received" ? `Received${d.poNumber ? ` against ${d.poNumber}` : ""}`
       : d.status === "transferred" ? "Moved from JT storage to the Shelf"
@@ -214,6 +257,7 @@ export async function renderDockets(body, { canScanInbox = false } = {}) {
           <p>${esc([d.docNo && `No. ${d.docNo}`, d.date && `Dated ${niceDate(d.date)}`, d.createdKey && `Scanned ${niceDate(d.createdKey)}`,
             d.by && `by ${d.by}`].filter(Boolean).join(" · "))}</p></div>
         <div class="dk-dlg-acts">
+          ${posHtml(d.id)}
           ${waiting && canFix ? `<a class="lh-btn is-primary" href="#/inventory/docket/${encodeURIComponent(scanId)}" data-dk-x>Receive this delivery</a>` : ""}
           ${waiting && canFix ? `<button type="button" class="lh-btn" data-dk-act="link">${d.poId ? "Change order" : "Link to an order"}</button>` : ""}
           ${d.poId && !d.deleted ? `<a class="lh-btn" href="#/inventory/po/${encodeURIComponent(d.poId)}" data-dk-x>Open ${esc(d.poNumber || "the order")}</a>` : ""}
@@ -221,9 +265,9 @@ export async function renderDockets(body, { canScanInbox = false } = {}) {
           ${waiting && canFix ? '<button type="button" class="lh-btn dk-danger" data-dk-act="delete">Delete docket</button>' : ""}
           ${d.deleted && canFix ? '<button type="button" class="lh-btn" data-dk-act="restore">Put it back</button>' : ""}
           <button type="button" class="ib-tool" data-dk-x aria-label="Close" title="Close">×</button></div></div>
-      <div class="dk-view" data-dk-role="view">${d.photo
+      <div class="dk-stage">${navHtml(d.id)}<div class="dk-view" data-dk-role="view">${d.photo
         ? `<img alt="The docket" src="${esc(d.photo.url)}" title="Tap to zoom">`
-        : '<p class="dk-msg">No photo was saved with this docket.</p>'}</div>
+        : '<p class="dk-msg">No photo was saved with this docket.</p>'}</div></div>
       <div class="dk-scan-info">
         <div data-dk-role="panel"></div>
         <p><strong>${esc(where)}</strong>${d.receivedBy && !d.deleted ? ` · ${d.status === "transferred" ? "moved" : "received"} by ${esc(d.receivedBy)}` : ""}${
@@ -242,7 +286,8 @@ export async function renderDockets(body, { canScanInbox = false } = {}) {
     const close = () => { if (dlg.open) dlg.close(); dlg.remove(); };
     const fail = (msg) => { const el = panel.querySelector("[data-dk-err]"); if (el) { el.textContent = msg; el.hidden = false; } };
     const errOf = (err) => (err && err.code === "permission-denied"
-      ? "Your access doesn't allow changing dockets." : (err && err.message) || "Something went wrong. Try again.");
+      ? "The change was refused. Log out and back in, then try again. If it keeps happening, ask an Admin to check the Firestore rules."
+      : (err && err.message) || "Something went wrong. Try again.");
     const working = (btn, text) => {
       const html = btn.innerHTML;
       panel.querySelectorAll("button").forEach((b) => { b.disabled = true; });
@@ -294,6 +339,7 @@ export async function renderDockets(body, { canScanInbox = false } = {}) {
       if (act === "link-now") { location.hash = `#/inventory/docket/${encodeURIComponent(scanId)}`; return; }
       draw();
       showToast(po ? `Linked to ${po.number}. It's waiting to be received.` : "Link removed.");
+      if (after) openDocket(after);
     }
 
     function showDelete() {
@@ -322,6 +368,7 @@ export async function renderDockets(body, { canScanInbox = false } = {}) {
       close();
       draw();
       showToast("Docket deleted. Choose Deleted in the status filter to see it again.");
+      if (after) openDocket(after);
     }
 
     async function doRestore(btn) {
@@ -332,6 +379,7 @@ export async function renderDockets(body, { canScanInbox = false } = {}) {
       close();
       draw();
       showToast("Docket put back. It's waiting to be received.");
+      if (after) openDocket(after);
     }
 
     dlg.addEventListener("cancel", (e) => { e.preventDefault(); close(); });
@@ -350,6 +398,7 @@ export async function renderDockets(body, { canScanInbox = false } = {}) {
     });
     const img = dlg.querySelector(".dk-view img");
     if (img) img.addEventListener("click", () => dlg.querySelector(".dk-view").classList.toggle("is-zoom"));
+    wireNav(dlg, d.id, close);
     dlg.showModal();
   }
 
@@ -364,15 +413,16 @@ export async function renderDockets(body, { canScanInbox = false } = {}) {
         <div><h3>${esc(d.supplier || d.title || d.kindName)}</h3>
           <p>${esc([d.docNo && `No. ${d.docNo}`, d.date && `Dated ${niceDate(d.date)}`, d.createdKey && `Scanned ${niceDate(d.createdKey)}`, keptText(d)]
             .filter(Boolean).join(" · "))}</p></div>
-        <div class="dk-dlg-acts">${d.link ? `<a class="lh-btn" href="${esc(d.link)}" target="_blank" rel="noopener">Open in Drive</a>` : ""}
+        <div class="dk-dlg-acts">${posHtml(d.id)}${d.link ? `<a class="lh-btn" href="${esc(d.link)}" target="_blank" rel="noopener">Open in Drive</a>` : ""}
           <button type="button" class="ib-tool" data-dk-x aria-label="Close" title="Close">×</button></div></div>
-      <div class="dk-view" data-dk-role="view"><span class="dk-spin"></span></div>
+      <div class="dk-stage">${navHtml(d.id)}<div class="dk-view" data-dk-role="view"><span class="dk-spin"></span></div></div>
       ${d.notes ? `<p class="dk-notes">${esc(d.notes)}</p>` : ""}`;
     document.body.appendChild(dlg);
     let url = "";
     const close = () => { if (url) URL.revokeObjectURL(url); if (dlg.open) dlg.close(); dlg.remove(); };
     dlg.addEventListener("cancel", (e) => { e.preventDefault(); close(); });
     dlg.addEventListener("click", (e) => { if (e.target.closest("[data-dk-x]")) close(); });
+    wireNav(dlg, d.id, close);
     dlg.showModal();
     const view = dlg.querySelector('[data-dk-role="view"]');
     try {
@@ -469,6 +519,14 @@ function injectCss() {
 .dk-events{list-style:none;margin:8px 0 0;padding:8px 0 0;border-top:1px solid #eef0f3;font-size:12.5px;color:#475569}
 .dk-events li{margin:0 0 3px}
 .dk-events span{color:#94a3b8;margin-right:4px}
+.dk-stage{position:relative;flex:1;min-height:0;display:flex}
+.dk-stage .dk-view{flex:1;min-width:0}
+.dk-nav{position:absolute;top:50%;transform:translateY(-50%);z-index:2;width:42px;height:42px;border-radius:50%;border:1px solid #cbd5e1;background:rgba(255,255,255,.92);color:#0f172a;font-size:24px;line-height:1;cursor:pointer;display:grid;place-items:center}
+.dk-nav:hover:not(:disabled){background:#fff}
+.dk-nav:disabled{opacity:.3;cursor:default}
+.dk-nav.is-prev{left:12px}
+.dk-nav.is-next{right:22px}
+.dk-pos{font-size:13px;color:#64748b;margin-right:4px;white-space:nowrap}
 @keyframes dkspin{to{transform:rotate(360deg)}}
 @media (max-width:640px){.dk-row{grid-template-columns:44px 72px minmax(0,1fr) auto;gap:10px}.dk-go{display:none}
   .lh-dialog.dk-dlg{width:100vw;height:100vh;border-radius:0}}`;

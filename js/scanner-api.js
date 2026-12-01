@@ -982,7 +982,16 @@ async function docketWho() {
 }
 
 // One transaction: checks the docket is still in a state that can be changed, then adds a line to its history
+// A refusal is tried once more with a fresh login: access that changed since logging in (e.g. made an Admin) shows up then
 async function changeDocket(id, from, build) {
+  try { await changeDocketOnce(id, from, build); }
+  catch (err) {
+    if (!(err && err.code === "permission-denied") || !auth.currentUser) throw err;
+    await auth.currentUser.getIdToken(true);
+    await changeDocketOnce(id, from, build);
+  }
+}
+async function changeDocketOnce(id, from, build) {
   const who = await docketWho();
   const ref = doc(db, "scans", String(id || ""));
   await runTransaction(db, async (tx) => {
