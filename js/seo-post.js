@@ -13,7 +13,6 @@ const LIM = { title: [30, 60], desc: [120, 160] };
 const STATUS = { publish: "Published", draft: "Draft", pending: "Ready for review", private: "Private", future: "Scheduled" };
 const LIVE = ["publish", "future", "private"];
 const DRAFT_KEY = "dm.seo.postdraft";
-const ISSUE = { spelling: "Spelling", grammar: "Grammar", advertising: "Advertising rules", claim: "Needs evidence", clarity: "Hard to read" };
 const TOOLS = [["p", "¶", "Paragraph"], ["h2", "H2", "Heading"], ["h3", "H3", "Subheading"], ["|"], ["bold", "<b>B</b>", "Bold"],
   ["italic", "<i>I</i>", "Italic"], ["link", "Link", "Link the selected words"], ["|"], ["ul", "• List", "Bullet list"],
   ["ol", "1. List", "Numbered list"], ["quote", "“ Quote", "Quote"], ["hr", "―", "Divider"], ["image", "Image", "Add an image"],
@@ -42,6 +41,8 @@ let staffP = null;
 const loadStaff = () => (staffP ||= callApi({ action: "staffList" }).then((r) => (r && r.staff) || []).catch(() => { staffP = null; return []; }));
 let infoP = null;
 const loadInfo = () => (infoP ||= api("info").catch(() => { infoP = null; return {}; }));
+let siteP = null;
+const loadSite = () => (siteP ||= api("list").then((r) => r.items || []).catch(() => { siteP = null; return []; }));
 
 /* ---------- Small helpers ---------- */
 const pad = (n) => String(n).padStart(2, "0");
@@ -193,20 +194,21 @@ function imageBlock(img, cap) {
 // opts: { id } an existing post · { draft } a new post from the Advisor · onSaved(item) after each save
 
 export async function openPostEditor(opts = {}) {
+  injectCss();
   const pub = can("seo.publish");
   const ov = document.createElement("div");
   ov.className = "ws-pe";
-  ov.innerHTML = '<div class="ws-pe-bar"><button type="button" class="lh-btn is-quiet" data-a="close">← Website</button></div><div class="ws-pe-load">Opening…</div>';
+  ov.innerHTML = '<div class="ws-pe-bar"><button type="button" class="lh-btn is-quiet" data-a="close">← Back</button></div><div class="ws-pe-load">Opening…</div>';
   document.body.appendChild(ov);
   document.body.classList.add("ws-pe-open");
   const shut = () => { ov.remove(); document.body.classList.remove("ws-pe-open"); };
   ov.querySelector('[data-a="close"]').addEventListener("click", shut);
 
   let item = null;
-  let cats = [], people = [], info = {};
+  let cats = [], people = [], info = {}, site = [];
   try {
-    [item, cats, people, info] = await Promise.all([
-      opts.id ? api("get", { id: opts.id }).then((r) => r.item) : null, loadTerms(), loadStaff(), loadInfo()]);
+    [item, cats, people, info, site] = await Promise.all([
+      opts.id ? api("get", { id: opts.id }).then((r) => r.item) : null, loadTerms(), loadStaff(), loadInfo(), loadSite()]);
   } catch (err) {
     ov.querySelector(".ws-pe-load").innerHTML = `<div class="state"><strong>Couldn't open the post</strong>${esc(errText(err))}</div>`;
     return;
@@ -214,6 +216,9 @@ export async function openPostEditor(opts = {}) {
   if (!ov.isConnected) return;
 
   const dr = !item && opts.draft ? opts.draft : null;
+  const kind = item ? (item.type === "page" ? "page" : "post") : opts.type === "page" ? "page" : "post";
+  const isPage = kind === "page";
+  const noun = isPage ? "page" : "post";
   const s0 = item ? (item.seo && (item.seo.aioseo || item.seo.yoast)) || {} : {};
   const unsafe = item ? unsafeBlocks(item.content || "") : [];
   const st = {
@@ -222,11 +227,11 @@ export async function openPostEditor(opts = {}) {
     featured: item ? item.featuredId || 0 : 0, featuredUrl: item ? item.featured || "" : "",
     cats: item ? (item.categories || []).map(Number) : [],
     sched: item ? item.status === "future" : false, when: item && item.status === "future" ? String(item.date || "").slice(0, 16).replace(" ", "T") : tomorrow9(),
-    revOk: false, revBy: "", busy: false,
+    revOk: false, revBy: "", busy: false, parent: 0, design: null,
   };
   const isLive = () => LIVE.includes(st.status);
-  const lockReason = () => (item && item.elementor ? "This post is built with Elementor, so its words are edited in Elementor."
-    : unsafe.length ? `This post uses WordPress blocks the portal can't safely rebuild (${unsafe.slice(0, 4).join(", ")}). Edit its words in WordPress.`
+  const lockReason = () => (item && item.elementor && !item.portalBlock ? `This ${noun} is built with Elementor, so its words are edited in Elementor.`
+    : unsafe.length ? `This ${noun} uses WordPress blocks the portal can't safely rebuild (${unsafe.slice(0, 4).join(", ")}). Edit its words in WordPress.`
     : isLive() && !pub ? "It's live, so changing the words needs \"Website: publish and remove\". Everything on the right can still be changed." : "");
   // Clinicians first in the sign-off list
   const clin = people.filter((p) => p.ahpraNo || p.injector || /clinician|doctor|nurse/i.test(p.role || ""));
@@ -234,16 +239,16 @@ export async function openPostEditor(opts = {}) {
 
   ov.innerHTML = `
     <div class="ws-pe-bar">
-      <button type="button" class="lh-btn is-quiet" data-a="close">← Website</button>
+      <button type="button" class="lh-btn is-quiet" data-a="close">← Back</button>
       <span data-p="status"></span><span class="ws-pe-saved" data-p="saved"></span>
       <span class="inv-spacer"></span>
-      <a class="lh-btn is-quiet" data-p="view" target="_blank" rel="noopener" hidden>View ↗</a>
+      <button type="button" class="lh-btn is-quiet" data-a="preview" title="See it as it will look, on a computer and a phone">Preview</button>
       <span class="ws-pe-acts" data-p="acts"></span>
     </div>
     <div class="ws-pe-grid">
       <main class="ws-pe-main">
         ${dr && dr.note ? `<div class="ws-pe-banner">${esc(dr.note)}</div>` : ""}
-        <input class="ws-pe-title" name="title" placeholder="Post title" maxlength="200" value="${esc(item ? item.title : (dr && dr.title) || "")}" />
+        <input class="ws-pe-title" name="title" placeholder="${isPage ? "Page title" : "Post title"}" maxlength="200" value="${esc(item ? item.title : (dr && dr.title) || "")}" />
         <div class="ws-pe-banner" data-p="lock" hidden></div>
         <div class="ws-pe-tools" data-p="tools">${TOOLS.map(([k, l, t]) => (k === "|" ? "<i></i>"
           : `<button type="button" data-cmd="${k}" title="${esc(t)}" aria-label="${esc(t)}">${l}</button>`)).join("")}</div>
@@ -252,8 +257,9 @@ export async function openPostEditor(opts = {}) {
       </main>
       <aside class="ws-pe-side">
         <section class="ws-pe-sec"><h4>Publish</h4><div data-p="pub"></div></section>
-        <section class="ws-pe-sec"><h4>Checks <button type="button" class="lh-btn" data-a="check">Check spelling and rules</button></h4>
-          <ul class="ws-pe-checks" data-p="checks"></ul><div data-p="proof"></div></section>
+        ${isPage ? '<div data-p="pagebox"></div>' : ""}
+        <section class="ws-pe-sec"><h4>Check before publishing <button type="button" class="lh-btn" data-a="assess">✨ Check with Claude</button></h4>
+          <div data-p="score"></div><ul class="ws-pe-checks" data-p="checks"></ul><div data-p="proof"></div></section>
         <section class="ws-pe-sec"><h4>Google <button type="button" class="lh-btn" data-a="suggest">✨ Write suggestions</button></h4>
           <div class="ws-prev"><span class="ws-prev-url" data-p="purl"></span><span class="ws-prev-t" data-p="pt"></span><span class="ws-prev-d" data-p="pd"></span></div>
           <label class="lh-field"><span class="lh-label">SEO title <em data-c="t"></em></span>
@@ -266,13 +272,13 @@ export async function openPostEditor(opts = {}) {
             <input name="focus" class="fe-input" maxlength="120" value="${esc(s0.focus || (dr && dr.focus) || "")}" placeholder="e.g. melasma treatment perth" /></label>
           <div class="ws-sch" data-p="sch"></div>
         </section>
-        <section class="ws-pe-sec"><h4>Category and tags</h4>
+        <section class="ws-pe-sec"${isPage ? " hidden" : ""}><h4>Category and tags</h4>
           <div class="ws-pe-cats">${cats.map((x) => `<label class="fe-check"><input type="checkbox" name="cat" value="${x.id}"${
             st.cats.includes(Number(x.id)) ? " checked" : ""} /> ${esc(x.name)}</label>`).join("") || '<span class="muted">No categories found.</span>'}</div>
           <input name="tags" class="fe-input" placeholder="Tags, separated by commas" value="${esc(item && item.tags ? item.tags.join(", ") : "")}" />
         </section>
-        <section class="ws-pe-sec"><h4>Featured image</h4><div class="ws-pe-feat" data-p="feat"></div></section>
-        <section class="ws-pe-sec"><h4>Summary</h4>
+        <section class="ws-pe-sec"${isPage ? " hidden" : ""}><h4>Featured image</h4><div class="ws-pe-feat" data-p="feat"></div></section>
+        <section class="ws-pe-sec"${isPage ? " hidden" : ""}><h4>Summary</h4>
           <textarea name="excerpt" class="fe-input" rows="3" maxlength="600" placeholder="A sentence or two shown on the blog page (optional)">${esc(item ? item.excerpt || "" : (dr && dr.excerpt) || "")}</textarea></section>
         <section class="ws-pe-sec"><h4>Address</h4>
           <div class="ws-slug"><span>/</span><input name="slug" class="fe-input" maxlength="190" value="${esc(item && !/\?/.test(item.path || "") ? item.slug : "")}"
@@ -320,7 +326,7 @@ export async function openPostEditor(opts = {}) {
 
   function fieldsToSave(cur) {
     const f = {}, seo = {};
-    if (cur.title !== base.title) f.title = cur.title || "Untitled post";
+    if (cur.title !== base.title) f.title = cur.title || `Untitled ${noun}`;
     if (!locked && cur.content !== base.content) f.content = cur.content;
     if (cur.excerpt !== base.excerpt) f.excerpt = cur.excerpt;
     if (cur.seoTitle !== base.seoTitle) seo.title = cur.seoTitle;
@@ -342,9 +348,13 @@ export async function openPostEditor(opts = {}) {
     st.busy = true;
     drawTop("Saving…");
     try {
-      if (!st.id) {   // the first save makes the draft in WordPress
-        const r = await api("create", { fields: { title: cur.title || "Untitled post", content: cur.content || "", excerpt: cur.excerpt,
-          seo: { title: cur.seoTitle, description: cur.desc, focus: cur.focus } } });
+      if (!st.id) {   // the first save makes the draft in WordPress (a page: where it sits, and the design it copies)
+        const D = isPage ? st.design : null;
+        if (D && (!D.from || D.busy)) { showToast("Choose the page to copy the design from, or choose the standard layout."); return false; }
+        const keep = D ? [...D.keep].sort((a, b) => a - b) : [];
+        const r = await api("create", { fields: { type: kind, parent: isPage ? st.parent : 0, title: cur.title || `Untitled ${noun}`,
+          content: cur.content || "", excerpt: cur.excerpt, seo: { title: cur.seoTitle, description: cur.desc, focus: cur.focus },
+          layout: D ? { from: D.from, keep, at: keep.filter((i) => i <= D.after).length, heading: D.heading } : null } });
         item = r.item;
         st.id = item.id;
         base = { ...base, title: cur.title, content: cur.content, excerpt: cur.excerpt, seoTitle: cur.seoTitle, desc: cur.desc, focus: cur.focus };
@@ -378,7 +388,7 @@ export async function openPostEditor(opts = {}) {
       st.revOk = false;   // a new sign-off for the next change
     }
     applyLock();
-    drawPub(); drawFeat(); drawPreview(); drawChecks();
+    drawPub(); drawFeat(); drawPreview(); drawChecks(); drawPage();
     if (opts.onSaved) opts.onSaved(it);
   }
 
@@ -388,13 +398,6 @@ export async function openPostEditor(opts = {}) {
       st.status === "future" && st.date ? ` <span class="ws-pe-saved">for ${esc(niceWhen(st.date))}</span>` : ""}`;
     $("saved").textContent = busyText || (dirty() ? "Not saved" : st.savedAt
       ? `Saved ${st.savedAt.toLocaleTimeString("en-AU", { hour: "numeric", minute: "2-digit" })}` : "");
-    const view = $("view");
-    view.hidden = !st.id;
-    if (st.id) {
-      view.href = st.status === "publish" ? st.link : `${st.link}${st.link.includes("?") ? "&" : "?"}preview=true`;
-      view.textContent = st.status === "publish" ? "View ↗" : "Preview ↗";
-      view.title = st.status === "publish" ? "" : "Previews need you to be signed in to WordPress in this browser";
-    }
     const b = st.busy ? " disabled" : "";
     $("acts").innerHTML = isLive()
       ? `<button type="button" class="lh-btn is-primary" data-a="update"${b}>Update</button>`
@@ -440,9 +443,9 @@ export async function openPostEditor(opts = {}) {
   const effTitle = () => { const v = val(); return v.seoTitle || `${v.title || "Untitled post"} - ${SITE}`; };
   function drawPreview() {
     const v = val();
-    const slug = slugify(F("slug").value) || slugify(v.title) || "your-post";
+    const slug = slugify(F("slug").value) || slugify(v.title) || `your-${noun}`;
     const t = effTitle();
-    $("purl").textContent = `dermedica.com.au › ${slug}`;
+    $("purl").textContent = ["dermedica.com.au", ...(isPage && !st.id ? parentPath().split("/").filter(Boolean) : []), slug].join(" › ");
     $("pt").textContent = cut(t, 60);
     $("pd").textContent = v.desc ? cut(v.desc, 160) : "No description: Google picks some text from the post.";
     $("pd").classList.toggle("is-none", !v.desc);
@@ -459,79 +462,174 @@ export async function openPostEditor(opts = {}) {
       : "Changing it sends people from the old address to the new one.";
   }
 
-  /* ----- checks ----- */
-  let proof = null;       // [{ type, quote, fix, why, done }]
-  let proofSig = "";
-  function localChecks() {
+  /* ----- the check before publishing (Claude, through Apps Script: wpAssess_) ----- */
+  let chk = null;      // { issues: [{ id, group, sev, title, why, apply, done }], passed, note, searches }
+  let chkSig = "";     // the draft as it was when checked
+  let chkBusy = false;
+  const SEVW = { bad: 8, warn: 4, tip: 2 };
+  const GROUPS = ["Advertising rules", "Spelling and grammar", "Search", "Links", "Content", "Images"];
+  const draftNow = () => {
     const v = val();
-    const text = body.innerText.replace(/\s+/g, " ").trim();
-    const words = text ? text.split(" ").length : 0;
-    const out = [];
+    return { id: st.id, type: kind, title: v.title, html: locked ? String((item && item.content) || "") : toBlocks(body),
+      seoTitle: v.seoTitle, desc: v.desc, focus: v.focus, slug: slugify(F("slug").value) };
+  };
+  const sigOf = () => JSON.stringify(draftNow());
+  const openIssues = () => (chk ? chk.issues.filter((i) => !i.done) : []);
+  const mustFix = () => openIssues().filter((i) => i.group === "Advertising rules" && i.sev === "bad");
+  const applyLabel = (a) => ({ replace: "Fix", field: "Use it", link: "Add link", insert: "Add it", alt: "Add description" }[a.kind] || "Apply");
+  const schHtml = (list) => ((list || []).length ? `<p class="ws-sug-h">Searches people use for this: click one for the focus keyphrase</p>
+    <div class="ws-sch-list">${list.map((q) => `<button type="button" class="ws-chip" data-kp="${esc(q.q)}">${esc(q.q)}<em>${q.impressions}</em></button>`).join("")}</div>` : "");
+
+  // Quick checks that don't need Claude
+  function localChecks() {
+    const v = val(), out = [];
     const add = (tone, msg) => out.push({ tone, msg });
-    if (!v.title) add("bad", "Add a title");
-    add(words < 300 ? "bad" : words < 600 ? "warn" : "ok", `${words.toLocaleString()} words${words < 600 ? ": aim for 600 or more" : ""}`);
-    add(body.querySelector("h2") ? "ok" : "warn", body.querySelector("h2") ? "Has subheadings" : "Add subheadings (H2) to break it up");
-    const noAlt = [...body.querySelectorAll("img")].filter((i) => !(i.getAttribute("alt") || "").trim()).length;
-    if (noAlt) add("bad", `${noAlt} image${noAlt === 1 ? "" : "s"} without a description: double-click ${noAlt === 1 ? "it" : "each"} to add one`);
-    const links = [...body.querySelectorAll("a[href]")].filter((a) => /^\/|dermedica\.com\.au/i.test(a.getAttribute("href"))).length;
-    add(links ? "ok" : "warn", links ? `${links} link${links === 1 ? "" : "s"} to your other pages` : "Link to a related treatment or page on your website");
-    add(st.featured ? "ok" : "warn", st.featured ? "Has a featured image" : "Add a featured image");
-    const real = [...ov.querySelectorAll('[name="cat"]:checked')].filter((x) => !/^uncategori[sz]ed$/i.test(x.parentElement.textContent.trim()));
-    add(real.length ? "ok" : "warn", real.length ? "Has a category" : "Choose a category");
-    const t = effTitle();
-    add(t.length > 60 ? "warn" : "ok", `SEO title ${t.length} characters${t.length > 60 ? ": may be cut off" : ""}`);
-    const d = v.desc.length;
-    add(!d || d > 160 || d < 120 ? "warn" : "ok", !d ? "Add a description for Google" : `Description ${d} characters${d > 160 ? ": may be cut off" : d < 120 ? ": a little short" : ""}`);
-    if (!v.focus) add("warn", "Add a focus keyphrase");
-    else {
-      const kp = v.focus.toLowerCase();
-      const firstP = ([...body.querySelectorAll("p")].find((p) => p.textContent.trim()) || {}).textContent || "";
-      const miss = [!t.toLowerCase().includes(kp) && "the SEO title", !firstP.toLowerCase().includes(kp) && "the first paragraph",
-        ![...body.querySelectorAll("h2,h3")].some((h) => h.textContent.toLowerCase().includes(kp)) && "a subheading"].filter(Boolean);
-      add(miss.length ? "warn" : "ok", miss.length ? `Focus keyphrase isn't in ${miss.join(", ")}` : "Focus keyphrase is in the title, first paragraph and a subheading");
+    if (!v.title) add("bad", `Add a ${noun} title`);
+    const words = (body.innerText.match(/\S+/g) || []).length;
+    add(words >= 20 ? "ok" : "warn", `${words.toLocaleString()} words`);
+    if (!isPage) {
+      add(st.featured ? "ok" : "warn", st.featured ? "Has a featured image" : "Add a featured image");
+      const real = [...ov.querySelectorAll('[name="cat"]:checked')].filter((x) => !/^uncategori[sz]ed$/i.test(x.parentElement.textContent.trim()));
+      add(real.length ? "ok" : "warn", real.length ? "Has a category" : "Choose a category");
     }
     return out;
   }
-  const checkText = () => { const v = val(); return [v.title, body.innerText, v.seoTitle, v.desc, v.excerpt].join("\n\n"); };
+
   function drawChecks() {
     $("checks").innerHTML = localChecks().map((c) => `<li class="is-${c.tone}">${esc(c.msg)}</li>`).join("");
-    const stale = proof && proofSig !== checkText();
-    $("proof").innerHTML = !proof ? '<p class="ws-pe-note">Spelling, grammar and the advertising rules haven\'t been checked yet.</p>'
-      : `${stale ? '<p class="ws-pe-note">The words have changed since the check. Check again before publishing.</p>' : ""}${
-        proof.length ? proof.map((x, i) => `<div class="ws-pe-iss is-${esc(x.type)}${x.done ? " is-done" : ""}">
-          <b>${esc(ISSUE[x.type] || x.type)}</b>“${esc(x.quote)}”${x.fix ? ` → “${esc(x.fix)}”` : ""}
-          ${x.why ? `<small>${esc(x.why)}</small>` : ""}
-          ${x.done ? `<small>${x.done === "fixed" ? "Fixed" : "Ignored"}</small>` : `<div class="ws-pe-ia">${x.fix ? `<button type="button" class="lh-btn" data-fixi="${i}">Apply fix</button>` : ""}
-            <button type="button" class="lh-btn is-quiet" data-igni="${i}">Ignore</button></div>`}</div>`).join("")
-          : '<p class="ws-pe-note">✓ No spelling, grammar or advertising problems found.</p>'}`;
+    const box = $("proof"), top = $("score");
+    if (chkBusy) {
+      top.innerHTML = "";
+      box.innerHTML = `<div class="np-wait"><span class="np-spin"></span>Claude is reading it: spelling, the advertising rules, how it shows in Google, links and what's missing. About 30 seconds.</div>`;
+      return;
+    }
+    if (!chk) {
+      top.innerHTML = "";
+      box.innerHTML = '<p class="ws-pe-note">Not checked yet. Check it once you have a first draft, and again as often as you like.</p>';
+      return;
+    }
+    const o = openIssues();
+    const sc = Math.max(0, 100 - o.reduce((a, i) => a + (SEVW[i.sev] || 0), 0));
+    const bad = o.filter((i) => i.sev === "bad").length;
+    const tone = sc >= 85 && !bad ? "good" : sc >= 60 ? "ok" : "bad";
+    const C = 2 * Math.PI * 21;
+    const nApply = o.filter((i) => i.apply).length;
+    top.innerHTML = `<div class="np-score"><svg viewBox="0 0 52 52" class="np-ring is-${tone}" role="img" aria-label="Score ${sc} out of 100">
+        <circle cx="26" cy="26" r="21" class="bg"/><circle cx="26" cy="26" r="21" class="fg" stroke-dasharray="${((sc / 100) * C).toFixed(1)} ${C.toFixed(1)}" transform="rotate(-90 26 26)"/>
+        <text x="26" y="31" text-anchor="middle">${sc}</text></svg>
+      <div><strong>${!o.length ? "All done" : bad ? `${bad} to fix before publishing` : sc >= 85 ? "Ready to publish" : "Nearly there"}</strong>
+        <small>${o.length ? `${o.length} suggestion${o.length === 1 ? "" : "s"}` : "Nothing left to do"}${chkSig !== sigOf() ? " · changed since the check" : ""}</small></div></div>
+      ${chk.note ? `<p class="ws-pe-note">${esc(chk.note)}</p>` : ""}
+      ${nApply > 1 ? `<button type="button" class="lh-btn np-all" data-a="applyall">Apply all ${nApply} suggestions</button>` : ""}`;
+    box.innerHTML = GROUPS.map((g) => {
+      const L = chk.issues.filter((i) => i.group === g);
+      if (!L.length) return "";
+      const n = L.filter((i) => !i.done).length;
+      return `<div class="np-grp"><div class="np-gh"><span>${esc(g)}</span><em class="${n ? "" : "is-done"}">${n ? `${n} to do` : "Done"}</em></div>${L.map((i) => `
+        <div class="np-is is-${esc(i.sev)}${i.done ? " is-done" : ""}"><i></i><div><b>${esc(i.title)}</b>${i.why ? `<small>${esc(i.why)}</small>` : ""}</div>
+          ${i.done ? `<span class="np-ok">${i.done === "applied" ? "✓ Applied" : "Left as it is"}</span>`
+            : `<span class="np-acts">${i.apply ? `<button type="button" class="lh-btn" data-ap="${esc(i.id)}">${esc(applyLabel(i.apply))}</button>` : ""}
+              <button type="button" class="lh-btn is-quiet" data-skip="${esc(i.id)}" title="Leave it as it is" aria-label="Leave it as it is">✕</button></span>`}</div>`).join("")}</div>`;
+    }).join("") + (chk.passed.length ? `<details class="np-pass"><summary>${chk.passed.length} checks passed</summary><p>${chk.passed.map(esc).join(" · ")}</p></details>` : "");
   }
-  async function runCheck(btn) {
-    if (btn) { btn.disabled = true; btn.textContent = "Checking…"; }
+
+  async function runAssess() {
+    if (chkBusy) return false;
+    if ((body.innerText.match(/\S+/g) || []).length < 20) { showToast("Write a few sentences first, then check it."); return false; }
+    const d = draftNow();
+    const btn = ov.querySelector('[data-a="assess"]');
+    chkBusy = true;
+    if (btn) btn.disabled = true;
+    drawChecks();
     try {
-      const sig = checkText();
-      const r = await api("check", { text: sig });
-      proof = (r.issues || []).map((x) => ({ ...x, done: "" }));
-      proofSig = sig;
-      drawChecks();
+      const r = await api("assess", { draft: d });
+      chk = { note: r.note || "", passed: r.passed || [], issues: (r.issues || []).map((i) => ({ ...i, done: "" })) };
+      chkSig = JSON.stringify(d);
+      if ((r.searches || []).length) $("sch").innerHTML = schHtml(r.searches);
       return true;
     } catch (ex) { showToast(errText(ex)); return false; }
-    finally { if (btn && btn.isConnected) { btn.disabled = false; btn.textContent = "Check again"; } }
+    finally {
+      chkBusy = false;
+      if (btn && btn.isConnected) { btn.disabled = false; btn.textContent = "✨ Check again"; }
+      drawChecks();
+    }
   }
-  // Swaps the quoted words for the fix: in the words first, then the title, Google details and summary
-  function applyFix(x) {
-    const walker = document.createTreeWalker(body, NodeFilter.SHOW_TEXT);
-    let n;
-    while ((n = walker.nextNode())) {
-      const i = n.data.indexOf(x.quote);
-      if (i >= 0) { n.data = n.data.slice(0, i) + x.fix + n.data.slice(i + x.quote.length); return true; }
+
+  // Swaps the quoted words for the fix: in the words first (unless they're locked), then the title, Google details and summary
+  function applyFix(x, fieldsOnly) {
+    if (!fieldsOnly) {
+      const walker = document.createTreeWalker(body, NodeFilter.SHOW_TEXT);
+      let n;
+      while ((n = walker.nextNode())) {
+        const i = n.data.indexOf(x.quote);
+        if (i >= 0) { n.data = n.data.slice(0, i) + x.fix + n.data.slice(i + x.quote.length); return true; }
+      }
     }
     for (const name of ["title", "seoTitle", "desc", "excerpt"]) {
       const el = F(name);
-      if (el.value.includes(x.quote)) { el.value = el.value.replace(x.quote, x.fix); return true; }
+      if (el && el.value.includes(x.quote)) { el.value = el.value.replace(x.quote, x.fix); return true; }
     }
     return false;
   }
 
+  // Turns words already in the text into a link (not in a heading or another link)
+  function wrapLink(find, href) {
+    const low = String(find).toLowerCase();
+    const walker = document.createTreeWalker(body, NodeFilter.SHOW_TEXT);
+    let n;
+    while ((n = walker.nextNode())) {
+      if (n.parentElement.closest("a,h1,h2,h3,h4")) continue;
+      const i = n.data.toLowerCase().indexOf(low);
+      if (i < 0) continue;
+      const r = document.createRange();
+      r.setStart(n, i);
+      r.setEnd(n, i + find.length);
+      const a = document.createElement("a");
+      a.setAttribute("href", href);
+      r.surroundContents(a);
+      return true;
+    }
+    return false;
+  }
+
+  // One suggestion into the draft. false when its words aren't there any more.
+  function applyOne(i) {
+    const a = i.apply;
+    if (!a) return false;
+    if (a.kind === "field") {
+      const el = F(a.field);
+      if (!el || el.disabled) return false;
+      el.value = a.value;
+      return true;
+    }
+    if (a.kind === "replace") return applyFix({ quote: a.find, fix: a.text }, locked);
+    if (locked) return false;
+    if (a.kind === "link") return wrapLink(a.find, a.href);
+    if (a.kind === "alt") {
+      const img = [...body.querySelectorAll("img")].find((x) => x.getAttribute("src") === a.src);
+      if (img) img.setAttribute("alt", a.alt);
+      return !!img;
+    }
+    if (a.kind === "insert") {
+      const tpl = document.createElement("div");
+      tpl.innerHTML = cleanHtml(a.html);
+      const nodes = [...tpl.children];
+      body.append(...nodes);
+      nodes.forEach((x) => x.classList.add("np-new"));
+      setTimeout(() => nodes.forEach((x) => x.classList.remove("np-new")), 2500);
+      return true;
+    }
+    return false;
+  }
+
+  function applyAll() {
+    const list = openIssues().filter((i) => i.apply);
+    let ok = 0, miss = 0;
+    list.forEach((i) => { if (applyOne(i)) { i.done = "applied"; ok++; } else miss++; });
+    chkSig = sigOf();
+    changed(); drawChecks();
+    showToast(`${ok} applied${miss ? ` · ${miss} couldn't be: change ${miss === 1 ? "it" : "them"} by hand` : ""}`);
+  }
   /* ----- suggestions (the same as Fix it) ----- */
   async function suggest(btn) {
     if (!st.id || (dirty() && !isLive())) {   // suggestions read the saved post
@@ -588,6 +686,143 @@ export async function openPostEditor(opts = {}) {
     } catch (ex) { showToast(errText(ex)); }
   });
 
+  /* ----- Pages: where it sits, and the design it copies (new pages only) ----- */
+  const pageList = () => site.filter((x) => x.type === "page" && x.status === "publish" && x.id !== st.id);
+  const parentPath = () => {
+    const p = site.find((x) => x.id === st.parent);
+    return p ? String(p.path || "/").replace(/\/?$/, "/") : "/";
+  };
+  function drawPage() {
+    const box = $("pagebox");
+    if (!box) return;
+    if (st.id) {
+      box.innerHTML = `<section class="ws-pe-sec"><h4>Page</h4><p class="ws-pe-note">${item && item.elementor
+        ? `Built with Elementor. ${item.portalBlock ? "The text here is the page's main text block. " : ""}Change the other sections <a href="${esc(item.elementorUrl || st.editUrl)}" target="_blank" rel="noopener">in Elementor ↗</a>.`
+        : "Uses the website's standard layout."}</p></section>`;
+      return;
+    }
+    const D = st.design;
+    const pages = pageList().slice().sort((a, b) => String(a.path).localeCompare(String(b.path)));
+    const els = pageList().filter((x) => x.elementor).sort((a, b) => String(a.title).localeCompare(String(b.title)));
+    box.innerHTML = `<section class="ws-pe-sec"><h4>Where it goes</h4>
+        <label class="lh-field"><span class="lh-label">Sits under</span><select class="fe-input" data-in="parent">
+          <option value="0">Nothing: a top-level page</option>${pages.map((x) => `<option value="${x.id}"${x.id === st.parent ? " selected" : ""}>${esc(x.title)} · ${esc(x.path)}</option>`).join("")}</select></label></section>
+      <section class="ws-pe-sec"><h4>Design</h4>
+        <label class="fe-check"><input type="radio" name="design" value="plain"${D ? "" : " checked"} /> The website's standard layout</label>
+        <label class="fe-check"><input type="radio" name="design" value="copy"${D ? " checked" : ""}${els.length ? "" : " disabled"} /> Copy the design of a page</label>
+        ${!els.length ? '<p class="ws-pe-note">No Elementor pages found to copy.</p>' : D ? designHtml(D, els) : ""}</section>`;
+  }
+  function designHtml(D, els) {
+    const pick = `<select class="fe-input" data-in="dfrom" aria-label="The page to copy"><option value="0">Choose a page…</option>${
+      els.map((x) => `<option value="${x.id}"${x.id === D.from ? " selected" : ""}>${esc(x.title)}</option>`).join("")}</select>`;
+    if (!D.from) return pick;
+    if (D.busy) return `${pick}<p class="ws-pe-note">Reading its sections…</p>`;
+    if (!D.sections.length) return `${pick}<p class="ws-pe-note">No sections found on that page.</p>`;
+    const slot = (v) => `<label class="np-slot${D.after === v ? " is-on" : ""}"><input type="radio" name="dafter" value="${v}"${D.after === v ? " checked" : ""} /> Your text goes here</label>`;
+    const rows = [slot(-1)];
+    D.sections.forEach((s) => {
+      rows.push(`<label class="np-sec${D.keep.has(s.i) ? "" : " is-off"}"><input type="checkbox" data-keep="${s.i}"${D.keep.has(s.i) ? " checked" : ""} />
+        <span><b>${esc(s.heading || `Section ${s.i + 1}`)}</b><small>${esc(s.text || (s.widgets || []).join(", "))}</small>${s.shared ? "<small>Has a shared template</small>" : ""}</span></label>`);
+      rows.push(slot(s.i));
+    });
+    return `${pick}<p class="ws-pe-note">Tick the sections to keep, and choose where your text goes.</p><div class="np-secs">${rows.join("")}</div>
+      <label class="fe-check"><input type="checkbox" data-in="dhead"${D.heading ? " checked" : ""} /> Use the title as the page's main heading</label>`;
+  }
+  async function loadDesign(id) {
+    const D = st.design;
+    Object.assign(D, { from: id, sections: [], keep: new Set(), after: -1, busy: !!id });
+    drawPage();
+    if (!id) return;
+    try {
+      const r = await api("layout", { id });
+      if (st.design !== D || D.from !== id) return;
+      D.sections = r.sections || [];
+      // A usual start: keep the first section (the banner) and the last (often the booking block), with the text between
+      const n = D.sections.length;
+      D.keep = new Set(n > 1 ? [D.sections[0].i, D.sections[n - 1].i] : n ? [D.sections[0].i] : []);
+      D.after = n ? D.sections[0].i : -1;
+    } catch (ex) { showToast(errText(ex)); }
+    finally { D.busy = false; drawPage(); }
+  }
+  // A change in the Page sections. true when it was one of theirs.
+  function pageChange(t) {
+    if (!isPage || st.id) return false;
+    if (t.dataset.in === "parent") { st.parent = Number(t.value) || 0; drawPreview(); return true; }
+    if (t.name === "design") {
+      st.design = t.value === "copy" ? { from: 0, sections: [], keep: new Set(), after: -1, heading: true, busy: false } : null;
+      drawPage();
+      return true;
+    }
+    const D = st.design;
+    if (!D) return false;
+    if (t.dataset.in === "dfrom") { loadDesign(Number(t.value) || 0); return true; }
+    if (t.dataset.keep !== undefined) { const i = Number(t.dataset.keep); if (t.checked) D.keep.add(i); else D.keep.delete(i); drawPage(); return true; }
+    if (t.name === "dafter") { D.after = Number(t.value); drawPage(); return true; }
+    if (t.dataset.in === "dhead") { D.heading = t.checked; return true; }
+    return false;
+  }
+
+  /* ----- Preview: the real page on a computer and a phone, and its speed ----- */
+  let pvLink = null;   // { url, expires }: the private preview link
+  const speedHtml = (r) => {
+    const lab = r.lab || {};
+    const tone = r.score >= 90 ? "np-good" : r.score >= 50 ? "np-mid" : "np-bad";
+    const s = (ms) => (ms == null ? "—" : `${(ms / 1000).toFixed(1)} s`);
+    const kb = (n) => (n >= 1024 ? `${(n / 1024).toFixed(1)} MB` : `${n} KB`);
+    return `<b class="${tone}" style="font-size:17px">${r.score ?? "—"}/100</b> on a phone · main content shows in <b>${s(lab.lcp)}</b>${
+      lab.tbt != null ? ` · busy for ${Math.round(lab.tbt)} ms` : ""}${lab.cls != null ? ` · moves ${Number(lab.cls).toFixed(2)}` : ""}${r.weight ? ` · ${kb(r.weight)} in total` : ""}
+      ${(r.big || []).length ? `<div style="margin-top:6px">Images to shrink: ${r.big.map((b) => `${esc(b.file)} (could save ${kb(b.save)})`).join(" · ")}</div>`
+        : r.score != null && r.score < 90 ? '<div style="margin-top:6px">Most of the time is the theme and plugins, which this page shares with the rest of the website.</div>' : ""}`;
+  };
+  async function openPreview() {
+    let url = "";
+    if (st.status === "publish") url = st.link;
+    else {
+      if (!st.id || (dirty() && !isLive())) { if (!(await save({}, "Draft saved"))) return; }
+      try {
+        if (!pvLink || pvLink.expires * 1000 < Date.now() + 3600e3) pvLink = await api("preview", { id: st.id });
+        url = pvLink.url;
+      } catch (ex) { showToast(errText(ex)); return; }
+    }
+    if (!url) return;
+    const m = document.createElement("div");
+    m.className = "np-pv";
+    m.innerHTML = `<div class="np-pv-bar">
+        <div class="np-seg"><button type="button" class="on" data-dev="desk">Computer</button><button type="button" data-dev="mob">Phone</button></div>
+        <span class="np-pv-url">${esc(url.replace(/^https?:\/\//, ""))}</span><span class="inv-spacer"></span>
+        <button type="button" class="lh-btn" data-pv="speed">Check speed</button>
+        <a class="lh-btn is-quiet" href="${esc(url)}" target="_blank" rel="noopener">Open in a new tab ↗</a>
+        <button type="button" class="lh-btn is-primary" data-pv="x">Close</button></div>
+      <div class="np-pv-speed" data-pv-r hidden></div>
+      <div class="np-pv-stage"><div class="np-pv-frame is-desk"><iframe title="Preview" src="${esc(url)}"></iframe></div></div>
+      <p class="np-pv-note">${st.status === "publish" ? "The live page." : "A private link that works for 3 days and is hidden from Google. It shows the last saved version."}
+        If it stays blank, the website doesn't allow previews inside the portal: use Open in a new tab.</p>`;
+    ov.appendChild(m);
+    const stage = m.querySelector(".np-pv-stage"), frame = m.querySelector(".np-pv-frame"), ifr = m.querySelector("iframe");
+    const fit = () => {
+      if (!frame.classList.contains("is-desk")) { ifr.style.cssText = ""; frame.style.height = ""; return; }
+      const w = stage.clientWidth - 32, h = stage.clientHeight - 32;
+      const k = Math.min(1, w / 1280);
+      frame.style.height = `${h}px`;
+      ifr.style.cssText = `width:1280px;height:${Math.round(h / k)}px;transform:scale(${k});transform-origin:0 0`;
+    };
+    fit();
+    window.addEventListener("resize", fit);
+    m.addEventListener("click", async (e) => {
+      const dv = e.target.closest("[data-dev]");
+      if (dv) { m.querySelectorAll("[data-dev]").forEach((b) => b.classList.toggle("on", b === dv)); frame.className = `np-pv-frame is-${dv.dataset.dev}`; fit(); return; }
+      const b = e.target.closest("[data-pv]");
+      if (!b) return;
+      if (b.dataset.pv === "x") { window.removeEventListener("resize", fit); m.remove(); return; }
+      b.disabled = true;
+      b.textContent = "Checking… (about 30 seconds)";
+      const box = m.querySelector("[data-pv-r]");
+      try { box.innerHTML = speedHtml(await api("speed", { url })); }
+      catch (ex) { box.innerHTML = `<span class="np-bad">${esc(errText(ex))}</span>`; }
+      finally { box.hidden = false; if (b.isConnected) { b.disabled = false; b.textContent = "Check speed again"; } }
+    });
+  }
+
   /* ----- the toolbar ----- */
   function run(cmd) {
     if (locked) return;
@@ -631,6 +866,7 @@ export async function openPostEditor(opts = {}) {
     else if (k === "revBy") st.revBy = e.target.value;
     else if (k === "when") st.when = e.target.value;
     else if (e.target.name === "when") { st.sched = e.target.value === "later"; drawPub(); drawTop(); }
+    else if (pageChange(e.target)) return;
     changed();
   });
   body.addEventListener("paste", (e) => {
@@ -656,12 +892,17 @@ export async function openPostEditor(opts = {}) {
   // Before publishing: the problems worth a second look
   function blockers() {
     const out = localChecks().filter((c) => c.tone === "bad").map((c) => c.msg);
-    if (!proof || proofSig !== checkText()) out.push("Spelling and the advertising rules haven't been checked since the last change");
-    else {
-      const ad = proof.filter((x) => !x.done && (x.type === "advertising" || x.type === "claim")).length;
-      if (ad) out.push(`${ad} advertising or evidence problem${ad === 1 ? "" : "s"} not dealt with`);
-    }
+    if (!chk || chkSig !== sigOf()) out.push("It hasn't been checked since the last change");
+    else openIssues().filter((i) => i.sev === "bad").slice(0, 5).forEach((i) => out.push(i.title));
     return out;
+  }
+  // An open advertising problem stops publishing, until it's fixed or a clinician says it's fine (✕)
+  function adStop() {
+    const ad = mustFix();
+    if (!ad.length) return false;
+    showToast(`Fix the advertising wording first (${ad[0].title}), or press ✕ on it if a clinician says it's fine.`);
+    $("proof").scrollIntoView({ behavior: "smooth", block: "center" });
+    return true;
   }
   const needSign = () => {
     if (st.revOk && st.revBy) return false;
@@ -677,15 +918,15 @@ export async function openPostEditor(opts = {}) {
     if (use) { F(use.dataset.use === "title" ? "seoTitle" : "desc").value = use.dataset.text; changed(); return; }
     const kp = e.target.closest("[data-kp]");
     if (kp) { F("focus").value = kp.dataset.kp; changed(); return; }
-    const fx = e.target.closest("[data-fixi]");
-    if (fx) {
-      const x = proof[Number(fx.dataset.fixi)];
-      if (x && applyFix(x)) { x.done = "fixed"; changed(); drawChecks(); }
-      else showToast("Couldn't find those exact words. Change them by hand.");
+    const ap = e.target.closest("[data-ap]");
+    if (ap) {
+      const x = chk && chk.issues.find((i) => i.id === ap.dataset.ap);
+      if (x && applyOne(x)) { x.done = "applied"; chkSig = sigOf(); changed(); drawChecks(); }
+      else showToast("Couldn't find those exact words any more. Change it by hand, or check again.");
       return;
     }
-    const ig = e.target.closest("[data-igni]");
-    if (ig) { const x = proof[Number(ig.dataset.igni)]; if (x) { x.done = "ignored"; drawChecks(); } return; }
+    const sk = e.target.closest("[data-skip]");
+    if (sk) { const x = chk && chk.issues.find((i) => i.id === sk.dataset.skip); if (x) { x.done = "skipped"; drawChecks(); } return; }
 
     const a = e.target.closest("[data-a]");
     if (!a) return;
@@ -693,14 +934,17 @@ export async function openPostEditor(opts = {}) {
     if (act === "close") close();
     else if (act === "draft") await save({}, "Draft saved");
     else if (act === "review") await save({ status: "pending" }, "Marked ready for review");
-    else if (act === "check") await runCheck(a);
+    else if (act === "assess") await runAssess();
+    else if (act === "applyall") applyAll();
+    else if (act === "preview") await openPreview();
     else if (act === "suggest") await suggest(a);
     else if (act === "feat") pickImage("featured");
     else if (act === "nofeat") { st.featured = 0; st.featuredUrl = ""; drawFeat(); changed(); }
     else if (act === "publish") {
       if (st.sched && !st.when) { showToast("Choose when to publish it."); return; }
       if (needSign()) return;
-      if (!proof || proofSig !== checkText()) await runCheck($("proof").closest(".ws-pe-sec").querySelector('[data-a="check"]'));
+      if (!chk || chkSig !== sigOf()) await runAssess();
+      if (adStop()) return;
       const b = blockers();
       const when = st.sched ? `Schedule it for ${niceWhen(st.when)}?` : "Publish it on the website now?";
       if (!confirm(b.length ? `${when}\n\nStill to look at:\n• ${b.join("\n• ")}` : when)) return;
@@ -710,7 +954,8 @@ export async function openPostEditor(opts = {}) {
       const wordsChanged = !locked && toBlocks(body) !== base.content;
       if (wordsChanged && needSign()) return;
       if (wordsChanged) {
-        if (!proof || proofSig !== checkText()) await runCheck($("proof").closest(".ws-pe-sec").querySelector('[data-a="check"]'));
+        if (!chk || chkSig !== sigOf()) await runAssess();
+        if (adStop()) return;
         const b = blockers();
         if (b.length && !confirm(`Update the live post?\n\nStill to look at:\n• ${b.join("\n• ")}`)) return;
       }
@@ -725,6 +970,145 @@ export async function openPostEditor(opts = {}) {
     }
   });
 
-  drawTop(); drawPub(); drawFeat(); drawPreview(); drawChecks();
+  drawTop(); drawPub(); drawFeat(); drawPreview(); drawChecks(); drawPage();
   (body.contentEditable === "true" && !body.textContent.trim() && !F("title").value ? F("title") : body).focus();
+}
+
+/* ===================== SEO → +New WebContent ===================== */
+// Start a blog post or a page, and pick up anything in progress. The editor above opens full screen.
+// param "new": a draft from the Advisor (stashPostDraft)
+
+export async function mountNewContent(container, { param = "" } = {}) {
+  injectCss();
+  const root = document.createElement("section");
+  root.className = "np";
+  container.replaceChildren(root);
+  if (!can("seo.pages")) {
+    root.innerHTML = '<div class="state"><strong>Writing for the website needs Website access</strong>Ask an Admin for Website access in Staff → Roles and access.</div>';
+    return;
+  }
+  let items = null;
+  root.innerHTML = `
+    <div class="np-head"><h3>+New WebContent</h3>
+      <p class="muted">Write a blog post or a page, let Claude check it (spelling, the advertising rules, Google, links and what's missing), then publish it to the website.</p></div>
+    <div class="np-start">
+      <button type="button" class="np-card" data-new="post"><span class="np-ic" aria-hidden="true">✍️</span><b>Blog post</b>
+        <small>Treatments, skin concerns and clinic news. Shows on the blog.</small></button>
+      <button type="button" class="np-card" data-new="page"><span class="np-ic" aria-hidden="true">📄</span><b>Page</b>
+        <small>A new page on the website. It can copy the design of a page you already have.</small></button>
+    </div>
+    <h4 class="np-h">In progress</h4>
+    <div data-role="list"><div class="skeleton" style="height:120px;border-radius:12px"></div></div>`;
+  const listBox = root.querySelector('[data-role="list"]');
+
+  function draw() {
+    if (!items || !listBox.isConnected) return;
+    const list = items.filter((x) => ["draft", "pending", "future"].includes(x.status))
+      .sort((a, b) => String(b.modified).localeCompare(String(a.modified))).slice(0, 30);
+    listBox.innerHTML = list.length ? `<div class="np-list">${list.map((x) => `<button type="button" class="np-row" data-open="${x.id}">
+        <span class="np-type">${x.type === "page" ? "Page" : "Blog post"}</span>
+        <span class="np-t"><b>${esc(x.title || "(no title)")}</b><small>${esc(x.status === "future" ? `Scheduled for ${niceWhen(x.date)}` : `Edited ${niceWhen(x.modified)}`)}${
+          x.author ? ` · ${esc(x.author)}` : ""}</small></span>
+        <span class="ws-pill is-${esc(x.status)}">${esc(STATUS[x.status] || x.status)}</span></button>`).join("")}</div>`
+      : '<p class="ws-pe-note">Nothing in progress. Start a blog post or a page above.</p>';
+  }
+  const onSaved = (it) => {
+    if (!items) return;
+    const i = items.findIndex((x) => x.id === it.id);
+    if (i >= 0) items[i] = { ...items[i], ...it }; else items.unshift(it);
+    siteP = null;   // a new page can be a parent next time
+    draw();
+  };
+  const open = (o) => openPostEditor({ ...o, onSaved });
+
+  root.addEventListener("click", (e) => {
+    const n = e.target.closest("[data-new]");
+    if (n) { open({ type: n.dataset.new }); return; }
+    const o = e.target.closest("[data-open]");
+    if (o) open({ id: Number(o.dataset.open) });
+  });
+
+  if (param === "new") open({ draft: takePostDraft(), type: "post" });
+  try { items = (await api("list")).items || []; draw(); }
+  catch (err) { listBox.innerHTML = `<div class="state"><strong>Couldn't load what's in progress</strong>${esc(errText(err))}</div>`; }
+}
+
+function injectCss() {
+  if (document.getElementById("np-css")) return;
+  const s = document.createElement("style");
+  s.id = "np-css";
+  s.textContent = `
+.np{max-width:1000px}
+.np-head h3{margin:0 0 4px;font-size:18px}
+.np-start{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:12px;margin:16px 0 22px}
+.np-card{display:flex;flex-direction:column;align-items:flex-start;gap:4px;padding:18px;border:1px solid #e5e7eb;border-radius:14px;background:#fff;font:inherit;text-align:left;cursor:pointer;transition:border-color .15s,transform .15s,box-shadow .15s}
+.np-card:hover{border-color:#14b8a6;transform:translateY(-1px);box-shadow:0 8px 20px rgba(15,118,110,.08)}
+.np-card:focus-visible{outline:2px solid #0f766e;outline-offset:2px}
+.np-card b{font-size:16px;color:#0f172a}
+.np-card small{font-size:13px;color:#64748b;line-height:1.45}
+.np-ic{font-size:22px}
+.np-h{margin:0 0 8px;font-size:12px;font-weight:700;letter-spacing:.05em;text-transform:uppercase;color:#94a3b8}
+.np-list{border:1px solid #e5e7eb;border-radius:14px;background:#fff;overflow:hidden}
+.np-row{display:grid;grid-template-columns:90px minmax(0,1fr) auto;gap:12px;align-items:center;width:100%;padding:11px 14px;border:0;border-top:1px solid #eef0f3;background:#fff;font:inherit;text-align:left;cursor:pointer}
+.np-row:first-child{border-top:0}
+.np-row:hover{background:#f8fafc}
+.np-type{font-size:12px;color:#64748b}
+.np-t{display:flex;flex-direction:column;min-width:0}
+.np-t b{font-size:14px;color:#0f172a;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.np-t small{font-size:12px;color:#64748b}
+.np-score{display:flex;align-items:center;gap:12px;margin:4px 0 8px}
+.np-score strong{display:block;font-size:14px}
+.np-score small{font-size:12px;color:#64748b}
+.np-ring{width:52px;height:52px;flex:none}
+.np-ring circle{fill:none;stroke-width:5}
+.np-ring .bg{stroke:#f1f5f9}
+.np-ring .fg{stroke-linecap:round;transition:stroke-dasharray .4s}
+.np-ring.is-good .fg{stroke:#16a34a}.np-ring.is-ok .fg{stroke:#d97706}.np-ring.is-bad .fg{stroke:#dc2626}
+.np-ring text{font-size:14px;font-weight:700;fill:#0f172a}
+.np-all{width:100%;margin:0 0 6px}
+.np-grp{margin-top:10px}
+.np-gh{display:flex;font-size:12px;font-weight:600;color:#475569;margin:0 0 5px}
+.np-gh em{margin-left:auto;font-style:normal;font-weight:500;color:#b45309}
+.np-gh em.is-done{color:#15803d}
+.np-is{display:grid;grid-template-columns:8px minmax(0,1fr) auto;gap:8px;align-items:start;padding:8px 10px;margin:0 0 6px;border:1px solid #e5e7eb;border-radius:10px;background:#fff}
+.np-is>i{width:8px;height:8px;border-radius:50%;margin-top:6px}
+.np-is.is-bad>i{background:#dc2626}.np-is.is-warn>i{background:#f59e0b}.np-is.is-tip>i{background:#2563eb}
+.np-is.is-done{opacity:.6}
+.np-is.is-done>i{background:#16a34a}
+.np-is b{display:block;font-size:12.5px;font-weight:600;color:#0f172a;line-height:1.4}
+.np-is small{display:block;font-size:11.5px;color:#64748b;line-height:1.45;margin-top:2px}
+.np-acts{display:flex;gap:4px;align-items:center}
+.np-acts .lh-btn{padding:4px 9px;font-size:12px;min-height:0}
+.np-ok{font-size:11.5px;color:#15803d;white-space:nowrap}
+.np-pass{margin-top:10px;font-size:12px;color:#64748b}
+.np-pass p{margin:6px 0 0;line-height:1.6}
+.np-wait{display:flex;gap:8px;align-items:flex-start;font-size:12.5px;color:#475569;line-height:1.5}
+.np-spin{width:14px;height:14px;flex:none;margin-top:2px;border:2px solid #ccfbf1;border-top-color:#0f766e;border-radius:50%;animation:npspin .8s linear infinite}
+@keyframes npspin{to{transform:rotate(360deg)}}
+.ws-pe-body .np-new{background:#dcfce7}
+.np-secs{display:flex;flex-direction:column;gap:4px;margin:6px 0 8px}
+.np-sec{display:flex;gap:8px;align-items:flex-start;padding:7px 9px;border:1px solid #e5e7eb;border-radius:9px;background:#fff;cursor:pointer}
+.np-sec.is-off{opacity:.5}
+.np-sec span{display:flex;flex-direction:column;min-width:0}
+.np-sec b{font-size:12.5px}
+.np-sec small{font-size:11.5px;color:#64748b;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.np-slot{display:flex;gap:6px;align-items:center;padding:3px 9px;border:1px dashed #cbd5e1;border-radius:8px;font-size:11.5px;color:#64748b;cursor:pointer}
+.np-slot.is-on{border-color:#0f766e;background:#f0fdfa;color:#0f766e;font-weight:600}
+.np-pv{position:fixed;inset:0;z-index:100;display:flex;flex-direction:column;background:rgba(15,23,42,.92)}
+.np-pv-bar{display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding:10px 14px;background:#fff}
+.np-pv-url{font-size:12px;color:#64748b;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:40ch}
+.np-seg{display:inline-flex;padding:3px;border-radius:10px;background:#f1f5f9}
+.np-seg button{border:0;background:none;padding:5px 12px;border-radius:8px;font:inherit;font-size:13px;cursor:pointer}
+.np-seg button.on{background:#fff;box-shadow:0 1px 2px rgba(0,0,0,.1);font-weight:600}
+.np-pv-speed{padding:10px 14px;background:#f8fafc;border-top:1px solid #e5e7eb;font-size:13px;line-height:1.5}
+.np-pv-stage{flex:1;min-height:0;display:flex;justify-content:center;padding:16px;overflow:hidden}
+.np-pv-frame{background:#fff;overflow:hidden}
+.np-pv-frame.is-desk{width:100%;border-radius:8px}
+.np-pv-frame.is-mob{width:390px;max-width:100%;height:100%;border:10px solid #0f172a;border-radius:30px}
+.np-pv-frame.is-mob iframe{width:100%;height:100%}
+.np-pv-frame iframe{display:block;border:0}
+.np-pv-note{margin:0;padding:6px 14px 10px;font-size:12px;color:#cbd5e1}
+.np-bad{color:#b91c1c}.np-good{color:#15803d}.np-mid{color:#b45309}
+@media (max-width:640px){.np-row{grid-template-columns:minmax(0,1fr) auto}.np-type{display:none}}`;
+  document.head.appendChild(s);
 }

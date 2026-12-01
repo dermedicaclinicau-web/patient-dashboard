@@ -2,7 +2,7 @@
 /**
  * Plugin Name: Dermedica Portal Connector
  * Description: Lets the Dermedica staff portal read and update pages and blog posts (titles, SEO, status, redirects) with signed requests. No passwords are shared.
- * Version: 1.0.1
+ * Version: 1.1.0
  * Author: Dermedica
  */
 if (!defined('ABSPATH')) exit;
@@ -97,6 +97,10 @@ add_action('rest_api_init', function () {
   $r('/item/(?P<id>\d+)/restore', 'POST', 'dpc_restore');
   $r('/terms', 'GET', 'dpc_terms');
   $r('/media', 'POST', 'dpc_media');
+  $r('/layout/(?P<id>\d+)', 'GET', 'dpc_layout');
+  $r('/menus', 'GET', 'dpc_menus');
+  $r('/item/(?P<id>\d+)/menu', 'POST', 'dpc_menu_add');
+  $r('/item/(?P<id>\d+)/preview', 'POST', 'dpc_preview_link');
 });
 
 /* ---------- SEO fields: Yoast and All in One SEO ---------- */
@@ -193,7 +197,9 @@ function dpc_out($p, $full = false) {
   if ($o['elementor']) $o['elementorUrl'] = admin_url('post.php?post=' . $id . '&action=elementor');
   if ($full) {
     $o['excerpt'] = $p->post_excerpt;
-    $o['content'] = $o['elementor'] ? null : $p->post_content;
+    // Elementor pages: the text block the portal made (null when there isn't one)
+    $o['content'] = $o['elementor'] ? dpc_content_get($id) : $p->post_content;
+    $o['portalBlock'] = $o['elementor'] && $o['content'] !== null;
     if ($p->post_type === 'post') {
       $o['categories'] = wp_get_post_categories($id);
       $o['tags'] = wp_get_post_tags($id, ['fields' => 'names']);
@@ -240,8 +246,12 @@ function dpc_save(WP_REST_Request $r) {
   if (isset($b['slug'])) $u['post_name'] = sanitize_title($b['slug']);
   if (isset($b['excerpt'])) $u['post_excerpt'] = sanitize_textarea_field($b['excerpt']);
   if (isset($b['content'])) {
-    if ($before['elementor']) return new WP_Error('dpc_elementor', 'This page is built with Elementor. Edit its content in Elementor.', ['status' => 409]);
-    $u['post_content'] = wp_kses_post($b['content']);
+    $html = wp_kses_post($b['content']);
+    // Elementor pages: only the portal's own text block changes
+    if ($before['elementor'] && !dpc_content_set($id, $html)) {
+      return new WP_Error('dpc_elementor', 'This page is built with Elementor. Edit its content in Elementor.', ['status' => 409]);
+    }
+    $u['post_content'] = $html;
   }
   if (isset($b['status'])) {
     $st = (string) $b['status'];
@@ -270,16 +280,25 @@ function dpc_save(WP_REST_Request $r) {
   return ['ok' => true, 'before' => $before, 'item' => $after, 'redirect' => $redirect];
 }
 
+// A new page or post, as a draft. Pages can sit under a parent page, and can copy an Elementor page's design (layout).
 function dpc_create(WP_REST_Request $r) {
   $b = (array) $r->get_json_params();
   $type = ($b['type'] ?? 'post') === 'page' ? 'page' : 'post';
   $st = in_array($b['status'] ?? 'draft', ['draft', 'pending'], true) ? $b['status'] : 'draft';
+  $parent = $type === 'page' ? absint($b['parent'] ?? 0) : 0;
+  if ($parent && get_post_type($parent) !== 'page') return new WP_Error('dpc_bad', 'The parent page was not found.', ['status' => 400]);
+  $title = sanitize_text_field($b['title'] ?? 'Untitled');
+  $html = wp_kses_post($b['content'] ?? '');
   $id = wp_insert_post(wp_slash([
-    'post_type' => $type, 'post_status' => $st, 'post_title' => sanitize_text_field($b['title'] ?? 'Untitled'),
-    'post_name' => sanitize_title($b['slug'] ?? ''), 'post_content' => wp_kses_post($b['content'] ?? ''),
-    'post_excerpt' => sanitize_textarea_field($b['excerpt'] ?? ''),
+    'post_type' => $type, 'post_status' => $st, 'post_title' => $title,
+    'post_name' => sanitize_title($b['slug'] ?? ''), 'post_content' => $html,
+    'post_excerpt' => sanitize_textarea_field($b['excerpt'] ?? ''), 'post_parent' => $parent,
   ]), true);
   if (is_wp_error($id)) return $id;
+  if ($type === 'page' && !empty($b['layout'])) {
+    $done = dpc_layout_copy($id, (array) $b['layout'], $html, $title);
+    if (is_wp_error($done)) { wp_delete_post($id, true); return $done; }
+  }
   if (!empty($b['seo'])) { dpc_seo_set($id, (array) $b['seo']); wp_update_post(['ID' => $id]); }
   return ['ok' => true, 'item' => dpc_out(get_post($id), true)];
 }
@@ -308,6 +327,219 @@ function dpc_terms() {
   return ['ok' => true, 'categories' => array_map(function ($t) { return ['id' => $t->term_id, 'name' => $t->name]; },
     get_categories(['hide_empty' => false]))];
 }
+
+/* ---------- + New WebContent: copying a page's design ---------- */
+
+// The top-level sections of an Elementor page (heading, first words, what's in it), to choose which to copy
+function dpc_layout(WP_REST_Request $r) {
+  $id = (int) $r['id'];
+  $p = dpc_post_or_error($id);
+  if (is_wp_error($p)) return $p;
+  if (get_post_meta($id, '_elementor_edit_mode', true) !== 'builder') return ['ok' => true, 'elementor' => false, 'sections' => []];
+  $data = json_decode((string) get_post_meta($id, '_elementor_data', true), true);
+  $out = [];
+  foreach ((array) $data as $i => $sec) {
+    $heads = []; $texts = []; $kinds = [];
+    dpc_layout_scan($sec, $heads, $texts, $kinds);
+    $out[] = ['i' => (int) $i, 'heading' => $heads[0] ?? '', 'text' => mb_substr(trim(implode(' ', $texts)), 0, 160),
+      'widgets' => array_slice(array_values(array_unique($kinds)), 0, 6),
+      'shared' => in_array('global', $kinds, true) || in_array('template', $kinds, true)];
+  }
+  return ['ok' => true, 'elementor' => true, 'sections' => $out];
+}
+
+function dpc_layout_scan($el, &$heads, &$texts, &$kinds) {
+  if (!is_array($el)) return;
+  if (($el['elType'] ?? '') === 'widget') {
+    $type = (string) ($el['widgetType'] ?? '');
+    $kinds[] = $type;
+    $s = is_array($el['settings'] ?? null) ? $el['settings'] : [];
+    if ($type === 'heading' && !empty($s['title'])) $heads[] = trim(wp_strip_all_tags((string) $s['title']));
+    foreach (['editor', 'description_text', 'text', 'title_text'] as $k) {
+      if (!empty($s[$k]) && is_string($s[$k])) $texts[] = trim(wp_strip_all_tags($s[$k]));
+    }
+  }
+  foreach ((array) ($el['elements'] ?? []) as $c) dpc_layout_scan($c, $heads, $texts, $kinds);
+}
+
+// The new page gets the chosen sections, in order, with its own content as one text block at position "at"
+function dpc_layout_copy($id, $L, $html, $title) {
+  $from = absint($L['from'] ?? 0);
+  if (!$from || get_post_meta($from, '_elementor_edit_mode', true) !== 'builder') {
+    return new WP_Error('dpc_bad', 'That page is not built with Elementor.', ['status' => 400]);
+  }
+  $data = json_decode((string) get_post_meta($from, '_elementor_data', true), true);
+  if (!is_array($data) || !$data) return new WP_Error('dpc_bad', "That page's design could not be read.", ['status' => 400]);
+  $keep = array_values(array_filter(array_map('intval', (array) ($L['keep'] ?? [])), function ($i) use ($data) { return $i >= 0 && $i < count($data); }));
+  $at = max(0, min(count($keep), (int) ($L['at'] ?? count($keep))));
+  $out = [];
+  foreach ($keep as $i) $out[] = dpc_new_ids($data[$i]);
+  array_splice($out, $at, 0, [dpc_content_block($html, ($data[0]['elType'] ?? '') === 'container')]);
+  if (!empty($L['heading']) && $title !== '') dpc_set_heading($out, $title);
+  update_post_meta($id, '_elementor_data', wp_slash(wp_json_encode($out)));
+  update_post_meta($id, '_elementor_edit_mode', 'builder');
+  foreach (['_elementor_template_type', '_elementor_version', '_elementor_pro_version', '_wp_page_template', '_elementor_page_settings'] as $k) {
+    $v = get_post_meta($from, $k, true);
+    if ($v !== '' && $v !== null) update_post_meta($id, $k, wp_slash($v));
+  }
+  return true;
+}
+
+// Copied elements get their own ids, so the new page's styles don't mix with the original's
+function dpc_new_ids($el) {
+  if (!is_array($el)) return $el;
+  if (isset($el['id'])) $el['id'] = substr(md5(uniqid('', true)), 0, 7);
+  if (!empty($el['elements']) && is_array($el['elements'])) $el['elements'] = array_map('dpc_new_ids', $el['elements']);
+  return $el;
+}
+
+// The portal's text block (class "dpc-content"), in a container or a section, matching the copied page
+function dpc_content_block($html, $container) {
+  $nid = function () { return substr(md5(uniqid('', true)), 0, 7); };
+  $w = ['id' => $nid(), 'elType' => 'widget', 'widgetType' => 'text-editor', 'isInner' => false, 'elements' => [],
+    'settings' => ['editor' => $html, '_css_classes' => 'dpc-content']];
+  if ($container) return ['id' => $nid(), 'elType' => 'container', 'isInner' => false, 'settings' => ['content_width' => 'boxed'], 'elements' => [$w]];
+  return ['id' => $nid(), 'elType' => 'section', 'isInner' => false, 'settings' => [], 'elements' => [
+    ['id' => $nid(), 'elType' => 'column', 'isInner' => false, 'settings' => ['_column_size' => 100], 'elements' => [$w]]]];
+}
+
+// The first main heading (H1 heading widget) becomes the new page's title
+function dpc_set_heading(&$els, $title) {
+  foreach ($els as &$el) {
+    if (!is_array($el)) continue;
+    if (($el['widgetType'] ?? '') === 'heading' && strtolower((string) ($el['settings']['header_size'] ?? '')) === 'h1') {
+      $el['settings']['title'] = esc_html($title);
+      return true;
+    }
+    if (!empty($el['elements']) && is_array($el['elements']) && dpc_set_heading($el['elements'], $title)) return true;
+  }
+  unset($el);
+  return false;
+}
+
+// Where the portal's text block sits in a page's Elementor data, or null
+function dpc_content_find($data, $path = []) {
+  foreach ((array) $data as $k => $el) {
+    if (!is_array($el)) continue;
+    $p = array_merge($path, [$k]);
+    if (($el['widgetType'] ?? '') === 'text-editor' && strpos(' ' . ($el['settings']['_css_classes'] ?? '') . ' ', ' dpc-content ') !== false) return $p;
+    if (!empty($el['elements'])) {
+      $hit = dpc_content_find($el['elements'], array_merge($p, ['elements']));
+      if ($hit) return $hit;
+    }
+  }
+  return null;
+}
+
+function dpc_content_get($id) {
+  $data = json_decode((string) get_post_meta($id, '_elementor_data', true), true);
+  $p = is_array($data) ? dpc_content_find($data) : null;
+  if (!$p) return null;
+  $el = $data;
+  foreach ($p as $k) $el = $el[$k];
+  return (string) ($el['settings']['editor'] ?? '');
+}
+
+function dpc_content_set($id, $html) {
+  $data = json_decode((string) get_post_meta($id, '_elementor_data', true), true);
+  $p = is_array($data) ? dpc_content_find($data) : null;
+  if (!$p) return false;
+  $ref = &$data;
+  foreach ($p as $k) $ref = &$ref[$k];
+  $ref['settings']['editor'] = $html;
+  unset($ref);
+  update_post_meta($id, '_elementor_data', wp_slash(wp_json_encode($data)));
+  delete_post_meta($id, '_elementor_element_cache');
+  return true;
+}
+
+/* ---------- + New WebContent: menus ---------- */
+
+function dpc_menus() {
+  $locs = get_nav_menu_locations();
+  $out = [];
+  foreach (wp_get_nav_menus() as $m) {
+    $items = wp_get_nav_menu_items($m->term_id) ?: [];
+    $out[] = ['id' => (int) $m->term_id, 'name' => $m->name,
+      'locations' => array_keys(array_filter($locs, function ($t) use ($m) { return (int) $t === (int) $m->term_id; })),
+      'items' => array_map(function ($it) {
+        return ['id' => (int) $it->ID, 'title' => $it->title, 'parent' => (int) $it->menu_item_parent, 'object' => (int) $it->object_id];
+      }, array_slice($items, 0, 200))];
+  }
+  return ['ok' => true, 'menus' => $out];
+}
+
+// Adds the page to a menu (under another item), or takes it out again (remove: the menu item's id)
+function dpc_menu_add(WP_REST_Request $r) {
+  $id = (int) $r['id'];
+  $p = dpc_post_or_error($id);
+  if (is_wp_error($p)) return $p;
+  if (!current_user_can('edit_theme_options')) {
+    return new WP_Error('dpc_cap', 'The portal user cannot change menus. Choose an Administrator in Settings → Dermedica Portal.', ['status' => 403]);
+  }
+  $b = (array) $r->get_json_params();
+  $rm = absint($b['remove'] ?? 0);
+  if ($rm) {
+    $it = get_post($rm);
+    if (!$it || $it->post_type !== 'nav_menu_item' || (int) get_post_meta($rm, '_menu_item_object_id', true) !== $id) {
+      return new WP_Error('dpc_bad', 'That menu item was not found.', ['status' => 400]);
+    }
+    wp_delete_post($rm, true);
+    return ['ok' => true, 'removed' => true];
+  }
+  $menu = absint($b['menu'] ?? 0);
+  if (!$menu || !wp_get_nav_menu_object($menu)) return new WP_Error('dpc_bad', 'That menu was not found.', ['status' => 400]);
+  foreach (wp_get_nav_menu_items($menu) ?: [] as $it) {
+    if ((int) $it->object_id === $id && $it->object === $p->post_type) return ['ok' => true, 'already' => true, 'itemId' => (int) $it->ID];
+  }
+  $item = wp_update_nav_menu_item($menu, 0, [
+    'menu-item-object-id' => $id, 'menu-item-object' => $p->post_type, 'menu-item-type' => 'post_type',
+    'menu-item-parent-id' => absint($b['parent'] ?? 0), 'menu-item-status' => 'publish',
+    'menu-item-title' => sanitize_text_field($b['label'] ?? ''),
+  ]);
+  if (is_wp_error($item)) return $item;
+  return ['ok' => true, 'itemId' => (int) $item];
+}
+
+/* ---------- + New WebContent: preview links ---------- */
+
+// A link anyone can open for 3 days, to see a draft as it will look (and to test its speed). Hidden from Google.
+function dpc_preview_link(WP_REST_Request $r) {
+  $id = (int) $r['id'];
+  $p = dpc_post_or_error($id);
+  if (is_wp_error($p)) return $p;
+  $tok = wp_generate_password(24, false, false);
+  $exp = time() + 3 * DAY_IN_SECONDS;
+  update_post_meta($id, '_dpc_preview', ['t' => $tok, 'exp' => $exp]);
+  $url = add_query_arg([$p->post_type === 'page' ? 'page_id' : 'p' => $id, 'dpc_pv' => $tok], home_url('/'));
+  return ['ok' => true, 'url' => $url, 'expires' => $exp];
+}
+
+// The draft this request may see, or 0
+function dpc_preview_ok() {
+  $tok = isset($_GET['dpc_pv']) ? sanitize_text_field(wp_unslash($_GET['dpc_pv'])) : '';
+  $id = absint($_GET['page_id'] ?? ($_GET['p'] ?? 0));
+  if (!$tok || !$id) return 0;
+  $m = get_post_meta($id, '_dpc_preview', true);
+  return is_array($m) && !empty($m['t']) && hash_equals((string) $m['t'], $tok) && (int) ($m['exp'] ?? 0) > time() ? $id : 0;
+}
+
+add_action('pre_get_posts', function ($q) {
+  if (is_admin() || !$q->is_main_query() || !dpc_preview_ok()) return;
+  $q->set('post_status', ['publish', 'draft', 'pending', 'future', 'private']);
+});
+
+add_filter('posts_results', function ($posts, $q) {
+  $id = (!is_admin() && $q->is_main_query()) ? dpc_preview_ok() : 0;
+  if ($id && count($posts) === 1 && (int) $posts[0]->ID === $id && $posts[0]->post_status !== 'publish') {
+    $posts[0]->post_status = 'publish';   // shown as it will look; nothing is saved
+    if (!defined('DONOTCACHEPAGE')) define('DONOTCACHEPAGE', true);
+    nocache_headers();
+    add_action('wp_head', function () { echo "<meta name=\"robots\" content=\"noindex, nofollow\">\n"; }, 1);
+    add_filter('show_admin_bar', '__return_false');
+  }
+  return $posts;
+}, 10, 2);
 
 /* ---------- Redirects (the Redirection plugin) ---------- */
 

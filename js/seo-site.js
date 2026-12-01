@@ -5,7 +5,7 @@
 import { callApi } from "./appointments.js";
 import { can } from "./perms.js";
 import { showToast } from "./utils.js";
-import { openPostEditor, takePostDraft } from "./seo-post.js?v=1";
+import { openPostEditor } from "./seo-post.js?v=2";
 
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 const SITE = "Dermedica";
@@ -117,7 +117,7 @@ export async function mountSeoSite(container, { param = "" } = {}) {
         <p class="muted">How each page shows in Google. Changes go live on the website straight away, and are added to the Change log.</p></div>
       <div class="ws-acts"><small class="muted" data-role="at"></small>
         <button type="button" class="lh-btn is-quiet" data-act="refresh">Refresh</button>
-        ${edit ? '<button type="button" class="lh-btn is-primary" data-act="newpost">+ New blog post</button>' : ""}</div>
+        ${edit ? '<button type="button" class="lh-btn is-primary" data-act="newpost">+New WebContent</button>' : ""}</div>
     </div>
     <div class="ws-tools">
       <input type="search" class="fe-input" data-role="q" placeholder="Search a title or address" aria-label="Search" />
@@ -202,7 +202,7 @@ export async function mountSeoSite(container, { param = "" } = {}) {
     const a = e.target.closest("[data-act]");
     if (!a) return;
     if (a.dataset.act === "more") { st.n += PAGE; drawBody(); }
-    if (a.dataset.act === "newpost") openPostEditor({ onSaved: upsert });
+    if (a.dataset.act === "newpost") location.hash = "#/seo/write";
     if (a.dataset.act === "refresh") {
       a.disabled = true;
       a.textContent = "Reading the website…";
@@ -432,7 +432,7 @@ export async function mountSeoSite(container, { param = "" } = {}) {
   const pv = String(param || "");
   const byPath = (p) => { const want = normPath(p); return cache.items.find((x) => normPath(x.path) === want) || cache.items.find((x) => normPath(x.link) === want); };
   const notFound = () => showToast("That page isn't in WordPress's list of pages and posts (it may be a category or archive page).");
-  if (pv === "new" && edit) { openPostEditor({ draft: takePostDraft(), onSaved: upsert }); return; }
+  if (pv === "new" && edit) { location.hash = "#/seo/write/new"; return; }   // a draft from the Advisor: +New WebContent opens it
   if (pv === "set") {   // from the Advisor's "Use on the page"
     let s = null;
     try { s = JSON.parse(sessionStorage.getItem("dm.seo.setmeta") || "null"); sessionStorage.removeItem("dm.seo.setmeta"); } catch { s = null; }

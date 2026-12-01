@@ -11,6 +11,7 @@ import { renderAdvisor } from "./seo-advisor.js";
 import { drillHtml, loadWindows } from "./seo-drill.js";
 import { compareHtml } from "./seo-compare.js";
 import { mountSeoSite } from "./seo-site.js";
+import { mountNewContent } from "./seo-post.js?v=2";
 import { priorityCardHtml, panelPriorityHtml, starHtml, toggleStar, savePriorityDetails, isPriorityPath, prToast, priorityRows } from "./seo-priority.js";
 import { renderAds, clearAds, loadAds, adsPageHtml, peekAds, adsTotals } from "./seo-ads.js";
 import { loadLeads, peekLeads, clearLeads, leadsPageHtml, leadsTotals, leadsByPage, leadsNoPage, leadsRevenue, money } from "./seo-leads.js?v=3";
@@ -23,6 +24,7 @@ const TABS = [
   { id: "advisor", label: "Advisor" },
   { id: "pages", label: "Pages" },
   { id: "website", label: "Website" },
+  { id: "write", label: "+New WebContent" },
   { id: "keywords", label: "Keywords" },
   { id: "ads", label: "Ads" },
   { id: "gbp", label: "Google Business" },
@@ -546,6 +548,7 @@ export async function mountSeo(el, opts = {}) {
   const [param0, ...paramRest] = String(param || "").split("/");
   let tab = tabs.some((t) => t.id === param0) ? param0 : seoAll ? "overview" : "social";
   let siteParam = tab === "website" ? paramRest.join("/") : "";   // which page the Website tab opens
+  let writeParam = tab === "write" ? paramRest.join("/") : "";    // "new": a draft from the Advisor
   const ui = { preset: "28", from: "", to: "", compare: "prev", gran: "auto", metric: "clicks",
     sortKey: "clicks", sortDir: -1, filter: "", hideZero: true, limit: 100, pview: "table", kpi: "", drtab: "", drOpen: "" };
   let W = null;          // the Overview drill-downs (seo_windows), loaded the first time a card is opened
@@ -734,6 +737,7 @@ export async function mountSeo(el, opts = {}) {
     if (tab === "ads") { renderAds(body, ctx()); return; }
     if (tab === "gbp") { renderGbp(body, ctx()); return; }
     if (tab === "website") { const sp = siteParam; siteParam = ""; mountSeoSite(body, { param: sp }); return; }
+    if (tab === "write") { const wp = writeParam; writeParam = ""; mountNewContent(body, { param: wp }); return; }
     if (tab === "opps") { renderTasks(body, ctx()); return; }
     if (tab === "results") { renderResults(body, ctx()); return; }
     if (tab === "pages" && ui.pview === "clusters") { renderClusters(body, ctx()); return; }
