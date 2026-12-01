@@ -15811,3 +15811,97 @@ dialog.ccx::backdrop { background: rgba(15, 23, 42, .35); }
 .ccx-form input[type="text"], .ccx-form input[type="date"] { width: 100%; box-sizing: border-box; padding: 7px 9px; border: 1px solid #cbd5e1; border-radius: 8px; font: inherit; }
 .ccx-fbtns { display: flex; justify-content: flex-end; gap: 8px; }
 .cb.cb-cc.is-booked { background: #ecfdf3; color: #027a48; border-color: #a6e9c5; }
+
+/* ===== Receive a delivery (the docket screen): the photo beside numbered steps ===== */
+.dkx { container-type: inline-size; max-width: 1180px; margin: 0 auto; }
+.dkx-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; margin: 0 0 14px; }
+.dkx-head h2 { margin: 0; font-size: 1.35rem; }
+.dkx-head p { margin: .2rem 0 0; font-size: .88rem; color: #64748b; overflow-wrap: anywhere; }
+.dkx-grid { display: grid; grid-template-columns: minmax(0, 1fr); gap: 14px; align-items: start; }
+
+/* The docket: a small picture beside what was read (narrow), or a big photo above it (wide) */
+.dkx-doc { display: grid; grid-template-columns: 84px minmax(0, 1fr); gap: 12px; align-items: start; padding: 12px;
+  border: 1px solid #e2e8f0; border-radius: 14px; background: #fff; }
+.dkx-photo { position: relative; display: block; width: 100%; padding: 0; overflow: hidden; border: 1px solid #e2e8f0;
+  border-radius: 10px; background: #0b1414; cursor: zoom-in; }
+.dkx-photo img { display: block; width: 100%; height: 110px; object-fit: cover; }
+.dkx-photo:focus-visible { outline: 2px solid #0f766e; outline-offset: 2px; }
+.dkx-zoom { position: absolute; left: 6px; bottom: 6px; padding: 2px 8px; border-radius: 999px; background: rgba(15, 23, 42, .65);
+  color: #fff; font-size: 11px; }
+.dkx-photo.is-none { display: grid; place-items: center; height: 110px; background: #f1f5f9; color: #94a3b8; font-size: 12px; text-align: center; cursor: default; }
+.dkx-doc-h { margin: 0 0 6px; font-size: 11px; font-weight: 700; letter-spacing: .05em; text-transform: uppercase; color: #64748b; }
+.dkx-facts { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 4px 12px; margin: 0; font-size: 13px; }
+.dkx-facts dt { color: #64748b; }
+.dkx-facts dd { margin: 0; color: #0f172a; overflow-wrap: anywhere; }
+.dkx-facts dd.is-none { color: #94a3b8; font-style: italic; }
+@container (min-width: 820px) {
+  .dkx-grid { grid-template-columns: 300px minmax(0, 1fr); }
+  .dkx-doc { position: sticky; top: 12px; grid-template-columns: minmax(0, 1fr); }
+  .dkx-photo img { height: auto; max-height: 56vh; object-fit: contain; }
+}
+body:not(.scan-app) .dkx-doc { top: calc(var(--topbar-h) + var(--recbar-h, 0px) + 12px); }
+
+/* The photo full screen */
+.dkx-zoomview { position: fixed; inset: 0; z-index: 2000; display: grid; place-items: center; padding: 16px; overflow: auto;
+  background: rgba(15, 23, 42, .92); cursor: zoom-out; }
+.dkx-zoomview img { max-width: 100%; max-height: calc(100dvh - 32px); border-radius: 8px; object-fit: contain; cursor: zoom-in; }
+.dkx-zoomview.is-full { place-items: start center; }
+.dkx-zoomview.is-full img { width: min(1600px, 180vw); max-width: none; max-height: none; cursor: zoom-out; }
+.dkx-zoom-x { position: fixed; top: 14px; right: 14px; width: 44px; height: 44px; border: 0; border-radius: 50%;
+  background: rgba(255, 255, 255, .15); color: #fff; font-size: 26px; line-height: 1; cursor: pointer; }
+
+/* The steps */
+.dkx-steps { display: grid; gap: 12px; min-width: 0; }
+.dkx-step { min-width: 0; padding: 14px 16px; border: 1px solid #e2e8f0; border-radius: 14px; background: #fff; }
+.dkx-step > header { display: flex; align-items: center; gap: 10px; margin: 0 0 10px; }
+.dkx-step > header h3 { margin: 0; font-size: 15px; }
+.dkx-num { display: grid; place-items: center; width: 26px; height: 26px; flex: none; border-radius: 50%; background: #f1f5f9;
+  color: #475569; font-size: 12px; font-weight: 700; }
+.dkx-num svg { width: 14px; height: 14px; }
+.dkx-step.is-done .dkx-num { background: #dcfce7; color: #15803d; }
+.dkx-step.is-flash { animation: dkx-flash 1.4s ease-out; }
+@keyframes dkx-flash { 0%, 40% { box-shadow: 0 0 0 4px rgba(245, 158, 11, .35); } 100% { box-shadow: none; } }
+@media (prefers-reduced-motion: reduce) { .dkx-step.is-flash { animation: none; outline: 3px solid #fcd34d; } }
+.dkx-modenote { margin: 8px 0 0; }
+.dkx-step .dk-hint { margin: 0 0 8px; }
+.dkx-step .dk-h { margin: 14px 0 8px; }
+.dkx-step .dk-recv { margin-top: 0; }
+.dkx-step .dk-note { margin-top: 12px; }
+.dkx-step .dk-app-lines { margin: 0; }
+.dkx-step .dk-tocome { margin: 10px 0 0; }
+.dkx-best { padding: 1px 8px; border-radius: 999px; background: #0f766e; color: #fff; font-size: 11px; font-style: normal; font-weight: 700; }
+
+/* − 4 + */
+.dkx-qty { display: inline-flex; align-items: stretch; overflow: hidden; border: 1px solid #cbd5e1; border-radius: 10px; background: #fff; }
+.dkx-qty:focus-within { border-color: #0f766e; box-shadow: 0 0 0 3px rgba(15, 118, 110, .15); }
+.dkx-qty button { width: 40px; border: 0; background: #f8fafc; color: #334155; font-size: 18px; line-height: 1; cursor: pointer; touch-action: manipulation; }
+.dkx-qty button:hover { background: #f0fdfa; color: #0f766e; }
+.dk-f-qty .dkx-qty .dk-input { width: 56px; min-height: 42px; padding: 0 4px; border: 0; border-radius: 0; text-align: center;
+  font-weight: 700; -moz-appearance: textfield; }
+.dk-f-qty .dkx-qty .dk-input:focus { outline: none; }
+.dkx-qty .dk-input::-webkit-outer-spin-button, .dkx-qty .dk-input::-webkit-inner-spin-button { -webkit-appearance: none; margin: 0; }
+
+/* The docket against the order */
+.dkx-vs { align-self: flex-start; padding: 3px 9px; border-radius: 8px; font-size: 12.5px; line-height: 1.4; }
+.dkx-vs.is-ok { background: #ecfdf5; color: #047857; }
+.dkx-vs.is-warn { background: #fffbeb; color: #92400e; }
+.dkx-vs.is-info { background: #eff6ff; color: #1d4ed8; }
+
+/* The bar at the bottom */
+.dkx-bar { position: sticky; bottom: 12px; z-index: 5; display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between;
+  gap: 10px 16px; margin-top: 14px; padding: 12px 14px; border: 1px solid #e2e8f0; border-radius: 14px;
+  background: rgba(255, 255, 255, .97); box-shadow: 0 10px 30px -12px rgba(15, 23, 42, .3); }
+.dkx-bar-sum { display: flex; flex-direction: column; min-width: 0; }
+.dkx-bar-sum strong { font-size: 15px; }
+.dkx-bar-sum small { font-size: 13px; color: #64748b; }
+.dkx-bar-sum small.is-warn { color: #b45309; font-weight: 600; }
+.dkx-bar-acts { display: flex; flex-wrap: wrap; gap: 8px; margin-left: auto; }
+.dkx-bar-acts .lh-btn { min-height: 46px; }
+.dkx-bar-acts .dk-receive { min-width: 190px; }
+@media (max-width: 640px) {
+  .dkx-bar { bottom: calc(4.9rem + env(safe-area-inset-bottom)); }
+  .dkx-bar-acts { width: 100%; }
+  .dkx-bar-acts .lh-btn { flex: 1; }
+  .dkx-bar-acts .dk-receive { flex-basis: 100%; }
+}
+.scan-app .dkx-bar { bottom: calc(8px + env(safe-area-inset-bottom)); }

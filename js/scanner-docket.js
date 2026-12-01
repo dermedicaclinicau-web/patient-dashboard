@@ -8,7 +8,7 @@ import {
 } from "./inventory-api.js";
 import {
   reviewDocket, rankPos, listOpenPos, poSupplier, staffList, matchStaff, saveDocketScan, markDocketTransferred,
-  getScan, updateDocketScan,
+  getScan, updateDocketScan, compareToPo,
 } from "./scanner-api.js";
 import { listProducts } from "./inventory-api.js";
 import { callApi } from "./appointments.js";
@@ -38,6 +38,14 @@ const fullExpiry = (e) => {
   const m = /^(\d{4})-(\d{2})$/.exec(e || "");
   return m ? `${m[1]}-${m[2]}-${pad2(new Date(+m[1], +m[2], 0).getDate())}` : "";
 };
+
+const TICK = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>';
+// − 4 +: the quantity with a button either side (easier on an iPad than the tiny arrows)
+const qtyBox = (i, qty, name) => `<span class="dkx-qty">
+    <button type="button" data-dkstep="${i}" data-d="-1" aria-label="One less">−</button>
+    <input class="dk-input" type="number" min="0" max="9999" step="1" inputmode="numeric" data-dkq="${i}"
+      value="${qty}" aria-label="Quantity of ${esc(name)}" />
+    <button type="button" data-dkstep="${i}" data-d="1" aria-label="One more">+</button></span>`;
 
 // app: the Dermedica Scan app (the order first, then the items one at a time on the next screen)
 // existing: a docket already saved (from the Scan app), finished here. It's updated rather than saved again.
@@ -123,6 +131,21 @@ export function mountDocketResult(el, { photo, photoUrl, result, products, staff
 
   /* ---------- New delivery: lines against a purchase order ---------- */
 
+  // The docket against the chosen order, shown once per product (on its first line)
+  function vsHtml(l, i) {
+    const po = s.mode === "transfer" ? null : selected();
+    if (!po || !l.productId || l.skip) return "";
+    if (s.review.lines.findIndex((o) => !o.skip && o.productId === l.productId) !== i) return "";
+    const x = compareToPo({ lines: s.review.lines.filter((o) => !o.skip) }, po).find((c) => c.productId === l.productId);
+    if (!x) return "";
+    const [tone, msg] = x.state === "ok" ? ["ok", "Matches the order"]
+      : x.state === "short" ? ["warn", `Part delivery: ${x.onDocket} of the ${x.outstanding} still to come. The order stays open for the rest.`]
+      : x.state === "over" ? ["warn", `More than ordered: ${x.onDocket} arrived, ${x.outstanding} were still to come`]
+      : x.state === "units" ? ["info", `Counted in single items: ${x.onDocket} is ${plural(x.outstanding, x.unit || "pack")} of ${x.packSize}`]
+      : x.state === "done" ? ["warn", "Already received in full on this order"] : ["", ""];
+    return msg ? `<span class="dkx-vs is-${tone}">${esc(msg)}</span>` : "";
+  }
+
   // extra = on the docket but not on the chosen order (still received, if staff want it)
   const lineHtml = (l, i, extra = false) => {
     const p = byId.get(l.productId);
@@ -152,13 +175,12 @@ export function mountDocketResult(el, { photo, photoUrl, result, products, staff
         <small>${esc(l.text)}${l.code ? ` · ${esc(l.code)}` : ""}${l.count > 1 ? ` · ${l.count} lines on the docket` : ""}${
           l.edited ? ' <em class="dk-edited">edited</em>' : ""}</small>
         ${flags.map(([t, m]) => `<span class="scan-flag is-${t}">${esc(m)}</span>`).join("")}
+        ${extra ? "" : vsHtml(l, i)}
         ${extra ? `<button type="button" class="scan-pat-btn dk-skip" data-dkskip="${i}">${l.skip ? "Receive this after all" : "Don't receive this"}</button>` : ""}
         ${s.fixing === i ? fixHtml(l, i) : ""}
       </div>
       ${l.skip ? "" : `<div class="dk-fields">
-        <label class="dk-f dk-f-qty"><span>Qty${l.unit ? ` <small>${esc(l.unit)}</small>` : ""}</span>
-          <input class="dk-input" type="number" min="0" max="9999" step="1" inputmode="numeric" data-dkq="${i}"
-            value="${l.qty}" aria-label="Quantity of ${esc(name)}" /></label>
+        <div class="dk-f dk-f-qty"><span>Qty${l.unit ? ` <small>${esc(l.unit)}</small>` : ""}</span>${qtyBox(i, l.qty, name)}</div>
         ${p && p.tracked ? `
         <label class="dk-f dk-f-batch"><span>${esc(batchName(p))}</span>
           <input class="dk-input" maxlength="40" autocapitalize="characters" autocomplete="off" data-dkb="${i}"
@@ -177,7 +199,7 @@ export function mountDocketResult(el, { photo, photoUrl, result, products, staff
     return { main: rows.filter(isOn), extra: rows.filter((x) => !isOn(x)) };
   };
 
-  const poHtml = (r) => {
+  const poHtml = (r, best = false) => {
     const po = r.po;
     const n = (po.lines || []).length;
     const docketProducts = s.review.lines.filter((l) => l.productId).length;
@@ -193,7 +215,8 @@ export function mountDocketResult(el, { photo, photoUrl, result, products, staff
     return `<label class="dk-po${po.id === s.poId ? " is-on" : ""}">
       <input type="radio" name="dk-po" value="${esc(po.id)}" data-dkpo${po.id === s.poId ? " checked" : ""} />
       <span class="dk-po-txt">
-        <span class="dk-po-title"><strong>${esc(po.number || "Purchase order")}</strong><span>${esc(poSupplier(po) || "No supplier")}</span></span>
+        <span class="dk-po-title"><strong>${esc(po.number || "Purchase order")}</strong><span>${esc(poSupplier(po) || "No supplier")}</span>${
+          best ? '<em class="dkx-best">Best match</em>' : ""}</span>
         ${ordered ? `<small class="dk-po-who">${esc(ordered)}</small>` : ""}
         ${sent ? `<small class="dk-po-who">${esc(sent)}</small>` : ""}
         <small>${esc(facts)}</small>
@@ -207,46 +230,50 @@ export function mountDocketResult(el, { photo, photoUrl, result, products, staff
     ? `<span>Next: check the items</span><small>${esc(po ? po.number || "this order" : "Choose the order first")}</small>`
     : `<span>Receive stock</span><small>${esc(po ? po.number || "this order" : "Choose an order")}</small>`);
 
-  function deliveryBody(po) {
-    const r = s.review;
+  // Which order: the best matches first, the rest behind "Show more"
+  function posBody(po) {
+    if (s.posError) return `<p class="scan-err">${esc(s.posError)}</p>`;
+    if (!s.ranked.length) return '<p class="dk-muted">There are no open purchase orders (sent or part received).</p>';
     const near = s.ranked.filter((x) => x.numberMatch || x.supplierMatch || x.hits);
-    const list = s.showAll || !near.length ? s.ranked : near;
-    const docketIds = new Set(r.lines.map((l) => l.productId).filter(Boolean));
+    const base = near.length ? near : s.ranked;
+    let list = s.showAll ? s.ranked : base.slice(0, 3);
+    const chosen = po && !list.some((x) => x.po.id === po.id) ? s.ranked.find((x) => x.po.id === po.id) : null;
+    if (chosen) list = [chosen, ...list];
+    const best = s.ranked[0].score > 0 ? s.ranked[0].po.id : "";
+    const more = s.ranked.length - list.length;
+    const docketIds = new Set(s.review.lines.map((l) => l.productId).filter(Boolean));
     const toCome = po ? (po.lines || []).filter((l) => l.productId && !docketIds.has(l.productId)) : [];
-    const lines = (() => {
-      if (!r.lines.length) return '<p class="scan-err">No product lines were read. Try a closer photo of the docket.</p>';
-      const { main, extra } = splitLines(po);
-      const tracked = r.lines.some((l) => (byId.get(l.productId) || {}).tracked);
-      return `
-        <h3 class="dk-h">${po ? "On the order" : "On the docket"} <small>${main.length}</small></h3>
-        ${main.length ? `<p class="dk-muted dk-hint">${tracked
-            ? "Check the quantities, and the batch and expiry where asked, against the docket. Fix anything misread."
-            : "Check the quantities against the docket and fix anything misread."}</p>
-          <div class="dk-list">${main.map(({ l, i }) => lineHtml(l, i)).join("")}</div>`
-          : `<p class="dk-muted">None of the docket's items are on ${esc(po.number || "this order")}. Check it's the right order.</p>`}
-        ${extra.length ? `
-          <h3 class="dk-h dk-h-extra">Extra items <small>${extra.length}</small></h3>
-          <p class="dk-muted dk-hint">These aren't on ${esc(po.number || "this order")}, but they came in the box. They're still received
-            into stock, and you choose Shelf or JT storage on the next screen. Tap “Don't receive this” for freight, samples
-            or anything you don't stock.</p>
-          <div class="dk-list dk-list-extra">${extra.map(({ l, i }) => lineHtml(l, i, true)).join("")}</div>` : ""}`;
-    })();
-    const waiting = po && splitLines(po).extra.some(({ l }) => !l.skip && !l.productId && l.qty > 0);
-    const posSec = `<h3 class="dk-h">${app ? "Which order is it?" : "Which purchase order is it for?"}</h3>
-      ${app ? '<p class="dk-muted dk-hint">The best match is picked for you. Tap another one if it\'s wrong.</p>' : ""}
-      ${s.posError ? `<p class="scan-err">${esc(s.posError)}</p>`
-        : !s.ranked.length ? '<p class="dk-muted">There are no open purchase orders (sent or part received).</p>'
-        : `<div class="dk-pos">${list.map(poHtml).join("")}</div>
-           ${list.length < s.ranked.length ? `<button type="button" class="scan-pat-btn dk-more" data-dk="all">Show all ${s.ranked.length} open orders</button>` : ""}`}
+    return `${app ? '<p class="dk-muted dk-hint">The best match is picked for you. Tap another one if it\'s wrong.</p>' : ""}
+      <div class="dk-pos">${list.map((x) => poHtml(x, x.po.id === best)).join("")}</div>
+      ${more > 0 ? `<button type="button" class="scan-pat-btn dk-more" data-dk="all">Show ${more} more open order${more === 1 ? "" : "s"}</button>`
+        : s.showAll && s.ranked.length > 3 ? '<button type="button" class="scan-pat-btn dk-more" data-dk="fewer">Show fewer</button>' : ""}
       ${toCome.length ? `<p class="dk-muted dk-tocome"><strong>Still to come on ${esc(po.number || "this order")}:</strong> ${toCome.map((l) =>
           esc(l.name || l.productName || (byId.get(l.productId) || {}).name || "a product")).join(", ")}</p>` : ""}`;
-    return app
-      ? `${posSec}<details class="dk-app-lines"${waiting ? " open" : ""}><summary>What the docket says (${r.lines.length} line${
-          r.lines.length === 1 ? "" : "s"})</summary>${lines}</details>
-        ${canRecv ? '<p class="dk-muted dk-hint">You check each item, its batch and expiry on the next screen.</p>' : ""}`
-      : `${lines}${posSec}`;
   }
 
+  // What the docket says: the lines on the order, then anything extra in the box
+  function linesBody(po) {
+    const r = s.review;
+    if (!r.lines.length) return '<p class="scan-err">No product lines were read. Try a closer photo of the docket.</p>';
+    const { main, extra } = splitLines(po);
+    const tracked = r.lines.some((l) => (byId.get(l.productId) || {}).tracked);
+    const html = `${main.length ? `<p class="dk-muted dk-hint">${tracked
+          ? "Check the quantities, and the batch and expiry where asked, against the docket. Fix anything misread."
+          : "Check the quantities against the docket and fix anything misread."}${po ? "" : " Choose the order to compare them with what was ordered."}</p>
+        <div class="dk-list">${main.map(({ l, i }) => lineHtml(l, i)).join("")}</div>`
+        : `<p class="dk-muted">None of the docket's items are on ${esc(po.number || "this order")}. Check it's the right order.</p>`}
+      ${extra.length ? `
+        <h3 class="dk-h dk-h-extra">Extra items <small>${extra.length}</small></h3>
+        <p class="dk-muted dk-hint">These aren't on ${esc(po.number || "this order")}, but they came in the box. They're still received
+          into stock, and you choose Shelf or JT storage on the next screen. Tap “Don't receive this” for freight, samples
+          or anything you don't stock.</p>
+        <div class="dk-list dk-list-extra">${extra.map(({ l, i }) => lineHtml(l, i, true)).join("")}</div>` : ""}`;
+    if (!app) return html;
+    const waiting = po && extra.some(({ l }) => !l.skip && !l.productId && l.qty > 0);
+    return `<details class="dk-app-lines"${waiting ? " open" : ""}><summary>${r.lines.length} line${r.lines.length === 1 ? "" : "s"} read from the docket</summary>${html}</details>
+      ${canRecv ? '<p class="dk-muted dk-hint">You check each item, its batch and expiry on the next screen.</p>' : ""}`;
+  }
+  
   /* ---------- Internal transfer: JT storage → Shelf ---------- */
 
   // Each docket line matched to a JT storage batch. Lines hitting the same batch share what's there.
@@ -321,9 +348,7 @@ export function mountDocketResult(el, { photo, photoUrl, result, products, staff
         ${s.fixing === i ? fixHtml(l, i) : ""}
       </div>
       ${l.skip ? "" : `<div class="dk-fields">
-        <label class="dk-f dk-f-qty"><span>Qty${p ? ` <small>${esc(unitPlural(p.stockUnit))}</small>` : ""}</span>
-          <input class="dk-input" type="number" min="0" max="9999" step="1" inputmode="numeric" data-dkq="${i}"
-            value="${l.qty}" aria-label="Quantity of ${esc(name)}" /></label>
+        <div class="dk-f dk-f-qty"><span>Qty${p ? ` <small>${esc(unitPlural(p.stockUnit))}</small>` : ""}</span>${qtyBox(i, l.qty, name)}</div>
         ${p && p.tracked && opts.length ? `<label class="dk-f dk-f-jt"><span>${esc(batchName(p))} in JT storage</span>
           <select class="dk-input" data-dkjt="${i}" aria-label="${esc(batchName(p))} in JT storage for ${esc(name)}">
             ${pl.lot ? "" : '<option value="" selected>Choose…</option>'}
@@ -350,8 +375,7 @@ export function mountDocketResult(el, { photo, photoUrl, result, products, staff
     const shown = new Set();
     const pids = new Set(plans.filter((x) => x.state === "ok").map((x) => x.p.id));
     const waiting = s.rels.filter((rl) => pids.has(rl.productId));
-    return `<h3 class="dk-h">From JT storage to the Shelf <small>${plans.filter((x) => x.state !== "skip").length}</small></h3>
-      <p class="dk-muted dk-hint">Each line is matched to the same batch in JT storage. Check the quantities and batches against the form.
+    return `<p class="dk-muted dk-hint">Each line is matched to the same batch in JT storage. Check the quantities and batches against the form.
         Nothing moves until you confirm.</p>
       <div class="dk-list">${plans.map((pl) => tLineHtml(pl, qw, shown)).join("")}</div>
       ${waiting.length ? `<p class="dk-muted dk-tocome"><strong>Waiting JT storage requests:</strong> ${waiting.map((w) =>
@@ -375,72 +399,145 @@ export function mountDocketResult(el, { photo, photoUrl, result, products, staff
     });
     const btn = el.querySelector('[data-dk="move"]');
     if (btn && !s.busy) { btn.innerHTML = moveLabel(plans); btn.disabled = !canMove(plans); }
+    refreshBar();
   }
 
   /* ---------- The screen ---------- */
 
-  const modeHtml = () => {
+  // The Dermedica form: a new delivery, or stock moved from JT storage to the Shelf
+  const showMode = () => s.review.formType === "dermedica" || s.mode === "transfer";
+  const modeBody = () => {
     const r = s.review;
-    if (r.formType !== "dermedica" && s.mode !== "transfer") return "";
     const ticked = r.transferType === "transfer" ? "every item came from Joanna's room (JT storage)"
       : r.transferType === "mixed" ? "some items came from Joanna's room. They're moved first, then the rest are received here"
       : r.transferType === "delivery" ? "New delivery from Supplier" : "";
     const btn = (m, label, sub) => `<button type="button" class="dk-mode-btn${s.mode === m ? " is-on" : ""}" data-dkmode="${m}"
       aria-pressed="${s.mode === m}"><strong>${label}</strong><small>${sub}</small></button>`;
-    return `<div class="dk-mode"><span class="lh-label">This form is</span>
-      <div class="dk-mode-btns">${btn("delivery", "New delivery", "Received against a purchase order")}${
-        btn("transfer", "Internal transfer", "JT storage → Shelf")}</div>
-      <small class="dk-muted">${ticked ? `On the form: ${esc(ticked)}. Change it here if that's wrong.`
-        : "Neither box looked ticked on the form. Choose one."}</small>
-    </div>`;
+    return `<div class="dk-mode-btns">${btn("delivery", "New delivery", "From a supplier, against an order")}${
+        btn("transfer", "Internal transfer", "JT storage to the Shelf")}</div>
+      <p class="dk-muted dkx-modenote">${ticked ? `On the form: ${esc(ticked)}. Change it here if that's wrong.`
+        : "Neither box looked ticked on the form. Choose one."}</p>`;
   };
+
+  // One step: a number (a tick once it's done), its title, then what goes in it
+  const stepHtml = (n, title, done, body, key = "") => `<section class="dkx-step${done ? " is-done" : ""}"${key ? ` data-step="${key}"` : ""}>
+      <header><span class="dkx-num" aria-hidden="true">${done ? TICK : n}</span><h3>${esc(title)}</h3></header>
+      ${body}
+    </section>`;
+
+  const whoBody = (people, transfer) => `<div class="dk-recv">
+        <label class="dk-field"><span class="lh-label">${transfer ? "Moved by" : "Received by"}</span>
+          <select class="dk-input" data-dkrecv>${people.map((p) =>
+            `<option value="${esc(p.id)}"${p.id === s.recvUid ? " selected" : ""}>${esc(p.name)}</option>`).join("")}</select>
+          ${s.review.receivedByText ? `<small class="dk-muted">Written on the form: “${esc(s.review.receivedByText)}”</small>` : ""}
+        </label>
+        <label class="dk-field"><span class="lh-label">Date and time</span>
+          <input type="datetime-local" class="dk-input" data-dkat value="${esc(s.recvAt)}" /></label>
+      </div>
+      <label class="dk-field dk-note"><span class="lh-label">Note (optional)</span>
+        <textarea class="dk-input" data-dknote rows="2" maxlength="1000" placeholder="e.g. 1 box damaged">${esc(s.note)}</textarea></label>`;
+
+  // Every line has its product, or has been set aside
+  const linesOk = () => s.review.lines.length > 0 && s.review.lines.every((l) => l.skip || !!byId.get(l.productId));
+
+  // The left side of the bottom bar: what will happen
+  function barSum(po, plans, transfer) {
+    let main, sub, warn = false;
+    if (transfer) {
+      const go = plans.filter((x) => x.state === "ok");
+      const bad = plans.filter((x) => x.state === "bad").length;
+      main = go.length ? `${plural(go.reduce((a, x) => a + x.l.qty, 0), "item")} to move to the Shelf` : "Nothing to move yet";
+      sub = bad ? `${bad} line${bad === 1 ? "" : "s"} to fix first` : "From JT storage";
+      warn = bad > 0;
+    } else {
+      const got = s.review.lines.filter((l) => !l.skip && l.productId && l.qty > 0);
+      const fix = s.review.lines.filter((l) => !l.skip && !l.productId && l.qty > 0).length;
+      const forTeam = app && !canRecv;
+      main = got.length ? `${plural(got.length, "product")}, ${plural(got.reduce((a, l) => a + l.qty, 0), "item")} on the docket` : "Nothing to receive yet";
+      sub = !po ? (forTeam ? "Saved for the ordering team to receive" : "Choose the order first")
+        : fix ? `${fix} line${fix === 1 ? "" : "s"} to fix first` : `Against ${po.number || "the chosen order"}`;
+      warn = (!po && !forTeam) || fix > 0;
+    }
+    return `<div class="dkx-bar-sum" data-role="barsum"><strong>${esc(main)}</strong><small${warn ? ' class="is-warn"' : ""}>${esc(sub)}</small></div>`;
+  }
 
   function draw() {
     const r = s.review;
     const transfer = s.mode === "transfer";
     const po = transfer ? null : selected();
-    const supplier = (po && poSupplier(po)) || r.supplier || "Supplier not read";
+    const supplier = (po && poSupplier(po)) || r.supplier || "";
     const people = s.people.length ? s.people : [{ id: myUid, name: (staff && staff.name) || "Me" }];
-    const sub = [r.docketNumber && `Docket ${r.docketNumber}`, r.docketDate && niceDate(r.docketDate),
-      r.poNumber && `Their ref ${r.poNumber}`].filter(Boolean).join(" · ");
     const plans = transfer ? transferPlans() : null;
+    const sub = transfer ? "Stock moved from JT storage to the Shelf"
+      : [supplier || "Supplier not read", r.docketNumber && `Docket ${r.docketNumber}`].filter(Boolean).join(" · ");
+    const facts = [["Supplier", r.supplier], ["Docket number", r.docketNumber], ["Dated", niceDate(r.docketDate)],
+      ["Their reference", r.poNumber], ["Signed by", r.receivedByText && `“${r.receivedByText}”`]]
+      .filter(([k, v]) => v || ["Supplier", "Docket number", "Dated"].includes(k));
 
-    el.innerHTML = `
-      <div class="scan-res-head">
-        <button type="button" class="scan-thumb" data-dk="big" aria-label="Show the photo larger"><img src="${photoUrl}" alt="" /></button>
-        <div><strong>${esc(transfer ? "Internal transfer" : supplier)}</strong>
-          <small>${esc(transfer ? "JT storage → Shelf" : sub || "Docket number not read")}</small>
-          ${!transfer && po && r.supplier && r.supplier !== supplier ? `<small>Read as “${esc(r.supplier)}”</small>` : ""}</div>
+    let n = 0;
+    const steps = [];
+    if (showMode()) steps.push(stepHtml(++n, "What is this?", true, modeBody()));
+    if (transfer) steps.push(stepHtml(++n, "Check what moves", canMove(plans), transferBody()));
+    else {
+      steps.push(stepHtml(++n, app ? "Which order is it?" : "Which order is it for?", !!po, posBody(po), "order"));
+      steps.push(stepHtml(++n, app ? "What the docket says" : "Check what arrived", !!po && linesOk(), linesBody(po)));
+    }
+    steps.push(stepHtml(++n, transfer ? "Who moved it?" : "Who received it?", !!s.recvUid, whoBody(people, transfer)));
+
+    el.innerHTML = `<div class="dkx">
+      <div class="dkx-head">
+        <div><h2>${transfer ? "Internal transfer" : "Receive a delivery"}</h2>
+          <p>${esc(sub)}${!transfer && po && r.supplier && r.supplier !== supplier ? ` · read as “${esc(r.supplier)}”` : ""}</p></div>
         ${transfer ? '<span class="scan-chip is-ok">From JT storage</span>'
-          : `<span class="scan-chip ${po ? "is-ok" : "is-warn"}">${po ? esc(po.number || "Order linked") : "No order linked"}</span>`}
+          : `<span class="scan-chip ${po ? "is-ok" : "is-warn"}">${po ? esc(po.number || "Order linked") : "Choose the order"}</span>`}
       </div>
-      <div class="scan-big" data-role="dkbig"${s.big ? "" : " hidden"}><img src="${photoUrl}" alt="The docket" /></div>
-
-      ${modeHtml()}
-
-      <div class="dk-recv">
-        <label class="dk-field"><span class="lh-label">${transfer ? "Moved by" : "Received by"}</span>
-          <select class="dk-input" data-dkrecv>${people.map((p) =>
-            `<option value="${esc(p.id)}"${p.id === s.recvUid ? " selected" : ""}>${esc(p.name)}</option>`).join("")}</select>
-          ${r.receivedByText ? `<small class="dk-muted">Written on the form: “${esc(r.receivedByText)}”</small>` : ""}
-        </label>
-        <label class="dk-field"><span class="lh-label">Date and time</span>
-          <input type="datetime-local" class="dk-input" data-dkat value="${esc(s.recvAt)}" /></label>
+      <div class="dkx-grid">
+        <aside class="dkx-doc">
+          ${photoUrl ? `<button type="button" class="dkx-photo" data-dk="big" aria-label="Show the docket larger">
+              <img src="${esc(photoUrl)}" alt="" /><span class="dkx-zoom">Tap to zoom</span></button>`
+            : '<div class="dkx-photo is-none">No photo saved</div>'}
+          <div class="dkx-read"><p class="dkx-doc-h">Read from the docket</p>
+            <dl class="dkx-facts">${facts.map(([k, v]) => `<dt>${esc(k)}</dt><dd${v ? "" : ' class="is-none"'}>${esc(v || "Not read")}</dd>`).join("")}</dl></div>
+        </aside>
+        <div class="dkx-steps">${steps.join("")}</div>
       </div>
-
-      ${transfer ? transferBody() : deliveryBody(po)}
-
-      <label class="dk-field dk-note"><span class="lh-label">Note (optional)</span>
-        <textarea class="dk-input" data-dknote rows="2" maxlength="1000" placeholder="e.g. 1 box damaged">${esc(s.note)}</textarea></label>
-      <div class="dk-acts">
-        <button type="button" class="lh-btn" data-dk="again">Scan again</button>
-        <button type="button" class="lh-btn${app && !canRecv && !transfer ? " is-primary" : ""}" data-dk="save">${saveLabel()}</button>
-        ${transfer
-          ? `<button type="button" class="lh-btn is-primary dk-receive" data-dk="move"${canMove(plans) ? "" : " disabled"}>${moveLabel(plans)}</button>`
-          : app && !canRecv ? ""
-          : `<button type="button" class="lh-btn is-primary dk-receive" data-dk="receive"${po ? "" : " disabled"}>${receiveLabel(po)}</button>`}
-      </div>`;
+      <div class="dkx-bar">${barSum(po, plans, transfer)}
+        <div class="dkx-bar-acts">
+          <button type="button" class="lh-btn is-quiet" data-dk="again">${existing ? "Back to Dockets" : "Scan again"}</button>
+          <button type="button" class="lh-btn${app && !canRecv && !transfer ? " is-primary" : ""}" data-dk="save">${saveLabel()}</button>
+          ${transfer
+            ? `<button type="button" class="lh-btn is-primary dk-receive" data-dk="move"${canMove(plans) ? "" : " disabled"}>${moveLabel(plans)}</button>`
+            : app && !canRecv ? ""
+            : `<button type="button" class="lh-btn is-primary dk-receive" data-dk="receive">${receiveLabel(po)}</button>`}
+        </div>
+      </div>
+    </div>`;
   }
+
+  // Typing a number: the bottom bar keeps up without redrawing the boxes
+  function refreshBar() {
+    const b = el.querySelector('[data-role="barsum"]');
+    if (!b) return;
+    const transfer = s.mode === "transfer";
+    b.outerHTML = barSum(transfer ? null : selected(), transfer ? transferPlans() : null, transfer);
+  }
+
+  // The docket photo, full screen: tap the photo for its full size, tap outside or press Escape to close
+  function openZoom() {
+    if (!photoUrl) return;
+    const z = document.createElement("div");
+    z.className = "dkx-zoomview";
+    z.setAttribute("role", "dialog");
+    z.setAttribute("aria-label", "The docket");
+    z.innerHTML = `<img src="${esc(photoUrl)}" alt="The docket" /><button type="button" class="dkx-zoom-x" aria-label="Close">×</button>`;
+    const onKey = (e) => { if (e.key === "Escape") close(); };
+    const close = () => { z.remove(); document.removeEventListener("keydown", onKey); };
+    z.addEventListener("click", (e) => { if (e.target.tagName === "IMG") z.classList.toggle("is-full"); else close(); });
+    document.addEventListener("keydown", onKey);
+    document.body.appendChild(z);
+    z.querySelector(".dkx-zoom-x").focus();
+  }
+
 
   /* ---------- Saving ---------- */
 
@@ -486,7 +583,15 @@ export function mountDocketResult(el, { photo, photoUrl, result, products, staff
   async function save(receive, btn) {
     if (s.busy) return;
     const po = s.mode === "transfer" ? null : selected();
-    if (receive && !po) return;
+    if (receive && !po) {   // the button stays on: it says what's missing and takes them there
+      showToast("Choose the order first.");
+      const st = el.querySelector('[data-step="order"]');
+      if (st) {
+        st.scrollIntoView({ behavior: "smooth", block: "center" });
+        st.classList.remove("is-flash"); void st.offsetWidth; st.classList.add("is-flash");
+      }
+      return;
+    }
     if (!receive && s.scanId && !existing) { showToast("Docket saved."); onAgain(); return; }
     if (receive) {
       const waiting = splitLines(po).extra.filter(({ l }) => !l.skip && !l.productId && l.qty > 0);
@@ -620,6 +725,18 @@ export function mountDocketResult(el, { photo, photoUrl, result, products, staff
       draw();
       return;
     }
+    const stp = e.target.closest("[data-dkstep]");
+    if (stp) {
+      const i = Number(stp.dataset.dkstep);
+      const l = s.review.lines[i];
+      if (!l) return;
+      l.qty = Math.min(9999, Math.max(0, (Number(l.qty) || 0) + Number(stp.dataset.d)));
+      l.edited = true;
+      const inp = el.querySelector(`[data-dkq="${i}"]`);
+      if (inp) inp.value = l.qty;
+      afterQty();
+      return;
+    }
     const sk = e.target.closest("[data-dkskip]");
     if (sk) { const l = s.review.lines[Number(sk.dataset.dkskip)]; if (l) { l.skip = !l.skip; draw(); } return; }
     const fx = e.target.closest("[data-dkfix]");
@@ -627,8 +744,9 @@ export function mountDocketResult(el, { photo, photoUrl, result, products, staff
     const b = e.target.closest("[data-dk]");
     if (!b) return;
     const act = b.dataset.dk;
-    if (act === "big") { s.big = !s.big; const big = el.querySelector('[data-role="dkbig"]'); if (big) big.hidden = !s.big; }
+    if (act === "big") openZoom();
     else if (act === "all") { s.showAll = true; draw(); }
+    else if (act === "fewer") { s.showAll = false; draw(); }
     else if (act === "again") onAgain();
     else if (act === "save") save(false, b);
     else if (act === "receive") save(true, b);
@@ -647,6 +765,13 @@ export function mountDocketResult(el, { photo, photoUrl, result, products, staff
     rowEl.querySelector(".dk-main").replaceWith(fresh.querySelector(".dk-main"));
   }
 
+  // A quantity changed: every line's "against the order" note and the bottom bar update
+  function afterQty() {
+    if (s.mode === "transfer") { refreshTransfer(); return; }
+    s.review.lines.forEach((_, k) => refreshLine(k));
+    refreshBar();
+  }
+
   el.addEventListener("input", (e) => {
     const t = e.target;
     if (t.dataset.dknote !== undefined) { s.note = t.value; return; }
@@ -657,7 +782,9 @@ export function mountDocketResult(el, { photo, photoUrl, result, products, staff
     else if (t.dataset.dkb !== undefined) l.batch = t.value.trim().toUpperCase().slice(0, 40);
     else if (/^\d{4}-\d{2}-\d{2}$/.test(t.value) || t.value === "") l.expiry = t.value;
     l.edited = true;
-    if (s.mode === "transfer") refreshTransfer(); else refreshLine(Number(i));
+    if (t.dataset.dkq !== undefined) afterQty();
+    else if (s.mode === "transfer") refreshTransfer();
+    else refreshLine(Number(i));
   });
 
   el.addEventListener("change", (e) => {
