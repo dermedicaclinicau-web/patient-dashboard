@@ -92,8 +92,8 @@ export async function mountScanInbox(container, { param = "", staff = null } = {
     } catch (err) {
       console.error("Scan Inbox not loaded:", err);
       if (!root.isConnected) return;
-      st.error = err && /FORBIDDEN/.test(String(err.message || err)) ? "Ask an Admin to tick a Scan Inbox box for you in Staff."
-        : "Couldn't load the Scan Inbox. Check your connection.";
+      st.error = err && /FORBIDDEN/.test(String(err.message || err)) ? "Ask an Admin to tick a ScanSnap box for you in Staff."
+        : "Couldn't load ScanSnap. Check your connection.";
       render();
     }
   }
@@ -140,8 +140,8 @@ export async function mountScanInbox(container, { param = "", staff = null } = {
       ${st.error ? `<div class="si-note is-bad">${esc(st.error)}</div>` : ""}
       ${d && d.lastError && (canFile || admin) ? `<div class="si-note is-warn">The last check stopped with a problem: ${esc(d.lastError.split("|")[1] || d.lastError)}. ${
         admin ? "Apps Script → Executions has the details." : "Let an Admin know."}</div>` : ""}
-      ${d && !d.on ? `<div class="si-off"><strong>The Scan Inbox isn't switched on yet.</strong>
-        <span>Once it is, every sheet scanned on the ScanSnap is read and filed here by itself. Scans from before then stay in Paper records.</span>
+      ${d && !d.on ? `<div class="si-off"><strong>ScanSnap isn't switched on yet.</strong>
+        <span>Once it is, every sheet scanned on the ScanSnap scanner is read and filed here by itself. Scans from before then stay in Paper records.</span>
         ${admin ? '<button type="button" class="si-primary" data-act="settings">Switch it on</button>' : "<span>Ask an Admin to switch it on.</span>"}</div>` : ""}
       ${d ? `
       <p class="si-sec">Needs you</p>
@@ -186,7 +186,7 @@ export async function mountScanInbox(container, { param = "", staff = null } = {
     if (!list.length) {
       const msg = st.tab === "mine" ? ["All clear", "There's nothing for you to file."]
         : st.tab === "all" ? ["All clear", "Every scan has been filed."]
-        : st.day === todayKey() ? ["Nothing scanned yet today", "Scans show up here about a minute after the ScanSnap saves them."]
+        : st.day === todayKey() ? ["Nothing scanned yet today", "Scans show up here about a minute after the ScanSnap scanner saves them."]
         : ["Nothing scanned that day", ""];
       return `<div class="si-empty">${IC.inbox}<strong>${msg[0]}</strong>${msg[1] ? `<span>${msg[1]}</span>` : ""}</div>`;
     }
@@ -397,7 +397,7 @@ export async function mountScanInbox(container, { param = "", staff = null } = {
       try {
         const r = await api("checkNow");
         if (r.recent) showToast("It was checked a moment ago.");
-        else if (r.off) showToast("The Scan Inbox isn't switched on.");
+        else if (r.off) showToast("ScanSnap isn't switched on.");
         else if (r.busy) showToast("It's checking right now. Give it a minute.");
         else showToast([r.added ? `${plural(r.added, "new scan")} found` : "No new scans", r.read ? `${r.read} read` : "",
           r.waiting ? `${r.waiting} still waiting, read over the next few minutes` : ""].filter(Boolean).join(" · "));
@@ -499,7 +499,7 @@ function openScan(it, { canFile, onDone, types = [] }) {
         ${it.help ? `<span>Help asked: “${esc(it.help)}”</span>` : ""}${it.assignedToName ? `<span>With ${esc(it.assignedToName)}</span>` : ""}</div></div>` : "";
     const readBox = `<details class="si-read" ${it.status === "needs" ? "open" : ""}><summary>What the portal read</summary>${readHtml(it.read)}</details>`;
     const hist = (it.history || []).length ? `<details class="si-read"><summary>History</summary><ul class="si-ul">${it.history.slice().reverse().map((h) =>
-      `<li>${esc(h.what)}<br><small>${esc(h.by)} · ${esc(fmtDay(dayOfIso(h.at)))} ${esc(fmtTime(h.at))}</small></li>`).join("")}</ul></details>` : "";
+      `<li>${esc(h.what)}<br><small>${esc(h.by === "Scan Inbox" ? "ScanSnap" : h.by)} · ${esc(fmtDay(dayOfIso(h.at)))} ${esc(fmtTime(h.at))}</small></li>`).join("")}</ul></details>` : "";
     const putBack = canFile ? '<button type="button" class="si-ghost" data-a="undo">Put it back to file again</button>' : "";
 
     if (it.status === "reading") {
@@ -774,7 +774,7 @@ async function openSettings(onDone) {
     </div></div>`;
   const dlg = document.createElement("dialog");
   dlg.className = "si si-dlg si-set";
-  dlg.innerHTML = `<div class="si-dlg-h"><div><h3>Scan Inbox settings</h3><p>Only Admins see these.</p></div>
+  dlg.innerHTML = `<div class="si-dlg-h"><div><h3>ScanSnap settings</h3><p>Only Admins see these.</p></div>
       <button type="button" class="si-icon" data-x aria-label="Close">${IC.x}</button></div>
     <div class="si-set-b">
       <label class="si-switch"><input type="checkbox" data-s="on" ${cur.on ? "checked" : ""}><span class="si-sw"></span><span><strong>Switched on</strong><small>Read and file new scans from the ScanSnap</small></span></label>
@@ -811,7 +811,7 @@ async function openSettings(onDone) {
     const q = (k) => dlg.querySelector(`[data-s="${k}"]`);
     const start = q("start").value;
     if (start && start !== startKey && startKey && !(await confirmDialog({ title: "Change the start date?",
-      message: "Scans move between Paper records and the Scan Inbox to match the new date. Anything already filed stays filed.",
+      message: "Scans move between Paper records and ScanSnap to match the new date. Anything already filed stays filed.",
       confirmLabel: "Change it", tone: "warning" }))) return;
     sv.disabled = true; sv.textContent = "Saving…";
     try {
@@ -897,7 +897,7 @@ async function openTest() {
         ? ` · booked ${esc(fmtDay(s.date))}${s.time ? ` ${esc(s.time)}` : ""}${s.staff ? ` with ${esc(s.staff)}` : ""}` : " · no booking that day"}${
         s.patientId ? "" : ' · <em class="si-warn">not linked to a patient</em>'}</li>`).join("")}</ul>` : "";
     const meta = [x.ms && `Read in ${(x.ms / 1000).toFixed(1)} s`, x.ai && `with ${aiName(x.ai)}`,
-      x.live && `In the live Scan Inbox: ${LIVE[x.live] || x.live}`].filter(Boolean).join(" · ");
+      x.live && `Live in ScanSnap: ${LIVE[x.live] || x.live}`].filter(Boolean).join(" · ");
     return `<div class="si-tdet">${banner}${sugg}
       <details class="si-read" open><summary>What it read</summary>${readHtml(x.read)}</details>
       <div class="si-tmeta"><span>${esc(meta)}</span>${drive}</div></div>`;
@@ -950,7 +950,7 @@ async function openTest() {
           : `<button type="button" class="si-primary sm" data-ta="start" ${t.busy ? "disabled" : ""}>${t.busy ? "Finding the scans…" : "Run test"}</button>
              ${k.queued ? '<button type="button" class="si-ghost" data-ta="carry">Carry on</button>' : ""}
              ${has ? '<button type="button" class="si-ghost" data-ta="clear">Clear results</button>' : ""}`}</div>
-        <p class="si-hint">Uses the same reading and matching as the live Scan Inbox, with its current settings. About 4 scans a minute, and each one is a real AI read. Scans already sorted in Paper records are skipped.</p>
+        <p class="si-hint">Uses the same reading and matching as ScanSnap, with its current settings. About 4 scans a minute, and each one is a real AI read. Scans already sorted in Paper records are skipped.</p>
       </div>
       ${summaryHtml()}
       ${has ? `<div class="si-list">${rows().map(rowHtml).join("")}</div>`

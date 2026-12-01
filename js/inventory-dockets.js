@@ -87,7 +87,7 @@ export async function renderDockets(body, { canScanInbox = false } = {}) {
     if (drive.err) {
       console.error("Dockets not loaded:", drive.err);
       st.err = /FORBIDDEN/.test(String((drive.err && drive.err.message) || drive.err))
-        ? "Ask an Admin to check your Inventory access in Staff." : "Couldn't load the Scan Inbox dockets. Check your connection and try again.";
+        ? "Ask an Admin to check your Inventory access in Staff." : "Couldn't load the ScanSnap dockets. Check your connection and try again.";
     } else if (drive.res && drive.res.problem) st.err = drive.res.problem;
     else { st.data = drive.res; st.err = ""; }
     draw();
@@ -173,7 +173,7 @@ export async function renderDockets(body, { canScanInbox = false } = {}) {
     box.querySelector('[data-dk-role="count"]').textContent =
       `${list.length} of ${st.status === "deleted" ? all().filter((d) => d.deleted).length : all().filter((d) => !d.deleted).length}`;
     el.innerHTML = list.length ? `<div class="dk-list">${list.map(rowHtml).join("")}</div>`
-      : `<div class="tm-empty">${all().length ? "No dockets match." : "No dockets kept yet. They show here once the Scan Inbox keeps one."}</div>`;
+      : `<div class="tm-empty">${all().length ? "No dockets match." : "No dockets kept yet. They show here once ScanSnap keeps one."}</div>`;
     loadThumbs();
   }
 
@@ -181,8 +181,8 @@ export async function renderDockets(body, { canScanInbox = false } = {}) {
     if (!box.isConnected) return;
     if (st.err && !st.data && !st.scans.length) { box.innerHTML = `<div class="tm-empty is-error">${esc(st.err)}</div>`; return; }
     if (!kinds().length) {
-      box.innerHTML = `<div class="tm-empty"><strong>No dockets here yet.</strong><br>In the Scan Inbox, keep delivery dockets as their own kind of scan.
-        Then an Admin turns on <strong>Show in Inventory → Dockets</strong> for that kind in Scan Inbox → Settings.</div>`;
+      box.innerHTML = `<div class="tm-empty"><strong>No dockets here yet.</strong><br>In ScanSnap, keep delivery dockets as their own kind of scan.
+        Then an Admin turns on <strong>Show in Inventory → Dockets</strong> for that kind in ScanSnap → Settings.</div>`;
       return;
     }
     const months = [...new Set(all().map((d) => dayOf(d).slice(0, 7)).filter(Boolean))].sort().reverse();
@@ -190,8 +190,8 @@ export async function renderDockets(body, { canScanInbox = false } = {}) {
     const inGroup = (g) => all().filter((d) => (docketState(d, st.pos) || [])[2] === g).length;
     const nWait = inGroup("wait"), nDone = inGroup("done"), nDel = inGroup("deleted");
     box.innerHTML = `
-      ${waiting ? `<div class="dk-wait"><span><strong>${waiting}</strong> ${waiting === 1 ? "docket is" : "dockets are"} waiting in the Scan Inbox to be checked.</span>
-        ${canScanInbox ? '<a href="#/scan-inbox/all">Open the Scan Inbox</a>' : "<span>They show here once someone keeps them.</span>"}</div>` : ""}
+      ${waiting ? `<div class="dk-wait"><span><strong>${waiting}</strong> ${waiting === 1 ? "docket is" : "dockets are"} waiting in ScanSnap to be checked.</span>
+        ${canScanInbox ? '<a href="#/scan-inbox/all">Open ScanSnap</a>' : "<span>They show here once someone keeps them.</span>"}</div>` : ""}
       ${nWait && st.status !== "wait" ? `<div class="dk-wait"><span><strong>${nWait}</strong> scanned docket${nWait === 1 ? " is" : "s are"}
         waiting to be received.</span><button type="button" class="rc-link" data-dk-status="wait">Show ${nWait === 1 ? "it" : "them"}</button></div>` : ""}
       ${st.scanErr ? `<div class="dk-wait"><span>${esc(st.scanErr)}</span></div>` : ""}
