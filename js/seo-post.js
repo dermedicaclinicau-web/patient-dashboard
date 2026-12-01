@@ -1345,7 +1345,7 @@ export async function openPostEditor(opts = {}) {
   const PAL = [["h", "Heading"], ["p", "Text"], ["list", "List"], ["quote", "Quote"], ["img", "Image"], ["media", "Image and text"],
     ["cols", "Columns"], ["btn", "Button"], ["faq", "FAQ"], ["hr", "Divider"]];
   const PALN = Object.fromEntries(PAL);
-  const GROUPS = [["Text", ["h", "p", "list", "quote"]], ["Media", ["img", "media"]], ["Layout", ["cols", "btn", "faq", "hr"]]];
+  const PAL_GROUPS = [["Text", ["h", "p", "list", "quote"]], ["Media", ["img", "media"]], ["Layout", ["cols", "btn", "faq", "hr"]]];
   const WIDE = new Set(["media", "cols", "btn", "faq"]);
   const NEW = { h: "<h2><br></h2>", p: "<p><br></p>", list: "<ul><li><br></li></ul>", quote: "<blockquote><p><br></p></blockquote>", hr: "<hr>" };
   const KIND = { H2: "Heading", H3: "Subheading", H4: "Subheading", P: "Text", UL: "List", OL: "Numbered list", BLOCKQUOTE: "Quote", FIGURE: "Image", HR: "Divider" };
@@ -1371,7 +1371,7 @@ export async function openPostEditor(opts = {}) {
 
   function drawPal() {
     const s = simple();
-    $("pal").innerHTML = `<div class="bb-pal-in">${GROUPS.map(([g, ks]) => `<div class="bb-gh">${g}</div><div class="bb-tiles">${ks.map((k) => {
+    $("pal").innerHTML = `<div class="bb-pal-in">${PAL_GROUPS.map(([g, ks]) => `<div class="bb-gh">${g}</div><div class="bb-tiles">${ks.map((k) => {
       const off = s && WIDE.has(k);
       return `<div class="bb-tile${off ? " is-off" : ""}" role="button" tabindex="0" data-add="${k}"${off ? ' aria-disabled="true"' : ' draggable="true"'}
         title="${off ? "On pages that copy a design, add sections like this in Design" : "Drag into the page, or click to add it after the line you're on"}">${svg(k, 20)}<span>${esc(PALN[k])}</span></div>`;

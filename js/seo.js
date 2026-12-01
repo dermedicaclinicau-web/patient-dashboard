@@ -11,7 +11,7 @@ import { renderAdvisor } from "./seo-advisor.js";
 import { drillHtml, loadWindows } from "./seo-drill.js";
 import { compareHtml } from "./seo-compare.js";
 import { mountSeoSite } from "./seo-site.js";
-import { mountNewContent } from "./seo-post.js?v=2";
+import { mountNewContent } from "./seo-post.js?v=6";
 import { priorityCardHtml, panelPriorityHtml, starHtml, toggleStar, savePriorityDetails, isPriorityPath, prToast, priorityRows } from "./seo-priority.js";
 import { renderAds, clearAds, loadAds, adsPageHtml, peekAds, adsTotals } from "./seo-ads.js";
 import { loadLeads, peekLeads, clearLeads, leadsPageHtml, leadsTotals, leadsByPage, leadsNoPage, leadsRevenue, money } from "./seo-leads.js?v=3";
