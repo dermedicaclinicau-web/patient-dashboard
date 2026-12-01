@@ -1,12 +1,13 @@
-import { db } from "./firebase-config.js";
-import { collection, query, where, getDocs, FieldPath }
+import { db, auth } from "./firebase-config.js";
+import { collection, query, where, getDocs, FieldPath, doc, getDoc, setDoc, serverTimestamp }
   from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
 import { nameVariants, parseRecordDate } from "./transcripts.js";
 import { listSubmissionsForPatient } from "./form-submissions.js";
 import { patientIds } from "./patients.js";
 import { cachedRead } from "./page-cache.js";
 
-// Order = display order. First match wins, so more specific patterns come first.
+// The built-in groups. Their words are matched in this order (first match wins, so more specific patterns come first).
+// Names, colours, the order on the patient's page and new groups come from Form Builder → Edit groups (see below).
 export const CATEGORIES = [
   { key: "wr", title: "Wrinkle Relaxer", color: "#f59e0b",
     match: /wrinkle|relaxer|\bwr\b|anti[\s-]?wrinkle|hyperhidrosis|dysport|botox/i },
@@ -24,10 +25,95 @@ export const CATEGORIES = [
     match: /body|sculpt/i },
 ];
 export const OTHER_CATEGORY = { key: "other", title: "Other", color: "#94a3b8" };
-const GROUP_KEYS = [...CATEGORIES.map((c) => c.key), "other"];
 
+/* ---------- Treatment groups: names, colours, order and new groups (Form Builder → Edit groups) ---------- */
+// Saved in form_settings/groups. CATEGORIES and OTHER_CATEGORY are updated in place once loaded, so every page that
+// imports them shows the new names. Keys never change, so saved forms follow a rename.
+const BUILTIN = CATEGORIES.map((c) => ({ ...c }));   // as shipped: their words, matched in this order
+const BASE_OTHER = { ...OTHER_CATEGORY };
+export const GROUP_KEY_RE = new RegExp(`^(${[...BUILTIN.map((c) => c.key), "other"].join("|")}|g_[a-z0-9]{6,16})$`);
+export const isGroupKey = (k) => GROUP_KEY_RE.test(String(k || ""));
+export const groupKeys = () => [...CATEGORIES.map((c) => c.key), "other"];
+export const newGroupKey = () => `g_${Math.random().toString(36).slice(2, 10).padEnd(8, "0")}`;
+const okColor = (c) => (/^#[0-9a-f]{6}$/i.test(String(c || "")) ? String(c).toLowerCase() : "");
+const cleanTitle = (s) => String(s || "").replace(/\s+/g, " ").trim().slice(0, 60);
+const cleanWords = (w) => [...new Set((Array.isArray(w) ? w : String(w || "").split(","))
+  .map((x) => String(x || "").toLowerCase().replace(/\s+/g, " ").trim().slice(0, 30)).filter((x) => x.length >= 2))].slice(0, 12);
+const NEVER = /(?!)/;
+const wordsRe = (words) => (words.length
+  ? new RegExp(`(^|[^a-z0-9])(${words.map((x) => x.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|")})`, "i") : NEVER);
+let removedGroups = [];   // groups added and then removed: kept so they can be brought back
+
+function applyGroups(d) {
+  const list = Array.isArray(d && d.list) ? d.list.filter((x) => x && isGroupKey(x.key)) : [];
+  const by = new Map(list.map((x) => [x.key, x]));
+  const out = [], seen = new Set();
+  const add = (key) => {
+    if (seen.has(key) || key === "other") return;
+    const o = by.get(key) || {};
+    const base = BUILTIN.find((b) => b.key === key);
+    if (!base && (o.removed === true || !cleanTitle(o.title))) return;
+    seen.add(key);
+    const words = base ? [] : cleanWords(o.words);
+    out.push({ key, title: cleanTitle(o.title) || base.title, color: okColor(o.color) || (base ? base.color : BASE_OTHER.color),
+      match: base ? base.match : wordsRe(words), words, custom: !base });
+  };
+  list.forEach((x) => add(x.key));
+  BUILTIN.forEach((b) => add(b.key));   // a built-in group missing from the saved list keeps a place at the end
+  CATEGORIES.splice(0, CATEGORIES.length, ...out);
+  const o = by.get("other") || {};
+  OTHER_CATEGORY.title = cleanTitle(o.title) || BASE_OTHER.title;
+  OTHER_CATEGORY.color = okColor(o.color) || BASE_OTHER.color;
+  removedGroups = list.filter((x) => x.removed === true && !BUILTIN.some((b) => b.key === x.key) && cleanTitle(x.title))
+    .map((x) => ({ key: x.key, title: cleanTitle(x.title), color: okColor(x.color) || BASE_OTHER.color, words: cleanWords(x.words) }));
+}
+
+let groupsP = null;
+// Loads the saved groups once per visit. A problem here keeps the built-in names.
+export function loadGroups({ force = false } = {}) {
+  if (!force && groupsP) return groupsP;
+  groupsP = getDoc(doc(db, "form_settings", "groups"))
+    .then((s) => { applyGroups(s.exists() ? s.data() : null); return CATEGORIES; })
+    .catch((err) => { console.warn("Treatment groups not loaded:", err); groupsP = null; return CATEGORIES; });
+  return groupsP;
+}
+
+// Every group as Edit groups shows it: in order, then Other, then any removed
+export function groupSettings() {
+  return [
+    ...CATEGORIES.map((c) => ({ key: c.key, title: c.title, color: c.color, words: [...(c.words || [])], custom: !!c.custom, removed: false })),
+    { key: "other", title: OTHER_CATEGORY.title, color: OTHER_CATEGORY.color, words: [], custom: false, removed: false },
+    ...removedGroups.map((g) => ({ ...g, words: [...g.words], custom: true, removed: true })),
+  ];
+}
+
+export async function saveGroups(list, staff) {
+  const uid = auth.currentUser && auth.currentUser.uid;
+  if (!uid) throw new Error("Your session has ended. Log in again.");
+  const seen = new Set();
+  const clean = (Array.isArray(list) ? list : [])
+    .filter((g) => g && isGroupKey(g.key) && !seen.has(g.key) && seen.add(g.key))
+    .slice(0, 60)
+    .map((g) => ({
+      key: g.key, title: cleanTitle(g.title), color: okColor(g.color) || BASE_OTHER.color,
+      words: g.key.startsWith("g_") ? cleanWords(g.words) : [],
+      removed: g.removed === true && g.key.startsWith("g_"),
+    }))
+    .filter((g) => g.title || !g.key.startsWith("g_"));
+  await setDoc(doc(db, "form_settings", "groups"), {
+    list: clean, updatedAt: serverTimestamp(), updatedBy: String((staff && staff.name) || "").slice(0, 120), updatedByUid: uid,
+  });
+  applyGroups({ list: clean });
+  groupsP = Promise.resolve(CATEGORIES);
+  return CATEGORIES;
+}
+
+// Which group a name belongs to: groups added in Form Builder (by their words) first, then the built-in ones
 export function categorize(text) {
-  const cat = CATEGORIES.find((c) => c.match.test(String(text || "")));
+  const s = String(text || "");
+  const own = CATEGORIES.find((c) => c.custom && c.match.test(s));
+  if (own) return own.key;
+  const cat = BUILTIN.find((c) => c.match.test(s));
   return cat ? cat.key : "other";
 }
 
@@ -109,7 +195,7 @@ export async function categoryFixes(ids) {
 // A corrected category wins over the one guessed from the record's name
 export function fixedCat(fixes, kind, id, title) {
   const f = fixes.get(`${kind}__${id}`);
-  if (!f || !GROUP_KEYS.includes(f.group)) return { category: categorize(title), catFix: null };
+  if (!f || !groupKeys().includes(f.group)) return { category: categorize(title), catFix: null };
   const ch = Array.isArray(f.changes) ? f.changes[f.changes.length - 1] : null;
   return { category: f.group, catFix: ch ? { from: String(ch.from || ""), by: String(ch.by || ""), at: String(ch.at || "") } : null };
 }
@@ -119,6 +205,7 @@ export function fetchPatientRecords(patient) {
 }
 
 async function loadPatientRecords(patient) {
+  await loadGroups();   // the group names and any new groups, before the records are sorted into them
   const [txDocs, consentDocs, portal] = await Promise.all([
     byPatient("treatment_records", patient, "Patient Name"),
     byPatient("consent_records", patient, null),
@@ -172,14 +259,17 @@ async function loadPatientRecords(patient) {
 
 // A portal record's category: one chosen with the Category button wins; then a form name that names a treatment
 // ("Wrinkle Relaxer Treatment Record"); then the category it was saved under; otherwise "other"
+// A group added in Form Builder was chosen on purpose, so it wins over the name too.
 export function portalCategory(s) {
-  if (s.groupFixed === true && GROUP_KEYS.includes(s.group)) return s.group;
+  const keys = groupKeys();
+  if (s.groupFixed === true && keys.includes(s.group)) return s.group;
+  if (String(s.group || "").startsWith("g_") && keys.includes(s.group)) return s.group;
   const byName = categorize(s.templateName);
   if (byName !== "other") {
-    if (s.group && GROUP_KEYS.includes(s.group) && s.group !== byName) {
+    if (s.group && keys.includes(s.group) && s.group !== byName) {
       console.warn(`Portal form "${s.templateName}" (${s.id}) was saved under "${s.group}"; showing it under "${byName}".`);
     }
     return byName;
   }
-  return GROUP_KEYS.includes(s.group) ? s.group : "other";
+  return keys.includes(s.group) ? s.group : "other";
 }

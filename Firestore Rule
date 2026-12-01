@@ -737,6 +737,16 @@ match /inv_count_drafts/{id} {
         && request.resource.data.updatedAt == request.time;
     }
 
+    // Treatment groups: names, colours, order and groups added in Form Builder (Edit groups)
+    match /form_settings/groups {
+      allow read: if isStaff();
+      allow write: if can('forms.build')
+        && request.resource.data.keys().hasOnly(['list', 'updatedAt', 'updatedBy', 'updatedByUid'])
+        && request.resource.data.list is list && request.resource.data.list.size() <= 60
+        && request.resource.data.updatedByUid == request.auth.uid
+        && request.resource.data.updatedAt == request.time;
+    }
+
     match /form_settings/marking_sets {
       allow read: if request.auth != null;
       allow write: if can('forms.build');
@@ -806,7 +816,8 @@ match /inv_count_drafts/{id} {
       // Type & category: only where it's listed. The answers, signatures, patient and dates can never change.
       allow update: if can('records.move')
         && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['group', 'groupFixed', 'category', 'recordChanges'])
-        && request.resource.data.group in ['wr', 'filler', 'cc', 'mn', 'firm', 'peel', 'body', 'other']
+        && request.resource.data.group is string
+        && request.resource.data.group.matches('^(wr|filler|cc|mn|firm|peel|body|other|g_[a-z0-9]{6,16})$')
         && request.resource.data.groupFixed == true
         && resource.data.category in ['treatment', 'consent']
         && request.resource.data.category in ['treatment', 'consent']
@@ -1937,7 +1948,8 @@ match /inv_count_drafts/{id} {
         && request.resource.data.kind in ['treatment', 'consent']
         && request.resource.data.recordId is string && request.resource.data.recordId.size() > 0
         && id == request.resource.data.kind + '__' + request.resource.data.recordId
-        && request.resource.data.group in ['wr', 'filler', 'cc', 'mn', 'firm', 'peel', 'body', 'other']
+        && request.resource.data.group is string
+        && request.resource.data.group.matches('^(wr|filler|cc|mn|firm|peel|body|other|g_[a-z0-9]{6,16})$')
         && request.resource.data.changes is list && request.resource.data.changes.size() <= 50
         && request.resource.data.updatedByUid == request.auth.uid;
       allow delete: if false;

@@ -16,7 +16,8 @@ import { DEFAULT_LETTERHEAD, letterheadHtml, openLetterheadDialog } from "./form
 import { openPrinterDialog } from "./form-delivery.js";
 import { conditionSettingsHtml, applyConditionInput, applyConditionClick, conditionSummary, conditionProblem } from "./form-conditions.js";
 import { applyVisibility, fieldTagValues } from "./form-fill.js";
-import { CATEGORIES, categorize } from "./records.js";
+import { CATEGORIES, categorize, OTHER_CATEGORY, loadGroups } from "./records.js";
+import { openGroupsDialog, openNewGroupDialog } from "./form-groups.js";
 import { TAG_TYPES, fieldTagName, tagKeyOf, formTitleHtml, apptFillOn, apptFillSettings } from "./form-fields.js";
 import { openImagePicker } from "./image-bank.js";
 import { bankUpload, bankError, hydrateBankImages } from "./image-bank-api.js";
@@ -52,6 +53,8 @@ const UI = {
 };
 
 const FORM = "__form"; // "selected" value meaning the form settings panel is open
+// At the end of both treatment group lists
+const GROUP_EXTRA = '<option disabled>──────────</option><option value="__new">Other… (a new group)</option><option value="__edit">Edit groups…</option>';
 const LAYOUT_ONLY = ["text_block", "space", "letterhead", "watermark", "button"];
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 const fmtDate = (d) => d.toLocaleDateString("en-AU", { day: "numeric", month: "short", year: "numeric" });
@@ -874,12 +877,14 @@ export async function mountFormEditor(container, { templateId, staff }) {
       ${["consent", "treatment"].includes(tpl.category) ? `
       <label class="fe-insp-field"><span class="fe-insp-label">Treatment group</span>
         <select class="fb-select" data-s="group">
-          <option value="">Automatic, from the form name (${esc((CATEGORIES.find((c) => c.key === categorize(name)) || { title: "Other" }).title)})</option>
+          <option value="">Automatic, from the form name (${esc((CATEGORIES.find((c) => c.key === categorize(name)) || OTHER_CATEGORY).title)})</option>
           ${CATEGORIES.map((c) => `<option value="${c.key}"${settings.group === c.key ? " selected" : ""}>${esc(c.title)}</option>`).join("")}
-          <option value="other"${settings.group === "other" ? " selected" : ""}>Other</option>
+          <option value="other"${settings.group === "other" ? " selected" : ""}>${esc(OTHER_CATEGORY.title)}</option>
+          ${GROUP_EXTRA}
         </select>
         <small class="fe-note">Where saved forms appear on the patient's page, and which Create Consent / Create Tx buttons offer this form.
-          Also at the top, next to the category. Changes straight away, without publishing again. Forms already saved keep their group.</small>
+          Also at the top, next to the category. Changes straight away, without publishing again. Forms already saved keep their group.
+          Choose "Other…" to add a group, or "Edit groups…" to rename, recolour or reorder them.</small>
       </label>` : ""}
       ${tpl.category === "prescription" ? `
       <label class="fe-insp-field"><span class="fe-insp-label">Prescription type</span>
@@ -1987,22 +1992,23 @@ export async function mountFormEditor(container, { templateId, staff }) {
     measure();
   }
 
-  /* ---------- Treatment group, next to the category at the top ---------- */
-  const GROUP_OPTS = [...CATEGORIES, { key: "other", title: "Other", color: "#94a3b8" }];
+  const groupOpts = () => [...CATEGORIES, OTHER_CATEGORY];
   function renderGroupPick() {
     const host = $('[data-role="grp"]');
     if (!host) return;
     if (!["consent", "treatment"].includes(tpl.category)) { host.innerHTML = ""; return; }
     const old = host.querySelector("[data-hgroup]");
     if (old && document.activeElement === old) return;   // being chosen right now
-    const cur = GROUP_OPTS.some((c) => c.key === settings.group) ? settings.group : "";
-    const auto = GROUP_OPTS.find((c) => c.key === categorize(name)) || GROUP_OPTS[GROUP_OPTS.length - 1];
-    const look = GROUP_OPTS.find((c) => c.key === cur) || auto;
+    const opts = groupOpts();
+    const cur = opts.some((c) => c.key === settings.group) ? settings.group : "";
+    const auto = opts.find((c) => c.key === categorize(name)) || OTHER_CATEGORY;
+    const look = opts.find((c) => c.key === cur) || auto;
     host.innerHTML = `<span class="fe-grp-pick" title="Which treatment this form is for: where saved forms are listed on the patient's page, and which Create Consent / Create Tx buttons offer it">
       <i style="background:${look.color}" aria-hidden="true"></i>
       <select data-hgroup aria-label="Treatment group">
         <option value="">Automatic (${esc(auto.title)})</option>
-        ${GROUP_OPTS.map((c) => `<option value="${c.key}"${cur === c.key ? " selected" : ""}>${esc(c.title)}</option>`).join("")}
+        ${opts.map((c) => `<option value="${c.key}"${cur === c.key ? " selected" : ""}>${esc(c.title)}</option>`).join("")}
+        ${GROUP_EXTRA}
       </select></span>`;
   }
   // Patients filling the form in online: their saved forms follow the group too
@@ -2013,9 +2019,34 @@ export async function mountFormEditor(container, { templateId, staff }) {
     onlineSaving = onlineSaving.then(() => saveFormOnline(templateId, o, staff))
       .catch((err) => console.warn("Online form group not saved:", err));
   }
+  // "Other… (a new group)" and "Edit groups…", from either list
+  let groupBusy = false;
+  async function groupAction(v) {
+    if (groupBusy) return;
+    groupBusy = true;
+    renderGroupPick();                        // the lists go back to this form's group while the window is open
+    if (sel === FORM) renderInspector();
+    try {
+      const res = v === "__new" ? await openNewGroupDialog({ staff }) : await openGroupsDialog({ staff });
+      if (!root.isConnected) return;
+      if (res && res.newKey) {
+        settings.group = res.newKey;
+        changed("s:group");
+        flush();   // saved now: Create Consent / Create Tx use it straight away
+        syncOnlineGroup();
+        showToast(`Added “${res.title}”. This form is in it now, and it applies straight away.`);
+      } else if (res && res.changed) {
+        showToast("Groups saved. The patient's page shows the new names straight away.");
+      }
+    } finally {
+      groupBusy = false;
+      if (root.isConnected) { renderGroupPick(); renderStage(); if (sel === FORM) renderInspector(); }
+    }
+  }
   root.addEventListener("change", (e) => {
     const g = e.target.closest("[data-hgroup]");
     if (!g) return;
+    if (g.value.startsWith("__")) { g.blur(); groupAction(g.value); return; }
     settings.group = g.value;
     changed("s:group");
     flush();   // saved now: Create Consent / Create Tx use it straight away
@@ -2024,9 +2055,10 @@ export async function mountFormEditor(container, { templateId, staff }) {
     renderGroupPick();
     renderStage();
     if (sel === FORM) renderInspector();
-    const t = GROUP_OPTS.find((c) => c.key === formGroup({ name, settings }));
-    showToast(`Treatment group: ${t ? t.title : "Other"}. It applies straight away.`);
+    const t = groupOpts().find((c) => c.key === formGroup({ name, settings }));
+    showToast(`Treatment group: ${t ? t.title : OTHER_CATEGORY.title}. It applies straight away.`);
   });
+
 
   /* ---------- Events ---------- */
   root.addEventListener("click", (e) => {
@@ -2137,6 +2169,7 @@ export async function mountFormEditor(container, { templateId, staff }) {
     if (e.target.dataset.onlineAfter !== undefined) { saveAfter(e.target); return; }
     if (e.target.dataset.online !== undefined || e.target.dataset.onlineStaff !== undefined) { saveOnline(e.target); return; }
     const el = e.target;
+    if (el.dataset.s === "group" && el.value.startsWith("__")) { el.blur(); groupAction(el.value); return; }
     if (el.dataset.s) {
       settings[el.dataset.s] = el.type === "checkbox" ? el.checked : el.value;
       changed(`s:${el.dataset.s}`);
@@ -2580,6 +2613,11 @@ export async function mountFormEditor(container, { templateId, staff }) {
   root.addEventListener("dragend", endDrag);
   
   /* ---------- Start ---------- */
+  loadGroups().then(() => {   // the names and new groups from Edit groups
+    if (!root.isConnected) return;
+    renderGroupPick();
+    if (sel === FORM) renderInspector();
+  });
   renderStage();
   renderInspector();
   renderPublish();

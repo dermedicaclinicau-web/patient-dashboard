@@ -5,9 +5,7 @@ import {
 import { cleanField } from "./form-fields.js";
 import { normaliseLetterhead, DEFAULT_LETTERHEAD } from "./form-letterhead.js";
 
-import { CATEGORIES, categorize } from "./records.js";
-
-const GROUP_KEYS = [...CATEGORIES.map((c) => c.key), "other"];
+import { categorize, groupKeys, isGroupKey } from "./records.js";
 
 // Prescription forms: Product (skincare, products) or Treatment (injectables, treatments).
 // Set in Form settings; forms without one are worked out from their name.
@@ -22,7 +20,7 @@ export function rxKindOf(t) {
 // Which treatment group a form belongs to: chosen in Form settings, or worked out from its name
 export function formGroup(t) {
   const g = t && t.settings && t.settings.group;
-  return GROUP_KEYS.includes(g) ? g : categorize(t && t.name);
+  return groupKeys().includes(g) ? g : categorize(t && t.name);
 }
 
 // Keys MUST match the list in the Firestore rules (validFormTemplate).
@@ -101,7 +99,7 @@ export function formSnapshot({ name, fields, settings }) {
     fields: (Array.isArray(fields) ? fields : []).map(cleanField).filter(Boolean),
     settings: {
       showLetterhead: !(settings && settings.showLetterhead === false),
-      group: settings && GROUP_KEYS.includes(settings.group) ? settings.group : "",
+      group: settings && isGroupKey(settings.group) ? settings.group : "",
       rxKind: settings && ["product", "treatment"].includes(settings.rxKind) ? settings.rxKind : "",
       showTitle: !(settings && settings.showTitle === false),
       titleAlign: settings && ["left", "center", "right"].includes(settings.titleAlign) ? settings.titleAlign : "left",
