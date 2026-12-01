@@ -197,6 +197,16 @@ function openDialog(cls, html, { editWording = false } = {}) {
   return dlg;
 }
 
+// When it happened: a move dated another day (a backdated write-off, a paper record, a late invoice) shows that day,
+// with when it was entered underneath
+function moveWhen(m) {
+  const eff = /^\d{4}-\d{2}-\d{2}$/.test(m.effectiveDate || "") ? m.effectiveDate : "";
+  if (!eff || (m.at && dayKey(m.at) === eff)) return esc(when(m.at));
+  return `${esc(niceDate(eff))}<small class="inv-m-entered">Entered ${esc(when(m.at))}</small>`;
+}
+// Dates saved in notes ("Written off 2026-11-02") shown as "2 Nov 2026"
+const niceNote = (t) => String(t || "").replace(/\b\d{4}-\d{2}-\d{2}\b/g, (k) => niceDate(k) || k);
+
 function linesText(m, label = "Batch") {
   return (m.lines || []).map((l) => `${locLabel(l.loc)} ${l.delta > 0 ? "+" : "−"}${Math.abs(l.delta)}${
     l.batch ? ` (${label} ${l.batch})` : ""}`).join(" · ");
@@ -207,10 +217,10 @@ function movesHtml(moves, showProduct = true, labelOf = () => "Batch", acts = fa
   const undoable = (m) => !!m.id && !m.undone && (m.type === "writeoff" || (m.type === "use" && m.paper === true) || canUndoCorrection(m));
   return `<ul class="inv-moves">${moves.map((m) => `
     <li${m.undone ? ' class="is-undone"' : ""}>
-      <span class="inv-m-when">${esc(when(m.at))}</span>
+      <span class="inv-m-when">${moveWhen(m)}</span>
       <span class="inv-m-main"><strong>${esc(MOVE_TYPES[m.type] || m.type)}</strong>${m.undone ? ' <span class="inv-flag">Undone</span>' : ""}${
         showProduct ? ` · ${esc(m.productName || "")}` : ""}
-        <small>${esc(linesText(m, labelOf(m.productId)))}${m.reason ? ` · ${esc(m.reason)}` : ""}${m.note ? ` · ${esc(m.note)}` : ""}</small>
+        <small>${esc(linesText(m, labelOf(m.productId)))}${m.reason ? ` · ${esc(m.reason)}` : ""}${m.note ? ` · ${esc(niceNote(m.note))}` : ""}</small>
         ${acts && undoable(m) ? `<span class="inv-m-acts">
           <button type="button" class="lh-btn is-quiet" data-undo="${esc(m.id)}">Undo</button>
           ${m.type === "writeoff" ? `<button type="button" class="lh-btn is-quiet" data-touse="${esc(m.id)}">Used on a patient…</button>` : ""}</span>` : ""}</span>

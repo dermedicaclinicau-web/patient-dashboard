@@ -16027,3 +16027,6 @@ body:not(.scan-app) .dkx-doc { top: calc(var(--topbar-h) + var(--recbar-h, 0px) 
     width: auto; max-height: 60vh; }
 }
 @media (prefers-reduced-motion: reduce) { .dk-peek { animation: none; } }
+
+/* Activity: a move dated another day shows when it was entered underneath */
+.inv-m-when .inv-m-entered{display:block;margin-top:2px;font-size:11.5px;color:#94a3b8}
