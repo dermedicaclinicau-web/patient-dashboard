@@ -612,7 +612,7 @@ export async function openPostEditor(opts = {}) {
     if (isPage && pub && st.status === "publish" && !st.menus) needMenus();
     if (!pub) {
       box.innerHTML = `${next}<p class="ws-pe-note">${isLive() ? "It's live. Changes to the words need \"Website: publish and remove\"; titles, Google details, category and images can still be changed."
-        : st.status === "pending" ? "Marked ready for review. An Admin can publish it from here." : "Save it as a draft while you work. When it's ready, press Ready for review and an Admin publishes it."}</p>`;
+        : st.status === "pending" ? "Marked ready for review. An Admin can publish it from here." : "Save it as a draft while you work. When it's ready, press Ready for review and an Admin publishes it."}</p>${binBtn()}`;
       return;
     }
     box.innerHTML = isLive() ? `${next}
@@ -627,8 +627,9 @@ export async function openPostEditor(opts = {}) {
         ${st.sched ? `<input type="datetime-local" class="fe-input" data-in="when" value="${esc(st.when)}" min="${nowInput()}" />` : ""}
         ${isPage ? `<div class="np-menu">${menuHtml(true)}</div>` : ""}
         <div class="ws-pe-sign">${sign}</div>
-        <p class="ws-pe-note">Times are Perth time.</p>`;
+        <p class="ws-pe-note">Times are Perth time.</p>${binBtn()}`;
   }
+  const binBtn = () => (st.id && !isLive() ? '<button type="button" class="lh-btn is-quiet ws-pe-unpub" data-a="trash">Move to the bin</button>' : "");
 
   /* ----- After publishing: the website menu, links from related pages, Search Console ----- */
   function menuHtml(toggle) {
@@ -1863,6 +1864,14 @@ export async function openPostEditor(opts = {}) {
       if (!st.when) { showToast("Choose a time."); return; }
       if (needSign()) return;
       await save({ status: "future", date: st.when.replace("T", " "), reviewedBy: st.revBy }, "New time saved");
+    } else if (act === "trash") {
+      if (!confirm(`Move this ${noun} to the bin? WordPress keeps it for 30 days: bring it back with Undo in the list, or in WordPress → ${isPage ? "Pages" : "Posts"} → Bin.`)) return;
+      try {
+        await api("trash", { id: st.id });
+        showToast("Moved to the bin");
+        if (opts.onTrashed) opts.onTrashed({ ...item, id: st.id, title: val().title || (item && item.title) || "" });
+        shut();
+      } catch (ex) { showToast(errText(ex)); }
     } else if (act === "unpublish") {
       if (!confirm("Take it off the website? It becomes a draft again, and its address stops working until it's published again.")) return;
       await save({ status: "draft" }, "Unpublished: it's a draft again");
@@ -1904,11 +1913,16 @@ export async function mountNewContent(container, { param = "" } = {}) {
     if (!items || !listBox.isConnected) return;
     const list = items.filter((x) => ["draft", "pending", "future"].includes(x.status))
       .sort((a, b) => String(b.modified).localeCompare(String(a.modified))).slice(0, 30);
-    listBox.innerHTML = list.length ? `<div class="np-list">${list.map((x) => `<button type="button" class="np-row" data-open="${x.id}">
-        <span class="np-type">${x.type === "page" ? "Page" : "Blog post"}</span>
-        <span class="np-t"><b>${esc(x.title || "(no title)")}</b><small>${esc(x.status === "future" ? `Scheduled for ${niceWhen(x.date)}` : `Edited ${niceWhen(x.modified)}`)}${
-          x.author ? ` · ${esc(x.author)}` : ""}</small></span>
-        <span class="ws-pill is-${esc(x.status)}">${esc(STATUS[x.status] || x.status)}</span></button>`).join("")}</div>`
+    const binned = [...gone].map(([id, t]) => `<div class="np-row is-gone"><span>“${esc(t || "(no title)")}” moved to the bin.</span>
+      <button type="button" class="lh-btn is-quiet" data-undo="${id}">Undo</button></div>`).join("");
+    listBox.innerHTML = list.length || gone.size ? `<div class="np-list">${binned}${list.map((x) => `<div class="np-row">
+        <button type="button" class="np-open" data-open="${x.id}">
+          <span class="np-type">${x.type === "page" ? "Page" : "Blog post"}</span>
+          <span class="np-t"><b>${esc(x.title || "(no title)")}</b><small>${esc(x.status === "future" ? `Scheduled for ${niceWhen(x.date)}` : `Edited ${niceWhen(x.modified)}`)}${
+            x.author ? ` · ${esc(x.author)}` : ""}</small></span>
+          <span class="ws-pill is-${esc(x.status)}">${esc(STATUS[x.status] || x.status)}</span></button>
+        ${x.status === "future" ? '<span class="np-del-sp"></span>'
+          : `<button type="button" class="np-del" data-del="${x.id}" title="Move to the bin" aria-label="Move ${esc(x.title || "this draft")} to the bin">${svg("trash", 16)}</button>`}</div>`).join("")}</div>`
       : '<p class="ws-pe-note">Nothing in progress. Start a blog post or a page above.</p>';
   }
   const onSaved = (it) => {
@@ -1918,9 +1932,40 @@ export async function mountNewContent(container, { param = "" } = {}) {
     siteP = null;   // a new page can be a parent next time
     draw();
   };
-  const open = (o) => openPostEditor({ ...o, onSaved });
+  // Moved to the bin this visit (id → title), so Undo can bring them back
+  const gone = new Map();
+  const onTrashed = (it) => {
+    gone.set(it.id, it.title || "");
+    if (items) items = items.filter((x) => x.id !== it.id);
+    siteP = null;
+    draw();
+  };
+  const open = (o) => openPostEditor({ ...o, onSaved, onTrashed });
+  async function trash(id) {
+    const x = (items || []).find((i) => i.id === id);
+    if (!x) return;
+    if (!confirm(`Move “${x.title || "(no title)"}” to the bin?${x.author ? ` It's by ${x.author}.` : ""} WordPress keeps it for 30 days, and Undo brings it back.`)) return;
+    try { await api("trash", { id }); onTrashed(x); showToast("Moved to the bin"); }
+    catch (ex) { showToast(errText(ex)); }
+  }
+  async function restore(id, btn) {
+    btn.disabled = true;
+    try {
+      const r = await api("restore", { id });
+      gone.delete(id);
+      if (r.item) items.unshift(r.item);
+      else items = (await api("list", { fresh: true })).items || [];
+      siteP = null;
+      draw();
+      showToast("Brought back as a draft");
+    } catch (ex) { btn.disabled = false; showToast(errText(ex)); }
+  }
 
   root.addEventListener("click", (e) => {
+    const del = e.target.closest("[data-del]");
+    if (del) { trash(Number(del.dataset.del)); return; }
+    const un = e.target.closest("[data-undo]");
+    if (un) { restore(Number(un.dataset.undo), un); return; }
     const n = e.target.closest("[data-new]");
     if (n) { open({ type: n.dataset.new }); return; }
     const o = e.target.closest("[data-open]");
@@ -1933,10 +1978,10 @@ export async function mountNewContent(container, { param = "" } = {}) {
 }
 
 function injectCss() {
-  if (document.getElementById("np-css-5")) return;
-  ["np-css", "np-css-2", "np-css-3", "np-css-4"].forEach((id) => document.getElementById(id)?.remove());
+  if (document.getElementById("np-css-6")) return;
+  ["np-css", "np-css-2", "np-css-3", "np-css-4", "np-css-5"].forEach((id) => document.getElementById(id)?.remove());
   const s = document.createElement("style");
-  s.id = "np-css-5";
+  s.id = "np-css-6";
   s.textContent = `
 .np{max-width:1000px}
 .np-head h3{margin:0 0 4px;font-size:18px}
@@ -1949,9 +1994,16 @@ function injectCss() {
 .np-ic{font-size:22px}
 .np-h{margin:0 0 8px;font-size:12px;font-weight:700;letter-spacing:.05em;text-transform:uppercase;color:#94a3b8}
 .np-list{border:1px solid #e5e7eb;border-radius:14px;background:#fff;overflow:hidden}
-.np-row{display:grid;grid-template-columns:90px minmax(0,1fr) auto;gap:12px;align-items:center;width:100%;padding:11px 14px;border:0;border-top:1px solid #eef0f3;background:#fff;font:inherit;text-align:left;cursor:pointer}
+.np-row{display:flex;align-items:center;border-top:1px solid #eef0f3;background:#fff}
 .np-row:first-child{border-top:0}
 .np-row:hover{background:#f8fafc}
+.np-open{flex:1;min-width:0;display:grid;grid-template-columns:90px minmax(0,1fr) auto;gap:12px;align-items:center;padding:11px 6px 11px 14px;border:0;background:none;font:inherit;text-align:left;cursor:pointer}
+.np-del{flex:none;display:grid;place-items:center;width:34px;height:34px;margin-right:8px;padding:0;border:0;border-radius:8px;background:none;color:#94a3b8;cursor:pointer;opacity:0;transition:opacity .15s}
+.np-row:hover .np-del,.np-del:focus-visible{opacity:1}
+.np-del:hover{background:#fee2e2;color:#b91c1c}
+.np-del-sp{flex:none;width:42px}
+.np-row.is-gone{justify-content:space-between;gap:12px;padding:8px 14px;background:#fffbeb;font-size:13px;color:#92400e}
+@media (hover:none){.np-del{opacity:1}}
 .np-type{font-size:12px;color:#64748b}
 .np-t{display:flex;flex-direction:column;min-width:0}
 .np-t b{font-size:14px;color:#0f172a;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
@@ -2040,7 +2092,7 @@ function injectCss() {
 .np-lib-s small{font-size:11.5px;color:#64748b;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .np-lib-s .lh-btn{padding:4px 10px;font-size:12px;min-height:0}
 @media (max-width:760px){.np-lib{position:absolute;right:0;top:0;bottom:0;width:min(320px,90vw);box-shadow:-8px 0 24px rgba(0,0,0,.15)}}
-@media (max-width:640px){.np-row{grid-template-columns:minmax(0,1fr) auto}.np-type{display:none}}
+@media (max-width:640px){.np-open{grid-template-columns:minmax(0,1fr) auto}.np-type{display:none}}
 .ws-pe-main.bb-main{padding:0;overflow:visible}
 .bb-main>.ws-pe-banner{margin:12px 16px 0}
 .bb-wrap{display:grid;grid-template-columns:172px minmax(0,1fr);min-height:calc(100vh - 140px)}
