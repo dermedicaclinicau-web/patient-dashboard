@@ -24,7 +24,8 @@ import { callApi } from "./appointments.js";
 import { confirmDialog } from "./dialog.js";
 import { can, isInjector } from "./perms.js";
 import { showToast } from "./utils.js";
-import { mountReceivePo } from "./receive-po.js";
+import { mountReceivePo, deliveryStatus } from "./receive-po.js";
+import { listWaitingDockets } from "./scanner-api.js";
 import { renderKits } from "./inventory-kits.js";
 import { openProductImport, exportProductsCsv } from "./inventory-import.js";
 import { renderNotifications } from "./notifications.js";
@@ -60,7 +61,7 @@ const tabIcon = (k) => (TAB_ICONS[k]
   ? `<svg class="inv-tab-ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${TAB_ICONS[k]}</svg>`
   : "");
 const TABS = [["stock", "Stock"], ["kits", "Kits"], ["investigations", "Investigations"], ["billing", "Billing check"], ["requests", "Requests"],
-  ["receive", "Receive delivery"], ["dockets", "Dockets"], ["orders", "Purchase orders"], ["products", "Products"], ["services", "Service links"],
+  ["receive", "Pending delivery"], ["dockets", "Dockets"], ["orders", "Purchase orders"], ["products", "Products"], ["services", "Service links"],
   ["suppliers", "Suppliers"], ["activity", "Activity"], ["notifications", "Notifications"]];
 const niceDate = (key) => {
 const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(key || "");
@@ -416,13 +417,14 @@ export function mountInventory(container, { param = "", staff = null } = {}) {
     <div class="fb-head">
       <div><h2>Inventory</h2><p class="muted">${sub}</p></div>
       ${(canReceive && tab !== "receive") || canManage ? `<div class="fb-head-actions">
-        ${canReceive && tab !== "receive" ? '<a class="btn-ghost inv-head-link" href="#/inventory/receive">Receive delivery</a>' : ""}
+        ${canReceive && tab !== "receive" ? '<a class="btn-ghost inv-head-link" href="#/inventory/receive" title="Click here to check delivery and match delivery docket.">Pending delivery</a>' : ""}
         ${canManage ? `<button type="button" class="btn-ghost" data-act="new-supplier">+ New supplier</button>
         <button type="button" class="btn-primary" data-act="new-product">+ New product</button>` : ""}
       </div>` : ""}
     </div>
     <nav class="pt-tabs inv-tabs" aria-label="Inventory">${tabs.map(([k, l]) =>
-        `<a href="#/inventory/${k}"${k === tab ? ' class="active" aria-current="page"' : ""}>${tabIcon(k)}<span>${l}</span>${
+        `<a href="#/inventory/${k}"${k === tab ? ' class="active" aria-current="page"' : ""}${
+          k === "receive" ? ' title="Click here to check delivery and match delivery docket."' : ""}>${tabIcon(k)}<span>${l}</span>${
         k === "requests" ? ' <em class="inv-tabcount" data-role="reqcount" hidden></em>' : ""}${
         k === "investigations" ? ' <em class="inv-tabcount" data-role="ivxcount" hidden></em>' : ""}</a>`).join("")}</nav>
     <div data-role="body"><div class="skeleton" style="height:320px;border-radius:14px"></div></div>`;
@@ -439,6 +441,7 @@ export function mountInventory(container, { param = "", staff = null } = {}) {
     sel: new Set(), pq: "", pcat: "", psup: "",  pcount: "",
     counts: [], invs: [], lastCounts: new Map(), open: [], bases: new Map(),
     quick: false, qv: new Map(),   // Stock → Update digital count: on/off, and what's been typed ("productId|loc" → "12")
+    dockets: null,   // Purchase orders: scanned dockets not yet received (loaded when the tab opens)
   };
   const supplierOf = (id) => st.suppliers.find((s) => s.id === id) || null;
   // "Merz Aesthetics / Medical Supplies Co" (main first)
@@ -3865,7 +3868,7 @@ export function mountInventory(container, { param = "", staff = null } = {}) {
       const sup = p ? (supplierOf(p.supplierId) || {}).name || "" : "";
       return `<tr>
         <td><strong>${esc(it.name)}</strong>${it.productId ? "" : ' <span class="rq2-tag is-purple">Not on the product list</span>'}${
-          onPo ? ` <a class="inv-flag is-info" href="#/inventory/po/${esc(onPo.id)}">On ${esc(onPo.number)} · ${esc(PO_STATUS[onPo.status])}</a>` : ""}</td>
+          onPo ? ` <a class="inv-flag is-info" href="#/inventory/po/${esc(onPo.id)}">On ${esc(onPo.number)} · ${esc(deliveryStatus(onPo))}</a>` : ""}</td>
         <td>${esc(plural(it.qty, it.unit))}${(it.added || []).length
           ? `<br><small class="muted">incl. ${esc(it.added.map((a) => `${a.qty} from ${a.by}`).join(", "))}</small>` : ""}</td>
         <td>${p ? chip(p, "shelf") : "—"}</td><td>${p ? chip(p, "jt") : "—"}</td>
@@ -4313,13 +4316,21 @@ export function mountInventory(container, { param = "", staff = null } = {}) {
 
   /* ---------- Purchase orders ---------- */
   function renderOrders() {
+    // Orders with a docket linked but not yet received (loaded once, then the list is drawn again)
+    if (st.dockets === null) {
+      st.dockets = [];
+      listWaitingDockets()
+        .then((list) => { st.dockets = list; if (root.isConnected && tab === "orders") renderOrders(); })
+        .catch((err) => console.warn("Scanned dockets not loaded:", err));
+    }
+    const dkLinked = new Set(st.dockets.map((d) => d.poId).filter(Boolean));
     const n = (s) => st.pos.filter((p) => p.status === s).length;
     const segF = (name, items, cur, key) => seg(name, items, cur).replace(new RegExp(`name="${name}"`, "g"), `name="${name}" data-f="${key}"`);
     const f = st.poFilter;
     const rows = st.pos.filter((p) => f === "all" || p.status === f);
     body.innerHTML = `
       <div class="inv-tools">
-        ${segF("po-f", [["sent", "Sent", n("sent")], ["part", "Part received", n("part")],
+        ${segF("po-f", [["sent", "Waiting for delivery", n("sent")], ["part", "Partially received", n("part")],
           ["received", "Received"], ["cancelled", "Cancelled"], ["all", "All"], ["draft", "Drafts", n("draft")]], f, "poFilter")}
         <span class="inv-spacer"></span>
         ${canMove ? '<button type="button" class="btn-primary" data-act="new-po">+ New purchase order</button>' : ""}
@@ -4336,7 +4347,8 @@ export function mountInventory(container, { param = "", staff = null } = {}) {
         ].filter(Boolean);
         return `<a class="po-row" href="#/inventory/po/${encodeURIComponent(po.id)}">
           <span class="inv-name"><strong>${esc(po.number)} · ${esc(po.supplier.name)}</strong><small>${esc(bits.join(" · "))}</small></span>
-          <span class="rq-status is-${po.status}">${esc(PO_STATUS[po.status])}</span>
+          <span class="rq-status is-${dkLinked.has(po.id) && ["sent", "part"].includes(po.status) ? "dk" : po.status}">${
+            esc(deliveryStatus(po, dkLinked.has(po.id)))}</span>
           </a>`;
       }).join("")}</div>`
         : `<div class="tm-empty">${f === "draft" ? "No drafts. Create one from Requests → By supplier, or with + New purchase order." : "Nothing here."}</div>`}`;

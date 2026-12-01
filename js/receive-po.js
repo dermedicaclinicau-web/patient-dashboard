@@ -6,7 +6,9 @@ import {
   syncReceivedRequests, plural, unitPlural, locLabel, expiryState, batchName, PO_MAX_QTY,
 } from "./inventory-api.js";
 import { can } from "./perms.js";
-import { linkDocketReceipt } from "./scanner-api.js";
+import {
+  linkDocketReceipt, linkDocketPo, listWaitingDockets, rankDocketsForPo, docketCountsByPo, docketPrefillFor,
+} from "./scanner-api.js";
 
 // Came from the Scanner? The scanned docket for this order (used once)
 function takeDocketPrefill(poId) {
@@ -40,6 +42,28 @@ const left = (l) => Math.max(0, (l.qty || 0) - (l.received || 0));
 const doseText = (l, n) => (l.dosePer && l.doseUnit ? ` (${+(n * l.dosePer).toFixed(2)} ${l.doseUnit})` : "");
 const int = (v) => Math.max(0, parseInt(v, 10) || 0);
 
+// What the delivery screens call an order's status
+const DELIVERY_STATUS = { sent: "Waiting for delivery", part: "Partially received" };
+export function deliveryStatus(po, docketLinked = false) {
+  if (["sent", "part"].includes(po.status) && docketLinked) return "Docket linked: waiting to be received";
+  return DELIVERY_STATUS[po.status] || PO_STATUS[po.status] || "";
+}
+
+// A scanned docket full screen: tap the photo for its full size, tap outside or press Escape to close
+function zoomDocket(url) {
+  const z = document.createElement("div");
+  z.className = "dkx-zoomview";
+  z.setAttribute("role", "dialog");
+  z.setAttribute("aria-label", "The docket");
+  z.innerHTML = `<img src="${esc(url)}" alt="The docket" /><button type="button" class="dkx-zoom-x" aria-label="Close">×</button>`;
+  const onKey = (e) => { if (e.key === "Escape") close(); };
+  const close = () => { z.remove(); document.removeEventListener("keydown", onKey); };
+  z.addEventListener("click", (e) => { if (e.target.tagName === "IMG") z.classList.toggle("is-full"); else close(); });
+  document.addEventListener("keydown", onKey);
+  document.body.appendChild(z);
+  z.querySelector(".dkx-zoom-x").focus();
+}
+
 // Each line's "where it went" is a list of rows: { batch, expiry, q: { shelf: n, jt: n } }
 const rowQty = (r) => LOCATIONS.reduce((a, o) => a + int(r.q[o.key]), 0);
 const sumOf = (s) => s.rows.reduce((a, r) => a + rowQty(r), 0);
@@ -70,15 +94,19 @@ export async function mountReceivePo(root, poId, staff, opts = {}) {
   if (!poId) return mountPicker(root);
   root.innerHTML = `<div class="rcv"><p class="muted">Loading order…</p></div>`;
 
-  let po, products, receipts;
+  let po, products, receipts, dockets;
   try {
-    [po, products, receipts] = await Promise.all([getPo(poId), listProducts(), listReceipts(poId).catch(() => [])]);
+    [po, products, receipts, dockets] = await Promise.all([getPo(poId), listProducts(), listReceipts(poId).catch(() => []),
+      opts.guided ? Promise.resolve([]) : listWaitingDockets().catch((err) => {
+        console.warn("Scanned dockets not loaded:", err);
+        return null;
+      })]);
   } catch (e) {
     root.innerHTML = `<div class="rcv"><p class="rcv-banner is-bad">${esc(e.message || "Couldn't load this order.")}</p></div>`;
     return;
   }
   if (!po) {
-    root.innerHTML = `<div class="rcv"><a class="rcv-back" href="#/inventory/receive">← Receive a delivery</a>
+    root.innerHTML = `<div class="rcv"><a class="rcv-back" href="#/inventory/receive">← Pending delivery</a>
       <p class="rcv-banner is-bad">This purchase order doesn't exist.</p></div>`;
     return;
   }
@@ -94,6 +122,138 @@ export async function mountReceivePo(root, poId, staff, opts = {}) {
   const allLines = () => po.lines.concat(extras);
   let docketFile = null, docketUrl = "", uploaded = null, busy = false, fromDocket = null;
 
+  /* ---------- Pending delivery: the scanned dockets beside the order ---------- */
+  // Not in the Scan app, which has its own steps
+  const split = open && !opts.guided;
+  const dk = { list: dockets || [], failed: dockets === null, ranked: [], showAll: false };
+  dk.ranked = rankDocketsForPo(po, dk.list);
+  let edited = false;   // numbers changed since the last fill: asked before another docket replaces them
+  let peekEl = null;
+
+  function scannedText(s) {
+    const d = s.at && typeof s.at.toDate === "function" ? s.at.toDate() : null;
+    return [d && `Scanned ${d.toLocaleString("en-AU", { day: "numeric", month: "short", hour: "numeric", minute: "2-digit" })}`,
+      s.by && `by ${s.by}`].filter(Boolean).join(" ");
+  }
+
+  function dkCardHtml(r) {
+    const s = r.scan;
+    const on = !!fromDocket && fromDocket.scanId === s.id;
+    const url = s.photo && s.photo.url;
+    const tags = [
+      r.linked && ["is-link", "Linked to this order"],
+      r.otherPo && ["is-other", `Linked to ${r.otherPo}`],
+      r.numberMatch && ["", "PO number on the docket"],
+      r.supplierMatch && ["", "Same supplier"],
+      r.hits && r.products && ["", `${r.hits} of ${r.products} products on this order`],
+    ].filter(Boolean);
+    return `<div class="rcv-dk-card${on ? " is-on" : ""}">
+      ${url ? `<button type="button" class="rcv-dk-thumb" data-dkzoom="${esc(s.id)}" aria-label="See the docket larger">
+          <img src="${esc(url)}" alt="" loading="lazy" /></button>`
+        : '<span class="rcv-dk-thumb is-none">No photo</span>'}
+      <div class="rcv-dk-main"><strong>${esc(s.supplierName || s.supplierRead || "Supplier not read")}</strong>
+        <small>${esc([s.docketNumber && `Docket ${s.docketNumber}`, scannedText(s)].filter(Boolean).join(" · "))}</small>
+        ${tags.length ? `<span class="rcv-dk-tags">${tags.map(([c, t]) => `<em class="${c}">${esc(t)}</em>`).join("")}</span>` : ""}</div>
+      <button type="button" class="rcv-dk-use" data-dkuse="${esc(s.id)}">${on ? "Don't use this docket" : "Use this docket"}</button>
+    </div>`;
+  }
+
+  // Best matches first. The others wait behind "Show other waiting dockets", unless one of them is in use.
+  function drawDockets() {
+    const box = root.querySelector('[data-role="dklist"]');
+    if (!box) return;
+    const near = dk.ranked.filter((r) => r.likely);
+    const rest = dk.ranked.filter((r) => !r.likely);
+    const using = fromDocket && fromDocket.scanId;
+    const shown = dk.showAll ? dk.ranked : near.concat(rest.filter((r) => r.scan.id === using));
+    const count = root.querySelector('[data-role="dkcount"]');
+    if (count) count.textContent = near.length ? `${near.length} may match` : "";
+    if (dk.failed) {
+      box.innerHTML = `<p class="rcv-dk-none">Couldn't load the scanned dockets. Check your connection, or photograph the docket below.</p>`;
+      return;
+    }
+    box.innerHTML = `${shown.length ? `<div class="rcv-dk-list">${shown.map(dkCardHtml).join("")}</div>`
+        : `<p class="rcv-dk-none">${dk.ranked.length ? "No scanned docket matches this order yet." : "No scanned dockets are waiting."}</p>`}
+      ${rest.length ? `<button type="button" class="rcv-dk-more" data-dkmore>${
+        dk.showAll ? "Show fewer" : `Show other waiting dockets (${rest.length})`}</button>` : ""}`;
+  }
+
+  function fromTag(l) {
+    const card = cardOf(l);
+    const el = card && card.querySelector('[data-role="fromdk"]');
+    if (el) el.hidden = false;
+  }
+
+  // Everything a docket filled in, taken back out
+  function clearFill() {
+    po.lines.forEach((l) => { if (state.get(l.key).arrived) setArrived(l, 0); });
+    extras.forEach((l) => state.delete(l.key));
+    extras.length = 0;
+    drawExtras();
+    root.querySelectorAll('[data-role="fromdk"]').forEach((el) => { el.hidden = true; });
+    const note = root.querySelector('[data-role="fillnote"]');
+    if (note) note.innerHTML = "";
+    if (fromDocket) {
+      const dn = root.querySelector('[data-role="docketNo"]');
+      if (dn && dn.value === (fromDocket.docketNumber || "")) dn.value = "";
+      const nt = root.querySelector('[data-role="note"]');
+      if (nt && fromDocket.note && nt.value === fromDocket.note) nt.value = "";
+      if (uploaded && uploaded.url === fromDocket.photoUrl) uploaded = null;
+    }
+    fromDocket = null;
+    drawSum();
+  }
+
+  function useDocket(id) {
+    const r = dk.ranked.find((x) => x.scan.id === id);
+    if (!r || busy) return;
+    if (r.otherPo && !confirm(`This docket is linked to ${r.otherPo}. Use it for ${po.number || "this order"} instead? `
+      + "It moves to this order when the stock is received.")) return;
+    if (edited && !confirm("Use this docket? What's been entered so far is replaced with its numbers.")) return;
+    clearFill();
+    applyPrefill(docketPrefillFor(r.scan, po));
+    fromDocket.needsLink = r.scan.poId !== po.id;   // linked to this order when Receive stock is pressed
+    edited = false;
+    drawDocket();
+    drawDockets();
+    const note = root.querySelector('[data-role="fillnote"]');
+    if (note) note.scrollIntoView({ behavior: "smooth", block: "nearest" });
+  }
+
+  function stopDocket() {
+    clearFill();
+    edited = false;
+    drawDocket();
+    drawDockets();
+  }
+
+  // Hovering a thumbnail: the docket large, over the items (screens with a mouse only)
+  function hidePeek() { if (peekEl) { peekEl.remove(); peekEl = null; } }
+  function showPeek(btn) {
+    const id = btn.dataset.dkzoom;
+    if (peekEl && peekEl.dataset.id === id) return;
+    const pend = root.querySelector(".rcv-pend");
+    const s = dk.list.find((x) => x.id === id);
+    if (!pend || !s || !s.photo || !s.photo.url || !window.matchMedia("(hover: hover)").matches) return;
+    hidePeek();
+    const bar = parseFloat(getComputedStyle(document.documentElement).getPropertyValue("--topbar-h")) || 64;
+    peekEl = document.createElement("figure");
+    peekEl.className = "rcv-dk-peek";
+    peekEl.dataset.id = id;
+    peekEl.innerHTML = `<img src="${esc(s.photo.url)}" alt="" /><figcaption>${esc([s.supplierName || s.supplierRead,
+      s.docketNumber && `Docket ${s.docketNumber}`].filter(Boolean).join(" · "))}</figcaption>`;
+    peekEl.style.top = `${Math.max(0, bar + 12 - pend.getBoundingClientRect().top)}px`;   // stays in view when scrolled
+    pend.appendChild(peekEl);
+  }
+  root.addEventListener("mouseover", (e) => {
+    const t = e.target.closest && e.target.closest("[data-dkzoom]");
+    if (t) showPeek(t);
+  });
+  root.addEventListener("mouseout", (e) => {
+    const t = e.target.closest && e.target.closest("[data-dkzoom]");
+    if (t && !t.contains(e.relatedTarget)) hidePeek();
+  });
+
   const lineHtml = (l) => {
     if (l.extra) return extraHtml(l);
     const s = state.get(l.key);
@@ -102,7 +262,7 @@ export async function mountReceivePo(root, poId, staff, opts = {}) {
     const info = [l.supplierCode && `Code ${l.supplierCode}`, ordered, l.received ? `${l.received} already in` : "", `for ${locLabel(l.loc)}`];
     return `<div class="rcv-line${remaining ? "" : " is-done"}" data-key="${esc(l.key)}">
       <div class="rcv-line-head">
-        <div class="rcv-line-name"><strong>${esc(l.name)}</strong>
+        <div class="rcv-line-name"><strong>${esc(l.name)}</strong><em class="rcv-from-dk" data-role="fromdk" hidden>From the docket</em>
           <small>${esc(info.filter(Boolean).join(" · "))}</small></div>
         ${open && remaining ? `<div class="rcv-arrived"><span>${esc(unitPlural(l.orderUnit))} arrived</span>
             <div class="rcv-step"><button type="button" data-act="minus" aria-label="One less">−</button>
@@ -171,21 +331,23 @@ export async function mountReceivePo(root, poId, staff, opts = {}) {
       ${r.note ? `<small>${esc(r.note)}</small>` : ""}</div>
     ${r.docket && r.docket.url ? `<a class="rcv-link" href="${esc(r.docket.url)}" target="_blank" rel="noopener">View docket</a>` : ""}</div>`;
 
-  const subtitle = [po.supplier.name, po.number,
-    po.status === "sent" && po.sentAt ? `Sent ${niceDate(po.sentAt)}`
-      : [PO_STATUS[po.status], po.sentAt && `sent ${niceDate(po.sentAt)}`].filter(Boolean).join(", ")].filter(Boolean).join(" · ");
+  const linkedHere = dk.list.some((d) => d.poId === po.id);
+  const subtitle = [po.supplier.name, po.number, deliveryStatus(po, linkedHere), po.sentAt && `sent ${niceDate(po.sentAt)}`]
+    .filter(Boolean).join(" · ");
 
   root.innerHTML = `<div class="rcv">
-    <a class="rcv-back" href="${back}">← ${esc(canOrders() ? po.number : "Receive a delivery")}</a>
+    <a class="rcv-back" href="${back}">← ${esc(canOrders() ? po.number : "Pending delivery")}</a>
     <div class="rcv-head">
       <div><h1>Receive delivery</h1><p class="muted">${esc(subtitle)}</p></div>
       ${open ? `<button type="button" class="rcv-btn" data-act="all">Everything arrived</button>` : ""}
     </div>
     ${open ? "" : `<p class="rcv-banner">This order is ${esc(PO_STATUS[po.status].toLowerCase())}, so stock can't be received on it.${
       po.status === "draft" ? " Send it (or mark it as sent) first." : ""}</p>`}
-    <div class="rcv-grid${open ? "" : " is-closed"}">
-      ${open ? `<aside class="rcv-docket">
-        <h2>Docket</h2>
+    <div class="${split ? "rcv-pend" : `rcv-grid${open ? "" : " is-closed"}`}">
+      ${open ? `<aside class="${split ? "rcv-dk" : "rcv-docket"}">
+        ${split ? `<h2 class="rcv-dk-h">Scanned dockets <small data-role="dkcount"></small></h2>
+          <div data-role="dklist"></div>
+          <p class="rcv-dk-alt">No scanned docket? Photograph it here, and it's kept with this order.</p>` : "<h2>Docket</h2>"}
         <div class="rcv-photo" data-role="photo"></div>
         <div class="rcv-photo-btns">
           <label class="rcv-btn">Take photo<input type="file" accept="image/*" capture="environment" hidden data-role="cam" /></label>
@@ -196,6 +358,7 @@ export async function mountReceivePo(root, poId, staff, opts = {}) {
             data-lpignore="true" data-1p-ignore data-bwignore="true" data-form-type="other" /></label>
       </aside>` : ""}
       <section class="rcv-main">
+        <div data-role="fillnote"></div>
         <div data-role="lines">${po.lines.map(lineHtml).join("")}</div>
         <div data-role="extras"></div>
         ${open ? `<div class="rcv-foot">
@@ -306,9 +469,24 @@ export async function mountReceivePo(root, poId, staff, opts = {}) {
   });
 
   root.addEventListener("click", (e) => {
+    const dz = e.target.closest("[data-dkzoom]");
+    if (dz) {
+      hidePeek();
+      const s = dk.list.find((x) => x.id === dz.dataset.dkzoom);
+      if (s && s.photo && s.photo.url) zoomDocket(s.photo.url);
+      return;
+    }
+    const du = e.target.closest("[data-dkuse]");
+    if (du) {
+      if (fromDocket && fromDocket.scanId === du.dataset.dkuse) stopDocket(); else useDocket(du.dataset.dkuse);
+      return;
+    }
+    if (e.target.closest("[data-dkclear]")) { stopDocket(); return; }
+    if (e.target.closest("[data-dkmore]")) { dk.showAll = !dk.showAll; drawDockets(); return; }
     const b = e.target.closest("[data-act]");
     if (!b || !root.contains(b)) return;
     const act = b.dataset.act;
+    if (["all", "plus", "minus", "add", "rm", "drop-extra"].includes(act)) edited = true;
     const l = lineOf(b);
     const s = l && state.get(l.key);
     if (act === "all") po.lines.forEach((x) => { if (left(x)) setArrived(x, left(x)); });
@@ -341,6 +519,7 @@ export async function mountReceivePo(root, poId, staff, opts = {}) {
     if (!f) return;
     const l = lineOf(t);
     if (!l) return;
+    edited = true;
     const s = state.get(l.key);
     if (f === "arrived") return setArrived(l, int(t.value), true);
     const rowEl = t.closest(".rcv-pa-row[data-i]");
@@ -399,6 +578,17 @@ export async function mountReceivePo(root, poId, staff, opts = {}) {
       if (docketFile && !uploaded) {
         btn.textContent = "Uploading docket…";
         uploaded = await uploadDocket(po.id, docketFile);       // kept, so a retry doesn't upload twice
+      }
+      // A docket chosen here that isn't linked to this order yet: linked first, so it can't be used twice
+      if (fromDocket && fromDocket.scanId && fromDocket.needsLink) {
+        btn.textContent = "Linking the docket…";
+        try {
+          await linkDocketPo(fromDocket.scanId, po);
+          fromDocket.needsLink = false;
+        } catch (err) {
+          if (!(err && err.code === "permission-denied")) throw err;   // e.g. it's already been received
+          console.warn("Docket not linked to this order:", err);
+        }
       }
       btn.textContent = "Saving…";
       const res = await receivePo(po.id, {
@@ -553,6 +743,7 @@ export async function mountReceivePo(root, poId, staff, opts = {}) {
         setArrived(x, Math.max(1, Math.ceil(n / x.packSize)));
         state.get(x.key).rows = rowsFrom(parts.get(x.key), tracked(x));
         drawSplits(x);
+        fromTag(x);
         filled++;
       });
     });
@@ -586,14 +777,15 @@ export async function mountReceivePo(root, poId, staff, opts = {}) {
     if (nt && pre.note) nt.value = pre.note;
     if (pre.photoUrl) uploaded = { path: pre.photoPath || "", url: pre.photoUrl, type: "image" };
     const when = pre.receivedAt ? new Date(pre.receivedAt) : null;
-    const main = $(".rcv-main");
-    if (main) main.insertAdjacentHTML("afterbegin", `<p class="rcv-banner is-info">Filled in from the scanned docket${
+    const fill = $('[data-role="fillnote"]');
+    if (fill) fill.innerHTML = `<p class="rcv-banner is-info">Filled in from the scanned docket${
       pre.docketNumber ? ` ${esc(pre.docketNumber)}` : ""}${pre.receivedBy ? ` · received by ${esc(pre.receivedBy)}` : ""}${
       when && !isNaN(when) ? ` · ${esc(when.toLocaleString("en-AU", { day: "numeric", month: "short", hour: "numeric", minute: "2-digit" }))}` : ""}.
       ${filled ? `${filled} line${filled === 1 ? "" : "s"} filled in.` : "None of the docket's products are still to come on this order."}
       ${extras.length ? `${extras.length} extra item${extras.length === 1 ? "" : "s"} not on the order, below.` : ""}
-      Check the numbers, then press Receive stock.</p>${notes.length
-      ? `<p class="rcv-banner is-bad">${notes.map(esc).join("<br>")}</p>` : ""}`);
+      Check the numbers, then press Receive stock.${split
+        ? ` <button type="button" class="rcv-link" data-dkclear>Don't use this docket</button>` : ""}</p>${notes.length
+      ? `<p class="rcv-banner is-bad">${notes.map(esc).join("<br>")}</p>` : ""}`;
   }
 
   // The Scan app: one item at a time, then a short summary with Receive stock
@@ -684,6 +876,7 @@ export async function mountReceivePo(root, poId, staff, opts = {}) {
   const pre = takeDocketPrefill(po.id);
   if (pre && open) applyPrefill(pre);
   drawDocket();
+  if (split) drawDockets();
   po.lines.forEach((l) => drawCheck(l));
   if (opts.guided && open) guided();
 }
@@ -691,29 +884,43 @@ export async function mountReceivePo(root, poId, staff, opts = {}) {
 async function mountPicker(root) {
   root.innerHTML = `<div class="rcv">
     ${canOrders() ? '<a class="rcv-back" href="#/inventory/orders">← Purchase orders</a>' : ""}
-    <h1>Receive a delivery</h1>
-    <p class="muted">Which order is this delivery for? Match the supplier, or the PO number printed on the docket.</p>
+    <h1>Pending delivery</h1>
+    <p class="muted">Choose the order this delivery is for. Its scanned dockets show beside it, so the docket can be matched and the stock received.</p>
     <input class="rcv-search" type="search" placeholder="Search supplier or PO number" data-role="q" />
     <div class="rcv-pick" data-role="list"><p class="muted">Loading…</p></div>
   </div>`;
   const list = root.querySelector('[data-role="list"]');
-  let pos;
+  let pos, dockets;
   try {
-    pos = (await listPos()).filter((p) => ["sent", "part"].includes(p.status));
+    [pos, dockets] = await Promise.all([
+      listPos().then((all) => all.filter((p) => ["sent", "part"].includes(p.status))),
+      listWaitingDockets().catch((err) => { console.warn("Scanned dockets not loaded:", err); return []; }),
+    ]);
   } catch (e) {
     list.innerHTML = `<p class="rcv-banner is-bad">${esc(e.message || "Couldn't load orders.")}</p>`;
     return;
   }
+  const may = docketCountsByPo(pos, dockets);
+  const linked = new Map();
+  dockets.forEach((d) => { if (d.poId) linked.set(d.poId, (linked.get(d.poId) || 0) + 1); });
+  // Orders with a linked docket first, then ones a docket may match, then the rest as they were
+  const rank = (p) => (linked.get(p.id) ? 2 : may.get(p.id) ? 1 : 0);
+  pos = pos.map((p, i) => ({ p, i })).sort((a, b) => rank(b.p) - rank(a.p) || a.i - b.i).map((x) => x.p);
+
   const draw = (q = "") => {
     const s = q.trim().toLowerCase();
-    const rows = pos.filter((p) => !s || p.number.toLowerCase().includes(s) || p.supplier.name.toLowerCase().includes(s));
+    const rows = pos.filter((p) => !s || String(p.number || "").toLowerCase().includes(s)
+      || String(p.supplier.name || "").toLowerCase().includes(s));
     list.innerHTML = rows.length ? rows.map((p) => {
       const waiting = p.lines.filter((l) => left(l) > 0).length;
+      const nLinked = linked.get(p.id) || 0;
+      const nMay = Math.max(0, (may.get(p.id) || 0) - nLinked);
       return `<a class="rcv-pick-row" href="#/inventory/receive/${encodeURIComponent(p.id)}">
         <span><strong>${esc(p.supplier.name || "No supplier")}</strong>
-          <small>${esc([p.number, p.sentAt && `sent ${niceDate(p.sentAt)}`, p.expectedDate && `expected ${p.expectedDate}`].filter(Boolean).join(" · "))}</small></span>
+          <small>${esc([p.number, p.sentAt && `sent ${niceDate(p.sentAt)}`, p.expectedDate && `expected ${p.expectedDate}`].filter(Boolean).join(" · "))}</small>
+          ${nMay ? `<span class="rcv-pick-dk">${nMay === 1 ? "1 scanned docket may match" : `${nMay} scanned dockets may match`}</span>` : ""}</span>
         <span class="muted">${waiting} line${waiting === 1 ? "" : "s"} waiting</span>
-        <span class="rcv-chip${p.status === "part" ? " is-part" : ""}">${esc(PO_STATUS[p.status])}</span></a>`;
+        <span class="rcv-chip${nLinked ? " is-dk" : p.status === "part" ? " is-part" : ""}">${esc(deliveryStatus(p, nLinked > 0))}</span></a>`;
     }).join("") : `<p class="muted">${pos.length ? "No order matches that."
       : "No orders are waiting for delivery. An order has to be sent, or marked as sent, before stock can be received on it."}</p>`;
   };

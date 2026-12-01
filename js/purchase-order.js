@@ -7,6 +7,8 @@ import {
   savePoEmail, listPoEmails, PO_MAX_QTY,
 } from "./inventory-api.js";
 import { renderDeliveries } from "./po-deliveries.js";
+import { deliveryStatus } from "./receive-po.js";
+import { listWaitingDockets } from "./scanner-api.js";
 import { deliveryError } from "./form-delivery.js";
 import { getLetterhead } from "./form-templates.js";
 import { DEFAULT_LETTERHEAD } from "./form-letterhead.js";
@@ -120,6 +122,7 @@ export async function mountPurchaseOrder(container, { id, staff } = {}) {
   }
     
   let amending = false;   // changing an order that's already been sent (saved only with "Save changes")
+  let dkLinked = false;   // a scanned docket is linked to this order but not yet received
   const drafting = () => canOrder && po.status === "draft";
   const editable = () => drafting() || (canOrder && amending);
   const lockedLine = (l) => amending && (Number(l.received) || 0) > 0;   // some of it has arrived
@@ -205,10 +208,11 @@ export async function mountPurchaseOrder(container, { id, staff } = {}) {
       ? `<strong>Changing a sent order</strong> · <span data-role="state">${dirty ? "Not saved yet: press Save changes" : "No changes yet"}</span>`
       : editable()
       ? `<span data-role="state">${dirty ? "Unsaved changes" : "All changes saved"}</span>`
-      : esc(sentText ? `${sentText}${po.sentVia ? ` (${po.sentVia})` : ""}` : PO_STATUS[po.status])}`;
+      : esc(sentText ? `${sentText}${po.sentVia ? ` (${po.sentVia})` : ""}` : deliveryStatus(po, dkLinked))}`;
     const pill = $('[data-role="pill"]');
-    pill.className = `rq-status is-${po.status}`;
-    pill.textContent = PO_STATUS[po.status];
+    const dk = dkLinked && ["sent", "part"].includes(po.status);
+    pill.className = `rq-status is-${dk ? "dk" : po.status}`;
+    pill.textContent = deliveryStatus(po, dk);
     const nothingIn = po.lines.every((l) => !l.received);
     const acts = [];
     if (amending) {
@@ -1173,6 +1177,9 @@ export async function mountPurchaseOrder(container, { id, staff } = {}) {
   renderAll();
   renderDv();
   loadEmails().then(() => { if (root.isConnected) renderRight(); });
+  listWaitingDockets()
+    .then((list) => { dkLinked = list.some((d) => d.poId === id); if (root.isConnected) renderBar(); })
+    .catch((err) => console.warn("Scanned dockets not loaded:", err));
   listRequests({ max: 300 })
     .then((list) => { reqs = list; if (root.isConnected) renderRight(); })
     .catch(() => { reqs = []; if (root.isConnected) renderRight(); });

@@ -15968,3 +15968,10 @@ body:not(.scan-app) .dkx-doc { top: calc(var(--topbar-h) + var(--recbar-h, 0px) 
   .rcv-dk-card { scroll-snap-align: start; }
   .rcv-dk-peek { display: none; }
 }
+
+/* Pending delivery: status chip, badge and the chosen docket */
+.rcv-chip.is-dk { background: #ede9fe; color: #5b21b6; }
+.rcv-pick-row .rcv-chip { max-width: 210px; white-space: normal; text-align: center; }
+.rcv-dk-card.is-on .rcv-dk-use { background: #fff; color: #0f766e; }
+/* Purchase orders: a docket linked, waiting to be received */
+.rq-status.is-dk { background: #ede9fe; color: #5b21b6; }
