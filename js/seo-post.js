@@ -43,6 +43,8 @@ let infoP = null;
 const loadInfo = () => (infoP ||= api("info").catch(() => { infoP = null; return {}; }));
 let siteP = null;
 const loadSite = () => (siteP ||= api("list").then((r) => r.items || []).catch(() => { siteP = null; return []; }));
+let menusP = null;
+const loadMenus = () => (menusP ||= api("menus").then((r) => r.menus || []).catch((e) => { menusP = null; throw e; }));
 
 /* ---------- Small helpers ---------- */
 const pad = (n) => String(n).padStart(2, "0");
@@ -228,6 +230,7 @@ export async function openPostEditor(opts = {}) {
     cats: item ? (item.categories || []).map(Number) : [],
     sched: item ? item.status === "future" : false, when: item && item.status === "future" ? String(item.date || "").slice(0, 16).replace(" ", "T") : tomorrow9(),
     revOk: false, revBy: "", busy: false, parent: 0, design: null,
+    menuOn: false, menus: null, menusBusy: false, menu: 0, menuParent: 0, menuItem: 0, fresh: false, lk: null,
   };
   const isLive = () => LIVE.includes(st.status);
   const lockReason = () => (item && item.elementor && !item.portalBlock ? `This ${noun} is built with Elementor, so its words are edited in Elementor.`
@@ -412,12 +415,15 @@ export async function openPostEditor(opts = {}) {
     const sign = `<label class="fe-check"><input type="checkbox" data-in="revOk"${st.revOk ? " checked" : ""} /> A clinician has checked the medical content</label>
       <select class="fe-input" data-in="revBy" aria-label="Who checked it"><option value="">Who checked it?</option>
         ${clin.length ? `<optgroup label="Clinicians">${clin.map(opt).join("")}</optgroup><optgroup label="Others">${others.map(opt).join("")}</optgroup>` : people.map(opt).join("")}</select>`;
+    const next = st.status === "publish" && st.id
+      ? `<details class="np-nexts"${st.fresh ? " open" : ""}><summary>${st.fresh ? "Published. Next, while it's fresh" : "Help it get found"}</summary>${nextHtml()}</details>` : "";
+    if (isPage && pub && st.status === "publish" && !st.menus) needMenus();
     if (!pub) {
-      box.innerHTML = `<p class="ws-pe-note">${isLive() ? "It's live. Changes to the words need \"Website: publish and remove\"; titles, Google details, category and images can still be changed."
+      box.innerHTML = `${next}<p class="ws-pe-note">${isLive() ? "It's live. Changes to the words need \"Website: publish and remove\"; titles, Google details, category and images can still be changed."
         : st.status === "pending" ? "Marked ready for review. An Admin can publish it from here." : "Save it as a draft while you work. When it's ready, press Ready for review and an Admin publishes it."}</p>`;
       return;
     }
-    box.innerHTML = isLive() ? `
+    box.innerHTML = isLive() ? `${next}
         ${st.status === "future" ? `<p class="ws-pe-note">Scheduled for <strong>${esc(niceWhen(st.date))}</strong>.</p>
           <label class="lh-field"><span class="lh-label">Change the time</span><input type="datetime-local" class="fe-input" data-in="when" value="${esc(st.when)}" min="${nowInput()}" /></label>
           <button type="button" class="lh-btn" data-a="resched">Save the new time</button>` : '<p class="ws-pe-note">It\'s live on the website.</p>'}
@@ -427,8 +433,151 @@ export async function openPostEditor(opts = {}) {
         <div class="ws-pe-row"><label class="fe-check"><input type="radio" name="when" value="now"${st.sched ? "" : " checked"} /> Publish now</label>
           <label class="fe-check"><input type="radio" name="when" value="later"${st.sched ? " checked" : ""} /> Schedule</label></div>
         ${st.sched ? `<input type="datetime-local" class="fe-input" data-in="when" value="${esc(st.when)}" min="${nowInput()}" />` : ""}
+        ${isPage ? `<div class="np-menu">${menuHtml(true)}</div>` : ""}
         <div class="ws-pe-sign">${sign}</div>
         <p class="ws-pe-note">Times are Perth time.</p>`;
+  }
+
+  /* ----- After publishing: the website menu, links from related pages, Search Console ----- */
+  function menuHtml(toggle) {
+    const head = toggle ? `<label class="fe-check"><input type="checkbox" data-in="menuOn"${st.menuOn ? " checked" : ""} /> Add it to the website menu</label>` : "";
+    if (toggle && !st.menuOn) return head;
+    const M = st.menus;
+    if (!M) return `${head}<p class="ws-pe-note">Reading the menus…</p>`;
+    if (!M.length) return `${head}<p class="ws-pe-note">No menus found on the website.</p>`;
+    const m = M.find((x) => x.id === st.menu) || M[0];
+    const items = m.items || [];
+    const top = items.filter((x) => !x.parent);
+    const kids = (pid) => items.filter((x) => x.parent === pid);
+    return `${head}<select class="fe-input" data-in="menu" aria-label="Which menu">${M.map((x) => `<option value="${x.id}"${x.id === m.id ? " selected" : ""}>${esc(x.name)}${
+        (x.locations || []).length ? ` (${esc(x.locations.join(", "))})` : " (not shown on the website)"}</option>`).join("")}</select>
+      <select class="fe-input" data-in="menuParent" aria-label="Where in the menu"><option value="0">At the top level</option>${top.map((x) =>
+        `<option value="${x.id}"${x.id === st.menuParent ? " selected" : ""}>Under “${esc(x.title)}”</option>${kids(x.id).map((c) =>
+          `<option value="${c.id}"${c.id === st.menuParent ? " selected" : ""}>Under “${esc(x.title)} › ${esc(c.title)}”</option>`).join("")}`).join("")}</select>`;
+  }
+  async function needMenus() {
+    if (st.menus || st.menusBusy) return;
+    st.menusBusy = true;
+    try {
+      st.menus = await loadMenus();
+      const pick = st.menus.find((m) => (m.locations || []).some((l) => /primary|main|header|menu-1/i.test(l)))
+        || st.menus.find((m) => (m.locations || []).length) || st.menus[0];
+      if (!st.menu && pick) st.menu = pick.id;
+      if (st.id) {
+        for (const m of st.menus) {
+          const hit = (m.items || []).find((x) => x.object === st.id);
+          if (hit) { st.menuItem = hit.id; break; }
+        }
+      }
+    } catch (ex) { st.menus = []; showToast(errText(ex)); }
+    finally { st.menusBusy = false; drawPub(); }
+  }
+  // A change in the Publish box (menu choices, which links to add). true when it was one of these.
+  function pubChange(t) {
+    const k = t.dataset.in;
+    if (k === "menuOn") { st.menuOn = t.checked; drawPub(); if (st.menuOn) needMenus(); return true; }
+    if (k === "menu") { st.menu = Number(t.value) || 0; st.menuParent = 0; drawPub(); return true; }
+    if (k === "menuParent") { st.menuParent = Number(t.value) || 0; return true; }
+    if (t.dataset.lk !== undefined && st.lk && st.lk.pick) {
+      const i = Number(t.dataset.lk);
+      if (t.checked) st.lk.pick.add(i); else st.lk.pick.delete(i);
+      drawPub();
+      return true;
+    }
+    return false;
+  }
+  function nextHtml() {
+    const L = st.lk || {};
+    const row = (head, small, act = "") => `<div class="np-next"><div><b>${head}</b>${small ? `<small>${small}</small>` : ""}</div>${act}</div>`;
+    const parts = [];
+    if (can("seo.fix")) {
+      let h = row("Link to it from related pages", "Links from pages Google already shows help it get found sooner.",
+        L.rec ? "" : `<button type="button" class="lh-btn" data-a="linkfind"${L.busy ? " disabled" : ""}>${L.busy === "find" ? "Finding…" : L.items ? "Look again" : "Find places"}</button>`);
+      if (L.rec) {
+        let res = [];
+        try { res = JSON.parse(L.rec.results || "[]"); } catch { res = []; }
+        h += `<ul class="np-lres">${res.map((r) => `<li class="${r.ok ? "is-ok" : "is-bad"}">${r.ok ? "✓" : "⚠"} ${esc(r.title || r.from)}: “${esc(r.anchor)}”${
+          r.ok ? "" : ` (${esc(r.why || "")})`}</li>`).join("")}</ul>
+          <button type="button" class="lh-btn is-quiet" data-a="linkundo"${L.busy ? " disabled" : ""}>${L.busy === "undo" ? "Taking them out…" : "↶ Undo the links"}</button>`;
+      } else if (L.items) {
+        h += L.items.length ? `<div class="np-lks">${L.items.map((x, i) => `<label class="np-lk"><input type="checkbox" data-lk="${i}"${L.pick.has(i) ? " checked" : ""} />
+            <span><b>${esc(x.fromTitle || x.from)}</b><small>${esc(x.ctx).replace(esc(x.anchor), `<mark>${esc(x.anchor)}</mark>`)}</small></span></label>`).join("")}</div>
+          <button type="button" class="lh-btn is-primary" data-a="linkapply"${L.busy || !L.pick.size ? " disabled" : ""}>${
+            L.busy === "apply" ? "Adding…" : `Add ${L.pick.size} link${L.pick.size === 1 ? "" : "s"}`}</button>`
+          : `<p class="ws-pe-note">${esc(L.note || "No natural places found on related pages yet. Try again once it has been in Google for a week or two.")}</p>`;
+      }
+      parts.push(h);
+    }
+    const gsc = info && info.site && st.link
+      ? `https://search.google.com/search-console/inspect?resource_id=${encodeURIComponent(info.site)}&id=${encodeURIComponent(st.link)}` : "";
+    if (gsc) parts.push(row("Ask Google to read it", "In Search Console, press Request indexing. New pages can otherwise take days or weeks to show.",
+      `<a class="lh-btn" href="${esc(gsc)}" target="_blank" rel="noopener">Open ↗</a>`));
+    if (isPage && pub) {
+      parts.push(st.menuItem
+        ? row("In the website menu", "", `<button type="button" class="lh-btn is-quiet" data-a="menurm">Take it out</button>`)
+        : `${row("Add it to the website menu", "")}<div class="np-menu">${menuHtml(false)}<button type="button" class="lh-btn" data-a="menuadd"${
+          st.menus && st.menus.length ? "" : " disabled"}>Add to the menu</button></div>`);
+    }
+    parts.push(row("Share it", esc(st.link), `<button type="button" class="lh-btn" data-a="copylink">Copy the address</button>`));
+    return parts.join("");
+  }
+  const linkId = () => `l_n${st.id}`;   // the record that keeps the links, so they can be undone
+  async function linkFind() {
+    st.lk = { ...(st.lk || {}), busy: "find" };
+    drawPub();
+    try {
+      const r = await api("linkInFind", { path: st.path, focus: val().focus, title: val().title });
+      const items = r.links || [];
+      st.lk = { items, pick: new Set(items.map((_, i) => i)), note: r.note || "" };
+    } catch (ex) { st.lk = null; showToast(errText(ex)); }
+    drawPub();
+  }
+  async function linkApply() {
+    const L = st.lk;
+    const links = L.items.filter((_, i) => L.pick.has(i)).map((x) => ({ from: x.from, anchor: x.anchor }));
+    if (!links.length) return;
+    if (!confirm(`Add a link to this ${noun} on ${links.length} page${links.length === 1 ? "" : "s"}? They change on the website straight away, and you can undo them here.`)) return;
+    L.busy = "apply";
+    drawPub();
+    try { const r = await api("linkApply", { issueId: linkId(), path: st.path, links }); st.lk = { rec: r.rec }; showToast("Links added"); }
+    catch (ex) { L.busy = ""; showToast(errText(ex)); }
+    drawPub();
+  }
+  async function linkUndo() {
+    const L = st.lk;
+    L.busy = "undo";
+    drawPub();
+    try {
+      const r = await api("termUndo", { issueId: linkId() });
+      st.lk = r.left ? { rec: r.rec } : null;
+      showToast(r.left ? "Some links couldn't be taken out: those pages were edited since" : "Links taken out");
+    } catch (ex) { L.busy = ""; showToast(errText(ex)); }
+    drawPub();
+  }
+  async function menuAdd(afterPub) {
+    if (!st.menu) { showToast("Choose a menu."); return false; }
+    try {
+      const r = await api("menuAdd", { id: st.id, menu: st.menu, parent: st.menuParent || 0 });
+      st.menuItem = r.itemId || 0;
+      menusP = null;
+      showToast(r.already ? "It's already in that menu" : "Added to the menu");
+      return true;
+    } catch (ex) {
+      showToast(afterPub ? `Published, but it wasn't added to the menu: ${errText(ex)}` : errText(ex));
+      return false;
+    } finally { drawPub(); }
+  }
+  async function menuRemove() {
+    if (!confirm(`Take this ${noun} out of the website menu? It stays published.`)) return;
+    try { await api("menuAdd", { id: st.id, remove: st.menuItem }); st.menuItem = 0; menusP = null; showToast("Taken out of the menu"); }
+    catch (ex) { showToast(errText(ex)); }
+    drawPub();
+  }
+  async function afterPublish() {
+    st.fresh = true;
+    if (isPage && st.menuOn && st.menu && !st.menuItem) await menuAdd(true);
+    drawPub();
+    $("pub").scrollIntoView({ behavior: "smooth", block: "start" });
   }
 
   function drawFeat() {
@@ -867,6 +1016,7 @@ export async function openPostEditor(opts = {}) {
     else if (k === "when") st.when = e.target.value;
     else if (e.target.name === "when") { st.sched = e.target.value === "later"; drawPub(); drawTop(); }
     else if (pageChange(e.target)) return;
+    else if (pubChange(e.target)) return;
     changed();
   });
   body.addEventListener("paste", (e) => {
@@ -937,6 +1087,15 @@ export async function openPostEditor(opts = {}) {
     else if (act === "assess") await runAssess();
     else if (act === "applyall") applyAll();
     else if (act === "preview") await openPreview();
+    else if (act === "linkfind") await linkFind();
+    else if (act === "linkapply") await linkApply();
+    else if (act === "linkundo") await linkUndo();
+    else if (act === "menuadd") await menuAdd(false);
+    else if (act === "menurm") await menuRemove();
+    else if (act === "copylink") {
+      try { await navigator.clipboard.writeText(st.link); showToast("Address copied"); }
+      catch { showToast(st.link); }
+    }
     else if (act === "suggest") await suggest(a);
     else if (act === "feat") pickImage("featured");
     else if (act === "nofeat") { st.featured = 0; st.featuredUrl = ""; drawFeat(); changed(); }
@@ -948,8 +1107,8 @@ export async function openPostEditor(opts = {}) {
       const b = blockers();
       const when = st.sched ? `Schedule it for ${niceWhen(st.when)}?` : "Publish it on the website now?";
       if (!confirm(b.length ? `${when}\n\nStill to look at:\n• ${b.join("\n• ")}` : when)) return;
-      await save(st.sched ? { status: "future", date: st.when.replace("T", " "), reviewedBy: st.revBy } : { status: "publish", reviewedBy: st.revBy },
-        st.sched ? "Scheduled" : "Published. It's live on the website now.");
+      if (await save(st.sched ? { status: "future", date: st.when.replace("T", " "), reviewedBy: st.revBy } : { status: "publish", reviewedBy: st.revBy },
+        st.sched ? "Scheduled" : "Published. It's live on the website now.")) await afterPublish();
     } else if (act === "update") {
       const wordsChanged = !locked && toBlocks(body) !== base.content;
       if (wordsChanged && needSign()) return;
@@ -1034,9 +1193,10 @@ export async function mountNewContent(container, { param = "" } = {}) {
 }
 
 function injectCss() {
-  if (document.getElementById("np-css")) return;
+  if (document.getElementById("np-css-2")) return;
+  document.getElementById("np-css")?.remove();
   const s = document.createElement("style");
-  s.id = "np-css";
+  s.id = "np-css-2";
   s.textContent = `
 .np{max-width:1000px}
 .np-head h3{margin:0 0 4px;font-size:18px}
@@ -1109,6 +1269,24 @@ function injectCss() {
 .np-pv-frame iframe{display:block;border:0}
 .np-pv-note{margin:0;padding:6px 14px 10px;font-size:12px;color:#cbd5e1}
 .np-bad{color:#b91c1c}.np-good{color:#15803d}.np-mid{color:#b45309}
+.np-nexts{margin:0 0 10px;padding:10px 12px;border:1px solid #bbf7d0;border-radius:12px;background:#f0fdf4}
+.np-nexts summary{cursor:pointer;font-size:13px;font-weight:700;color:#14532d}
+.np-nexts[open] summary{margin-bottom:6px}
+.np-next{display:flex;gap:8px;align-items:flex-start;padding:8px 0;border-top:1px solid #dcfce7}
+.np-next:first-of-type{border-top:0}
+.np-next>div{flex:1;min-width:0}
+.np-next b{display:block;font-size:12.5px;color:#0f172a}
+.np-next small{display:block;font-size:11.5px;color:#64748b;line-height:1.45;overflow-wrap:anywhere}
+.np-next .lh-btn{flex:none;padding:4px 10px;font-size:12px;min-height:0}
+.np-lks{display:flex;flex-direction:column;gap:5px;margin:4px 0 8px}
+.np-lk{display:flex;gap:8px;align-items:flex-start;padding:7px 9px;border:1px solid #e5e7eb;border-radius:9px;background:#fff;cursor:pointer}
+.np-lk span{display:flex;flex-direction:column;min-width:0}
+.np-lk b{font-size:12.5px}
+.np-lk small{font-size:11.5px;color:#475569;line-height:1.45}
+.np-lk mark{background:#ccfbf1;color:inherit;border-radius:3px;padding:0 2px}
+.np-lres{list-style:none;margin:4px 0 6px;padding:0;font-size:12px;line-height:1.6}
+.np-lres .is-ok{color:#15803d}.np-lres .is-bad{color:#b45309}
+.np-menu{display:flex;flex-direction:column;gap:6px;margin:6px 0 8px}
 @media (max-width:640px){.np-row{grid-template-columns:minmax(0,1fr) auto}.np-type{display:none}}`;
   document.head.appendChild(s);
 }
