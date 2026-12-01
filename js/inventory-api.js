@@ -498,8 +498,14 @@ export async function listMovesBetween(from, to, types = null) {
 
 // ops: [{ loc, batch, expiry, delta }], all applied together.
 // type: add | count | move | writeoff (receive and use come in later phases)
-export async function applyStock(product, { type, ops, reason = "", note = "" }, staff) {
+// date (write-offs only, YYYY-MM-DD): when it was really written off. Earlier than today: logged as happening that day
+// (effectiveDate), and opening counts done since are corrected. Returns { id, backdated }.
+export async function applyStock(product, { type, ops, reason = "", note = "", date = "" }, staff) {
   const byUid = uid();
+  const today = dayKey();
+  const when = type === "writeoff" && date ? String(date) : "";
+  if (when && (!KEY_RE.test(when) || when > today)) throw new Error("Choose the date it was written off. It can't be in the future.");
+  const eff = when && when < today ? when : "";
   const lines = (ops || [])
     .map((o) => ({
       loc: LOCATIONS.some((l) => l.key === o.loc) ? o.loc : "shelf",
@@ -515,6 +521,7 @@ export async function applyStock(product, { type, ops, reason = "", note = "" },
 
   const pRef = doc(db, "inv_products", product.id);
   const refs = lines.map((l) => doc(db, "inv_lots", lotId(product.id, l.loc, l.batch, l.expiry)));
+  const mRef = doc(collection(db, "inv_moves"));
 
   await runTransaction(db, async (tx) => {
     // All reads first
@@ -548,12 +555,23 @@ export async function applyStock(product, { type, ops, reason = "", note = "" },
     });
 
     tx.update(pRef, { stock, stockAt: serverTimestamp() });
-    tx.set(doc(collection(db, "inv_moves")), {
+    tx.set(mRef, {
       type, productId: product.id, productName: product.name, unit: product.stockUnit,
-      lines, reason: clip(reason, 60), note: clip(note, 500), ref: "",
+      lines, reason: clip(reason, 60), note: clip([eff && `Written off ${eff}`, note].filter(Boolean).join(" · "), 500), ref: "",
+      ...(eff ? { effectiveDate: eff } : {}),
       by: String((staff && staff.name) || "").slice(0, 120), byUid, at: serverTimestamp(),
     });
   });
+
+  // Written off on an earlier day: opening counts done since then were compared with digital that still had it
+  const backdated = eff
+    ? await backdateCounts(lines.filter((l) => l.delta < 0).map((l, i) => ({
+        saleId: `${mRef.id}:${i}`, productId: product.id, date: eff, loc: l.loc,
+        rows: [{ batch: l.batch, expiry: l.expiry, taken: -l.delta }],
+      })), staff, { kind: "writeoff" })
+      .catch((err) => { console.warn("Counts not corrected:", err); return { lines: 0, closed: 0, skipped: [], failed: 1 }; })
+    : { lines: 0, closed: 0, skipped: [], failed: 0 };
+  return { id: mRef.id, backdated };
 }
 
 /* ===================== Order requests ===================== */
@@ -3583,6 +3601,8 @@ export const INV_OUTCOMES = {
     help: "Used on a patient before the count, but recorded afterwards (from a paper record). Closed automatically when it was recorded." },
   "late-return": { label: "Returned before the count", adjust: false, system: true,
     help: "A patient returned it before the count, but it was recorded afterwards. Closed automatically when it was recorded." },
+  "late-writeoff": { label: "Written off before the count", adjust: false, system: true,
+    help: "Written off before the count, but recorded afterwards. Closed automatically when it was recorded." },
    baseline: { label: "Starting stock set", adjust: false, system: true,
     help: "Closed when the starting stock was set from an opening count." },
 };
@@ -4726,7 +4746,8 @@ export async function applyInvoiceSales(rows, staff, onProgress = () => {}) {
 // applied: [{ saleId, productId, date, loc ("shelf" if missing), rows: [{ batch, expiry, taken }] }]
 // kind: "sale" (Timely invoices, sales recorded by hand) or "use" (treatments recorded from paper)
 // before: only counts saved before this moment (e.g. a write-off that already took the stock off digital)
-export async function backdateCounts(applied, staff, { kind = "sale", before = null } = {}) {
+// until (YYYY-MM-DD, optional): only counts on or before that day
+export async function backdateCounts(applied, staff, { kind = "sale", before = null, until = "" } = {}) {
   const out = { lines: 0, closed: 0, skipped: [], failed: 0 };
   const list = applied.filter((a) => (a.rows || []).some((r) => Number(r.taken) > 0));
   if (!list.length) return out;
@@ -4743,6 +4764,12 @@ export async function backdateCounts(applied, staff, { kind = "sale", before = n
       fixed: "Corrected: sold before the count, invoice uploaded later", closed: "Closed: sold before the count, invoice uploaded later",
       what: "sold on invoices dated before the count", count: "Corrected for invoices uploaded after the count",
     },
+    writeoff: {
+      outcome: "late-writeoff", line: "Written off before the count; recorded later",
+      inv: "Written off before the count; recorded afterwards. Stock wasn't changed.",
+      fixed: "Corrected: written off before the count, recorded later", closed: "Closed: written off before the count, recorded later",
+      what: "written off before the count", count: "Corrected for write-offs recorded after the count",
+    },
     // Returns put stock back, so the count's digital goes UP instead of down
     return: {
       outcome: "late-return", line: "Returned before the count; recorded later", add: true,
@@ -4754,7 +4781,8 @@ export async function backdateCounts(applied, staff, { kind = "sale", before = n
   const T = TEXT[kind] || TEXT.sale;
   const from = addDaysKey(list.map((a) => a.date).sort()[0], 1);
   const counts = (await listCounts({ from }))
-    .filter((c) => c.kind === "opening" && !c.superseded && (!before || (c.at && c.at < before)));
+    .filter((c) => c.kind === "opening" && !c.superseded && (!before || (c.at && c.at < before))
+      && (!until || (c.dateKey || "") <= until));
   const by = who(staff);
   const me = uid();
 
@@ -5049,7 +5077,9 @@ export async function recordPaperUse(product, {
     ? await backdateCounts(
       lines.map((l, i) => ({ saleId: `${uRef.id}:${i}`, productId: product.id, date, loc: l.loc,
         rows: [{ batch: l.batch, expiry: l.expiry, taken: l.n }] })),
-      staff, { kind: "use", before: fromMove && fromMove.at instanceof Date ? fromMove.at : null },
+      staff, { kind: "use", before: fromMove && fromMove.at instanceof Date ? fromMove.at : null,
+        // A write-off dated earlier already corrected the counts after its own date
+        until: fromMove && KEY_RE.test(fromMove.effectiveDate || "") ? fromMove.effectiveDate : "" },
     ).catch((err) => { console.warn("Counts not corrected:", err); return { lines: 0, closed: 0, skipped: [], failed: 1 }; })
     : { lines: 0, closed: 0, skipped: [], failed: 0 };
   return { usageId: uRef.id, backdated };

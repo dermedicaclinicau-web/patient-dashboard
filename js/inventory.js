@@ -226,8 +226,9 @@ function paperUseDialogFor(p, lots, staff, from = null, prefill = null) {
       // A write-off's note often says when and who: "Usage: 22/10 Dianne Anderson"
       let guessDate = today, guessName = "";
       if (prefill && /^\d{4}-\d{2}-\d{2}$/.test(prefill.date || "") && prefill.date <= today) guessDate = prefill.date;
+      if (from && /^\d{4}-\d{2}-\d{2}$/.test(from.effectiveDate || "") && from.effectiveDate <= today) guessDate = from.effectiveDate;
       if (from) {
-        const t = String(from.note || "");
+        const t = String(from.note || "").replace(/Written off \d{4}-\d{2}-\d{2}\s*·?\s*/i, "");
         const dm = /(\d{1,2})\/(\d{1,2})(?:\/(\d{2,4}))?/.exec(t);
         if (dm) {
           const y = dm[3] ? (dm[3].length === 2 ? 2000 + +dm[3] : +dm[3]) : new Date().getFullYear();
@@ -2526,7 +2527,12 @@ export function mountInventory(container, { param = "", staff = null } = {}) {
               `<option value="${i}">${esc(lotLabel(l))}${expiryState(l.expiry) === "expired" ? " · EXPIRED" : ""}</option>`).join("")}</select></label>`
             : '<p class="tb-none">There is no stock to write off.</p>')
           : `<div class="lh-field"><span class="lh-label">From</span>${seg("loc", LOCATIONS.map((l) => [l.key, `${l.label} (${p.stock[l.key]})`]), p.stock.shelf > 0 ? "shelf" : "jt")}</div>`}
-        ${qtyField("How many")}
+        <div class="inv-two">
+          ${qtyField("How many")}
+          <label class="lh-field"><span class="lh-label">Date written off</span>
+            <input type="date" name="date" value="${dayKey()}" max="${dayKey()}" /></label>
+        </div>
+        <p class="inv-hint" data-role="wodate" hidden></p>
         <label class="lh-field"><span class="lh-label">Reason</span><select class="fb-select" name="reason">${WRITEOFF_REASONS.map((r) => `<option>${r}</option>`).join("")}</select></label>`;
     }
 
@@ -2563,6 +2569,18 @@ export function mountInventory(container, { param = "", staff = null } = {}) {
         dlg.querySelector('[data-role="avail"]').textContent = `Available to move: ${plural(avail, unit)}.`;
       };
       syncMove();
+      // Write-off: an earlier date says what happens to it
+      if (mode === "writeoff" && f.date) {
+        const hint = dlg.querySelector('[data-role="wodate"]');
+        const syncDate = () => {
+          const v = f.date.value;
+          const early = /^\d{4}-\d{2}-\d{2}$/.test(v) && v < dayKey();
+          hint.hidden = !early;
+          if (early) hint.textContent = `Dated ${niceDate(v)}. It's logged as written off that day, and opening counts done since then are corrected.`;
+        };
+        f.date.addEventListener("input", syncDate);
+        syncDate();
+      }
       form.addEventListener("change", (e) => { if (e.target.name === "from") syncMove(); if (e.target.name === "lot" && mode === "move") {
         const l = moveLots()[Number(f.lot.value)];
         dlg.querySelector('[data-role="avail"]').textContent = `Available to move: ${plural(l ? l.qty : 0, unit)}.`;
@@ -2612,6 +2630,10 @@ export function mountInventory(container, { param = "", staff = null } = {}) {
             reason = `${locLabel(from)} → ${locLabel(to)}`;
           } else {
             if (!(qty >= 1)) throw new Error("Enter how many to write off.");
+            if (f.date && (!/^\d{4}-\d{2}-\d{2}$/.test(f.date.value) || f.date.value > dayKey())) {
+              throw new Error(f.date.validity && f.date.validity.badInput
+                ? "That date doesn't exist. Check the day." : "Choose the date it was written off. It can't be in the future.");
+            }
             if (p.tracked) {
               const l = lots[Number(f.lot.value)];
               if (!l) throw new Error("There is no stock to write off.");
@@ -2629,10 +2651,16 @@ export function mountInventory(container, { param = "", staff = null } = {}) {
         btn.disabled = true;
         btn.textContent = "Saving…";
         try {
-          await applyStock(p, { type: mode, ops, reason, note: f.note.value }, staff);
+          const res = await applyStock(p, { type: mode, ops, reason, note: f.note.value,
+            date: mode === "writeoff" && f.date ? f.date.value : "" }, staff);
           saved = true;
           dlg.close();
-          showToast(mode === "move" ? "Stock moved" : mode === "count" ? "Count saved" : mode === "add" ? "Stock added" : "Stock written off");
+          const bd = (res && res.backdated) || {};
+          const early = mode === "writeoff" && f.date && f.date.value < dayKey();
+          showToast(mode === "move" ? "Stock moved" : mode === "count" ? "Count saved" : mode === "add" ? "Stock added"
+            : [`Stock written off${early ? `, dated ${niceDate(f.date.value)}` : ""}.`,
+              bd.lines ? `${bd.lines} count line${bd.lines === 1 ? "" : "s"} corrected${bd.closed ? `, ${bd.closed} investigation${bd.closed === 1 ? "" : "s"} closed` : ""}.` : "",
+              bd.skipped && bd.skipped.length ? `Already accepted, so not changed: ${bd.skipped.join(", ")}.` : ""].filter(Boolean).join(" "));
         } catch (ex) {
           console.error("Stock change failed:", ex);
           err.textContent = errText(ex, "Couldn't save. Try again.");
@@ -3220,7 +3248,8 @@ export function mountInventory(container, { param = "", staff = null } = {}) {
                    The base count isn't changed: change it in the Base count section if it was wrong too.`
                 : paper
                 ? "It goes back into stock, and the patient's usage is cleared (the original stays on their record, with your reason). Opening counts corrected for it aren't changed back: check Count differences afterwards."
-                : "It goes back into stock, and the write-off is marked Undone (and left out of wastage)."}</p></div>
+                : `It goes back into stock, and the write-off is marked Undone (and left out of wastage).${m.effectiveDate
+                  ? " Opening counts corrected for it aren't changed back: check Count differences afterwards." : ""}`}</p></div>
             <label class="lh-field"><span class="lh-label">Why</span>
               <input name="why" maxlength="300" placeholder="${fix ? "e.g. Wrong base count date" : paper ? "e.g. Recorded on the wrong patient" : "e.g. Written off by mistake"}" /></label>
             ${paper || fix ? "" : `<p class="inv-hint">Was it actually used on a patient? Close this and choose <strong>Used on a patient…</strong>,
