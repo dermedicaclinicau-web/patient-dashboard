@@ -49,16 +49,23 @@ export function mountMyVisits(host, { onCount = null, max = 8 } = {}) {
       ${st.count > st.rows.length ? `<p class="mv-intro">Showing the newest ${st.rows.length} of ${st.count}.</p>` : ""}`;
   }
 
-  async function load() {
-    st.rows = null;
-    st.problem = "";
-    draw();
+  // quiet: checked again in the background. The list stays on screen until the new answer arrives,
+  // and a failed background check leaves it as it was.
+  async function load(quiet = false) {
+    const bg = quiet === true && Array.isArray(st.rows) && !st.problem;
+    if (!bg) {
+      st.rows = null;
+      st.problem = "";
+      draw();
+    }
     try {
       const r = await callApi({ action: "paper", op: "mine" });
       if (r && r.problem) throw new Error(r.problem);
       st.rows = (r && r.rows) || [];
       st.count = (r && r.count) || st.rows.length;
+      st.problem = "";
     } catch (e) {
+      if (bg) { console.warn("Visits not checked again:", e); return; }
       st.rows = [];
       st.problem = (e && e.message) || "Your visits couldn't be checked.";
     }
@@ -122,6 +129,32 @@ export function mountMyVisits(host, { onCount = null, max = 8 } = {}) {
     else if (a === "record") window.open(`${location.pathname}${location.search}#/patient/${encodeURIComponent(b.dataset.pid)}`, "_blank");
     else if (a === "sort") sortVisit(b.dataset.key);
   });
+
+  // A treatment record saved in another tab (e.g. after Record now): check again, so the visit drops off.
+  // Several forms saved close together lead to one check.
+  let bc = null, timer = null;
+  const onSaved = (m) => {
+    if (!host.isConnected) { stop(); return; }
+    if (!m || m.type !== "form-saved" || (m.category && m.category !== "treatment")) return;
+    clearTimeout(timer);
+    timer = setTimeout(() => load(true), 1500);
+  };
+  const onStorage = (e) => {
+    if (e.key !== "dm.formSaved" || !e.newValue) return;
+    try { onSaved(JSON.parse(e.newValue)); } catch { /* ignore */ }
+  };
+  try {
+    bc = new BroadcastChannel("dm-forms");
+    bc.onmessage = (e) => onSaved(e.data);
+  } catch {
+    bc = null;
+    window.addEventListener("storage", onStorage);   // older browsers
+  }
+  function stop() {
+    if (bc) { bc.close(); bc = null; }
+    window.removeEventListener("storage", onStorage);
+    clearTimeout(timer);
+  }
 
   load();
   return { reload: load };
