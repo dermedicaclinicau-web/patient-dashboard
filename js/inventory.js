@@ -8,7 +8,7 @@ import {
   listCounts, listInvestigations, dayKey, 
   isSharedProduct, listOpenContainers, openContainer, finishContainer, openState, expectedUses, FINISH_REASONS,
   setStartingStock, PO_EMAIL_TAGS, fillPoTemplate, poNumberBase, PO_ORDER_TAG_RE, setTracking, correctLot,
-  listKits, listKitDays, recordManualSale, undoMove, recordPaperUse, isKitProduct,
+  listKits, listKitDays, recordManualSale, undoMove, recordPaperUse, isKitProduct, editWriteoff,
   recordPatientReturn, recordSupplierReturn, markReturnCredited, listReturns, RETURN_REASONS, RETURN_STATUS,
   rebuildPlan, applyRebuild, listCountsOn, getInvoiceSettings, saveInvoiceSettings,
   listBaseCounts, saveBaseCount, planFromBases, productLedger, suggestInvoiceLinks, invoiceNameKey,
@@ -211,21 +211,29 @@ function linesText(m, label = "Batch") {
   return (m.lines || []).map((l) => `${locLabel(l.loc)} ${l.delta > 0 ? "+" : "−"}${Math.abs(l.delta)}${
     l.batch ? ` (${label} ${l.batch})` : ""}`).join(" · ");
 }
-// acts: Undo on write-offs and paper records that haven't been undone; "Used on a patient…" on write-offs (Manage inventory)
+// acts: Edit, Undo and "Used on a patient…" on write-offs; Undo on paper records and hand corrections (Manage inventory).
+// An edited write-off shows once, as it is now: the entries behind the edit are left out.
 function movesHtml(moves, showProduct = true, labelOf = () => "Batch", acts = false) {
-  if (!moves.length) return '<p class="tb-none">No stock changes yet.</p>';
+  const list = moves.filter((m) => !m.replaced && !(m.type === "undo" && m.undoKind === "edit"));
+  if (!list.length) return '<p class="tb-none">No stock changes yet.</p>';
   const undoable = (m) => !!m.id && !m.undone && (m.type === "writeoff" || (m.type === "use" && m.paper === true) || canUndoCorrection(m));
-  return `<ul class="inv-moves">${moves.map((m) => `
+  return `<ul class="inv-moves">${list.map((m) => {
+    const detail = [linesText(m, labelOf(m.productId)), m.reason, m.note && niceNote(m.note)].filter(Boolean).join(" · ");
+    const edited = m.replaces ? ` <span class="inv-flag is-info" title="${esc(`Edited by ${m.editedBy || m.by || "someone"}${
+      m.editedAt ? `, ${when(new Date(m.editedAt))}` : ""}`)}">Edited</span>` : "";
+    return `
     <li${m.undone ? ' class="is-undone"' : ""}>
       <span class="inv-m-when">${moveWhen(m)}</span>
-      <span class="inv-m-main"><strong>${esc(MOVE_TYPES[m.type] || m.type)}</strong>${m.undone ? ' <span class="inv-flag">Undone</span>' : ""}${
+      <span class="inv-m-main"><strong>${esc(MOVE_TYPES[m.type] || m.type)}</strong>${m.undone ? ' <span class="inv-flag">Undone</span>' : ""}${edited}${
         showProduct ? ` · ${esc(m.productName || "")}` : ""}
-        <small>${esc(linesText(m, labelOf(m.productId)))}${m.reason ? ` · ${esc(m.reason)}` : ""}${m.note ? ` · ${esc(niceNote(m.note))}` : ""}</small>
+        <small>${esc(detail)}</small>
         ${acts && undoable(m) ? `<span class="inv-m-acts">
+          ${m.type === "writeoff" ? `<button type="button" class="lh-btn is-quiet" data-editmove="${esc(m.id)}">Edit</button>` : ""}
           <button type="button" class="lh-btn is-quiet" data-undo="${esc(m.id)}">Undo</button>
           ${m.type === "writeoff" ? `<button type="button" class="lh-btn is-quiet" data-touse="${esc(m.id)}">Used on a patient…</button>` : ""}</span>` : ""}</span>
-      <span class="inv-m-by">${esc(m.by || "")}</span>
-    </li>`).join("")}</ul>`;
+      <span class="inv-m-by">${esc(m.writtenOffBy || m.by || "")}</span>
+    </li>`;
+  }).join("")}</ul>`;
 }
 
 // Used on a patient, recorded on paper. from: a write-off to turn into this instead.
@@ -3241,6 +3249,117 @@ export function mountInventory(container, { param = "", staff = null } = {}) {
       });
     }
 
+    // Correct a write-off: which batch or place, how many, the date, the reason and the note
+    function editWriteoffDialog(p, m) {
+      const today = dayKey();
+      const unit = p.stockUnit;
+      const ol = (m.lines || []).find((l) => Number(l.delta) < 0) || {};
+      const was = { loc: ol.loc === "jt" ? "jt" : "shelf", batch: String(ol.batch || ""), expiry: String(ol.expiry || ""), n: -(Number(ol.delta) || 0) };
+      const wasDay = /^\d{4}-\d{2}-\d{2}$/.test(m.effectiveDate || "") ? m.effectiveDate : dayKey(m.at || new Date());
+      const wasNote = String(m.note || "").replace(/^Written off \d{4}-\d{2}-\d{2}\s*(·\s*)?/, "");
+      const isWas = (x) => x.loc === was.loc && x.batch === was.batch && x.expiry === was.expiry;
+      const lots = lotsOf(p.id).map((l) => ({ ...l }));
+      if (p.tracked && !lots.some(isWas)) lots.push({ ...was, qty: 0 });
+      // What's there now, plus what this write-off puts back when it's changed
+      const avail = (x) => (p.tracked ? (lots.find((l) => l.loc === x.loc && l.batch === x.batch && l.expiry === x.expiry) || { qty: 0 }).qty
+        : p.stock[x.loc]) + (isWas(x) ? was.n : 0);
+      const reasons = !m.reason || WRITEOFF_REASONS.includes(m.reason) ? WRITEOFF_REASONS : [...WRITEOFF_REASONS, m.reason];
+      const whereHtml = p.tracked
+        ? `<label class="lh-field"><span class="lh-label">${esc(batchName(p))}</span><select class="fb-select" name="lot">${lots.map((l, i) =>
+            `<option value="${i}"${isWas(l) ? " selected" : ""}>${esc(`${locLabel(l.loc)} · ${batchText(p, l.batch)} · Exp ${niceDate(l.expiry)} · ${plural(avail(l), unit)}`)}</option>`).join("")}</select></label>`
+        : `<div class="lh-field"><span class="lh-label">From</span>${seg("loc", LOCATIONS.map((l) =>
+            [l.key, `${l.label} (${avail({ loc: l.key, batch: "", expiry: "" })})`]), was.loc)}</div>`;
+
+      return new Promise((resolve) => {
+        let saved = false;
+        const d2 = openDialog("inv-dlg", `
+          <form class="lh-form" novalidate>
+            <div class="lh-dialog-head"><h3>Edit write-off: ${esc(p.name)}</h3>
+              <p>Written off by ${esc(m.writtenOffBy || m.by || "someone")}, ${esc(when(m.at))}. Stock is put right straight away.</p></div>
+            ${whereHtml}
+            <div class="inv-two">
+              <label class="lh-field"><span class="lh-label">How many</span>
+                <div class="fe-num"><input class="fe-input" name="qty" type="number" min="1" step="1" inputmode="numeric" value="${was.n}" />
+                  <span>${esc(unitPlural(unit))}</span></div></label>
+              <label class="lh-field"><span class="lh-label">Date written off</span>
+                <input type="date" name="date" value="${wasDay}" max="${today}" /></label>
+            </div>
+            <label class="lh-field"><span class="lh-label">Reason</span><select class="fb-select" name="reason">${reasons.map((r) =>
+              `<option${r === m.reason ? " selected" : ""}>${esc(r)}</option>`).join("")}</select></label>
+            <label class="lh-field"><span class="lh-label">Note (optional)</span><input name="note" maxlength="400" value="${esc(wasNote)}" /></label>
+            <p class="inv-hint" data-role="pv" hidden></p>
+            <p class="lh-error" role="alert" hidden></p>
+            <div class="lh-actions">
+              <button type="button" class="lh-btn is-quiet" data-act="cancel">Cancel</button>
+              <button type="submit" class="lh-btn is-primary">Save changes</button>
+            </div>
+          </form>`);
+        const form = d2.querySelector("form");
+        const f = form.elements;
+        const err = d2.querySelector(".lh-error");
+        const pv = d2.querySelector('[data-role="pv"]');
+        const pick = () => (p.tracked ? lots[Number(f.lot.value)] : { loc: f.loc.value, batch: "", expiry: "" });
+        const where = (x) => `${locLabel(x.loc)}${x.batch ? ` (${batchText(p, x.batch)})` : ""}`;
+        const cap = (t) => t.charAt(0).toUpperCase() + t.slice(1);
+        const sync = () => {
+          const w = pick();
+          const n = parseInt(f.qty.value, 10) || 0;
+          const d = f.date.value;
+          const bits = [];
+          if (isWas(w) && n && n !== was.n) {
+            const k = Math.abs(n - was.n);
+            bits.push(n < was.n ? `${plural(k, unit)} go${k === 1 ? "es" : ""} back into ${where(w)}`
+              : `${plural(k, unit)} more come${k === 1 ? "s" : ""} off ${where(w)}`);
+          }
+          if (!isWas(w) && n) bits.push(`${plural(was.n, unit)} back into ${where(was)}, and ${plural(n, unit)} off ${where(w)}`);
+          if (/^\d{4}-\d{2}-\d{2}$/.test(d) && d !== wasDay) {
+            bits.push(`dated ${niceDate(d)} instead of ${niceDate(wasDay)}. Opening counts in between are corrected`);
+          }
+          pv.hidden = !bits.length;
+          pv.textContent = bits.length ? `${cap(bits.join(". "))}.` : "";
+          err.hidden = true;
+        };
+        sync();
+        form.addEventListener("input", sync);
+        form.addEventListener("change", sync);
+        d2.querySelector('[data-act="cancel"]').addEventListener("click", () => d2.close());
+
+        form.addEventListener("submit", async (e) => {
+          e.preventDefault();
+          const fail = (t) => { err.textContent = t; err.hidden = false; };
+          const w = pick();
+          const n = parseInt(f.qty.value, 10);
+          const d = f.date.value;
+          if (!(n >= 1)) { fail("Enter how many (1 or more)."); return; }
+          if (n > avail(w)) { fail(`Only ${plural(avail(w), unit)} in ${where(w)}, counting this write-off.`); return; }
+          if (!/^\d{4}-\d{2}-\d{2}$/.test(d) || d > today) {
+            fail(f.date.validity && f.date.validity.badInput ? "That date doesn't exist. Check the day."
+              : "Choose the date it was written off. It can't be in the future.");
+            return;
+          }
+          const btn = form.querySelector('[type="submit"]');
+          btn.disabled = true;
+          btn.textContent = "Saving…";
+          try {
+            const r = await editWriteoff(p, m, { loc: w.loc, batch: w.batch, expiry: w.expiry, qty: n, date: d,
+              reason: f.reason.value, note: f.note.value }, staff);
+            saved = true;
+            d2.close();
+            const bd = r.backdated || {};
+            showToast(["Write-off updated.",
+              bd.lines ? `${bd.lines} count line${bd.lines === 1 ? "" : "s"} corrected${bd.closed ? `, ${bd.closed} investigation${bd.closed === 1 ? "" : "s"} closed` : ""}.` : "",
+              bd.skipped && bd.skipped.length ? `Already accepted, so not changed: ${bd.skipped.join(", ")}.` : ""].filter(Boolean).join(" "));
+          } catch (ex) {
+            console.error("Edit write-off failed:", ex);
+            fail(errText(ex, "Couldn't save. Try again."));
+            btn.disabled = false;
+            btn.textContent = "Save changes";
+          }
+        });
+        d2.addEventListener("close", () => resolve(saved));
+      });
+    }
+
     function undoDialog(p, m) {
       const paper = m.type === "use";
       const fix = canUndoCorrection(m);
@@ -3652,6 +3771,12 @@ export function mountInventory(container, { param = "", staff = null } = {}) {
       if (cr) {
         const r = pdReturns.find((x) => x.id === cr.dataset.credit);
         if (r && await creditDialog(r)) { if (dlg.open) draw(); }
+        return;
+      }
+      const em = e.target.closest("[data-editmove]");
+      if (em) {
+        const m = pdMoves.find((x) => x.id === em.dataset.editmove);
+        if (m && await editWriteoffDialog(p, m)) { await load(); if (dlg.open) draw(); }
         return;
       }
       const un = e.target.closest("[data-undo]");

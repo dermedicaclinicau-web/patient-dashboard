@@ -469,9 +469,11 @@ export async function listMoves({ productId = "", max = 150 } = {}) {
   const list = snap.docs
     .map((d) => { const x = d.data() || {}; return { id: d.id, ...x, at: toDate(x.at) }; })
     .sort((a, b) => (b.at ? b.at.getTime() : 0) - (a.at ? a.at.getTime() : 0));
-  // Write-offs that have since been undone are marked, so they show as Undone
+  // Write-offs that have since been undone are marked, so they show as Undone.
+  // One that was edited is marked replaced: its corrected version shows in its place.
   const undone = new Set(list.filter((m) => m.type === "undo").map((m) => String(m.undoOf || "")));
-  return list.map((m) => (undone.has(m.id) ? { ...m, undone: true } : m)).slice(0, max);
+  const edited = new Set(list.filter((m) => m.type === "undo" && m.undoKind === "edit").map((m) => String(m.undoOf || "")));
+  return list.map((m) => (undone.has(m.id) ? { ...m, undone: true, ...(edited.has(m.id) ? { replaced: true } : {}) } : m)).slice(0, max);
 }
 
 // Every write-off that has been undone (their ids)
@@ -4770,6 +4772,13 @@ export async function backdateCounts(applied, staff, { kind = "sale", before = n
       fixed: "Corrected: written off before the count, recorded later", closed: "Closed: written off before the count, recorded later",
       what: "written off before the count", count: "Corrected for write-offs recorded after the count",
     },
+    // A write-off changed afterwards: the old one is taken back out of the counts done after its date
+    unwriteoff: {
+      outcome: "late-writeoff", add: true, line: "A write-off before the count was changed afterwards",
+      inv: "A write-off before the count was changed afterwards. Stock wasn't changed.",
+      fixed: "Corrected: a write-off before the count was changed", closed: "Closed: a write-off before the count was changed",
+      what: "from a write-off changed after the count", count: "Corrected for a write-off changed after the count",
+    },
     // Returns put stock back, so the count's digital goes UP instead of down
     return: {
       outcome: "late-return", line: "Returned before the count; recorded later", add: true,
@@ -4968,6 +4977,98 @@ export async function undoMove(move, reason, staff) {
       by, byUid: me, at: serverTimestamp(),
     });
   });
+}
+
+/* ---------- Correcting a write-off: batch or place, how many, date, reason, note ---------- */
+// One transaction: the write-off is undone (dated its own day, so the two cancel out there) and the corrected one is
+// logged in its place, so stock only moves by the difference. The corrected one keeps who wrote it off and says who
+// edited it. Opening counts done since either date are corrected. Returns { id, backdated }.
+export async function editWriteoff(product, move, { loc, batch = "", expiry = "", qty, date, reason = "", note = "" }, staff) {
+  if (!move || move.type !== "writeoff" || move.undone) throw new Error("This write-off can't be changed. Reload and try again.");
+  const olds = (move.lines || []).filter((l) => Number(l.delta) < 0);
+  if (olds.length !== 1) throw new Error("This write-off can't be edited here. Undo it, then write it off again.");
+  const o = { loc: olds[0].loc === "jt" ? "jt" : "shelf", batch: String(olds[0].batch || ""), expiry: String(olds[0].expiry || ""),
+    n: -Number(olds[0].delta) };
+  const n = parseInt(qty, 10);
+  if (!(n >= 1)) throw new Error("Enter how many (1 or more).");
+  const today = dayKey();
+  if (!KEY_RE.test(date || "") || date > today) throw new Error("Choose the date it was written off. It can't be in the future.");
+  const tracked = product.tracked === true;
+  const w = { loc: loc === "jt" ? "jt" : "shelf", batch: tracked ? clip(batch, 40) : "",
+    expiry: tracked && KEY_RE.test(expiry || "") ? expiry : "" };
+  if (tracked && (!w.batch || !w.expiry)) throw new Error(`Choose which ${batchName(product).toLowerCase()}.`);
+  const oldDay = KEY_RE.test(move.effectiveDate || "") ? move.effectiveDate : move.at instanceof Date ? dayKey(move.at) : today;
+  const oldNote = String(move.note || "").replace(/^Written off \d{4}-\d{2}-\d{2}\s*(·\s*)?/, "");
+  const nr = clip(reason, 60) || String(move.reason || "");
+  const nn = clip(note, 400);
+  const sameLot = w.loc === o.loc && w.batch === o.batch && w.expiry === o.expiry;
+  const stockSame = sameLot && n === o.n && date === oldDay;
+  if (stockSame && nr === String(move.reason || "") && nn === oldNote) throw new Error("Nothing has changed.");
+  const by = who(staff);
+  const me = uid();
+  const eff = date < today ? date : "";
+  const pRef = doc(db, "inv_products", product.id);
+  const oRef = doc(db, "inv_lots", lotId(product.id, o.loc, o.batch, o.expiry));
+  const wRef = doc(db, "inv_lots", lotId(product.id, w.loc, w.batch, w.expiry));
+  const undoRef = doc(db, "inv_moves", `undo__${move.id}`);
+  const mRef = doc(collection(db, "inv_moves"));
+
+  await runTransaction(db, async (tx) => {
+    // ---- Reads ----
+    if ((await tx.get(undoRef)).exists()) throw new Error("This write-off has already been changed or undone. Reload to see it.");
+    const pSnap = await tx.get(pRef);
+    if (!pSnap.exists()) throw new Error("This product no longer exists.");
+    const oSnap = await tx.get(oRef);
+    const wSnap = wRef.id === oRef.id ? oSnap : await tx.get(wRef);
+
+    // ---- Work it out: the old amount goes back, the new one comes off ----
+    const pd = pSnap.data();
+    const unit = String(pd.stockUnit || product.stockUnit || "item");
+    const oQty = (oSnap.exists() ? Number(oSnap.data().qty) || 0 : 0) + o.n;
+    const wHave = wRef.id === oRef.id ? oQty : (wSnap.exists() ? Number(wSnap.data().qty) || 0 : 0);
+    if (wHave < n) {
+      throw new Error(`Only ${plural(wHave, unit)} in ${locLabel(w.loc)}${w.batch ? ` (${batchText(product, w.batch)})` : ""}, counting this write-off.`);
+    }
+    const st = pd.stock || {};
+    const stock = { shelf: Number(st.shelf) || 0, jt: Number(st.jt) || 0 };
+    stock[o.loc] += o.n;
+    stock[w.loc] = Math.max(0, stock[w.loc] - n);
+
+    // ---- Writes ----
+    const putLot = (ref, snap, x, qtyNow) => tx.set(ref, {
+      productId: product.id, loc: x.loc, batch: x.batch, expiry: x.expiry, qty: qtyNow,
+      updatedAt: serverTimestamp(), ...(snap.exists() ? {} : { createdAt: serverTimestamp() }),
+    }, { merge: true });
+    if (wRef.id === oRef.id) putLot(oRef, oSnap, o, oQty - n);
+    else { putLot(oRef, oSnap, o, oQty); putLot(wRef, wSnap, w, wHave - n); }
+    tx.update(pRef, { stock, stockAt: serverTimestamp() });
+    tx.set(undoRef, {
+      type: "undo", undoOf: move.id, undoKind: "edit", productId: product.id, productName: String(pd.name || product.name), unit,
+      lines: [{ loc: o.loc, batch: o.batch, expiry: o.expiry, delta: o.n }],
+      reason: "Write-off edited", note: "", ref: mRef.id, effectiveDate: oldDay, by, byUid: me, at: serverTimestamp(),
+    });
+    tx.set(mRef, {
+      type: "writeoff", productId: product.id, productName: String(pd.name || product.name), unit,
+      lines: [{ loc: w.loc, batch: w.batch, expiry: w.expiry, delta: -n }],
+      reason: nr, note: clip([eff && `Written off ${eff}`, nn].filter(Boolean).join(" · "), 500), ref: "",
+      ...(eff ? { effectiveDate: eff } : {}),
+      replaces: move.id, writtenOffBy: String(move.writtenOffBy || move.by || ""), editedBy: by, editedAt: new Date().toISOString(),
+      by, byUid: me, at: serverTimestamp(),
+    });
+  });
+
+  // Opening counts: the old write-off comes out of those done after its date, the new one goes into those after its date
+  let backdated = { lines: 0, closed: 0, skipped: [], failed: 0 };
+  if (!stockSame) {
+    const safe = (p) => p.catch((err) => { console.warn("Counts not corrected:", err); return { lines: 0, closed: 0, skipped: [], failed: 1 }; });
+    const a = await safe(backdateCounts([{ saleId: `${mRef.id}:back`, productId: product.id, date: oldDay, loc: o.loc,
+      rows: [{ batch: o.batch, expiry: o.expiry, taken: o.n }] }], staff, { kind: "unwriteoff" }));
+    const b = await safe(backdateCounts([{ saleId: `${mRef.id}:0`, productId: product.id, date, loc: w.loc,
+      rows: [{ batch: w.batch, expiry: w.expiry, taken: n }] }], staff, { kind: "writeoff" }));
+    backdated = { lines: a.lines + b.lines, closed: a.closed + b.closed,
+      skipped: [...new Set([...(a.skipped || []), ...(b.skipped || [])])], failed: a.failed + b.failed };
+  }
+  return { id: mRef.id, backdated };
 }
 
 // Stock used on a patient but recorded on paper (or a form outside the portal), dated when it happened.
@@ -5596,7 +5697,8 @@ export async function rebuildPlan({ fromKey, products, allProducts, counted, pos
     const eff = KEY_RE.test(m.effectiveDate || "") ? m.effectiveDate : atKey;
     const fix = REBUILD_SKIP.includes(m.type) || (m.type === "undo" && m.undoKind === "fix");
     const kind = m.type === "receive" ? "received" : m.type === "sale" ? "sold"
-      : REBUILD_USED.includes(m.type) ? "used" : m.type === "writeoff" ? "wasted" : "other";
+      : REBUILD_USED.includes(m.type) ? "used"
+      : m.type === "writeoff" || (m.type === "undo" && m.undoKind === "edit") ? "wasted" : "other";
     (m.lines || []).forEach((l) => {
       if (l.loc !== "shelf" && l.loc !== "jt") return;
       const n = Number(l.delta) || 0;
@@ -5804,7 +5906,9 @@ export async function productLedger({ product, fromKey, start = null, invoiceRow
     if (!lines.length) return;
     const atKey = dayKey(m.at);
     const eff = KEY_RE.test(m.effectiveDate || "") ? m.effectiveDate : atKey;
-    const kind = m.type === "undo" && m.undoKind === "fix" ? "fix" : ledgerKind(m.type);
+    // An edited write-off: its undo cancels it on its own day, so it counts against written off
+    const kind = m.type === "undo" && m.undoKind === "fix" ? "fix"
+      : m.type === "undo" && m.undoKind === "edit" ? "wasted" : ledgerKind(m.type);
     if (atKey >= fromKey) lines.forEach((l) => { dayOf(atKey).digital[l.loc] += l.delta; since[l.loc] += l.delta; });
     const on = kind === "fix" ? atKey : eff;   // corrections: the day digital changed. Everything else: the day it happened
     if (on < fromKey) return;
