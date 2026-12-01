@@ -1037,3 +1037,71 @@ export async function restoreDocketScan(id) {
     what: "Put back on the list",
   }));
 }
+
+/* ---------- Inventory → Pending delivery: waiting dockets beside an order ---------- */
+const msOf = (v) => (v && typeof v.toMillis === "function" ? v.toMillis() : 0);
+
+// Every docket not yet received, moved or deleted, newest first
+export async function listWaitingDockets() {
+  const snap = await getDocs(query(collection(db, "scans"), where("status", "in", ["linked", "unlinked"])));
+  return snap.docs.map((d) => ({ id: d.id, ...d.data() }))
+    .filter((s) => s.kind === "docket")
+    .sort((a, b) => msOf(b.at) - msOf(a.at));
+}
+
+// What a saved docket would receive: not from Joanna's room, not set aside, a product and a quantity
+const docketGoods = (scan) => ((scan && scan.lines) || [])
+  .filter((l) => l && !l.fromJt && !l.skip && l.productId && (Number(l.qty) || 0) > 0);
+
+// The waiting dockets against one order, best first.
+// Score: linked to this order 1000, PO number on the docket 100, same supplier 10, then 1 per product on the order.
+// likely: shown before "Show other waiting dockets". A docket linked to another order is never likely
+// unless this order's number is printed on it.
+export function rankDocketsForPo(po, dockets) {
+  const onPo = new Set(((po && po.lines) || []).map((l) => l.productId).filter(Boolean));
+  const want = poKey(po && po.number);
+  const sw = supplierWords(poSupplier(po));
+  return (dockets || []).map((scan) => {
+    const ids = new Set(docketGoods(scan).map((l) => l.productId));
+    const hits = [...ids].filter((id) => onPo.has(id)).length;
+    const linked = !!po && !!scan.poId && scan.poId === po.id;
+    const otherPo = !!scan.poId && !linked ? String(scan.poNumber || "another order") : "";
+    const numberMatch = !!want && poKey(scan.poNumberRead) === want;
+    const words = new Set([...supplierWords(scan.supplierName), ...supplierWords(scan.supplierRead)]);
+    const supplierMatch = [...sw].some((w) => words.has(w));
+    const score = (linked ? 1000 : 0) + (numberMatch ? 100 : 0) + (supplierMatch ? 10 : 0) + hits - (otherPo ? 500 : 0);
+    const likely = linked || numberMatch || (!otherPo && (supplierMatch || hits > 0));
+    return { scan, linked, otherPo, numberMatch, supplierMatch, hits, products: ids.size, score, likely };
+  }).sort((a, b) => b.score - a.score || msOf(b.scan.at) - msOf(a.scan.at));
+}
+
+// The badge on the order list: Map of order id → how many waiting dockets may match it
+export function docketCountsByPo(pos, dockets) {
+  const m = new Map();
+  (pos || []).forEach((po) => m.set(po.id, rankDocketsForPo(po, dockets).filter((r) => r.likely).length));
+  return m;
+}
+
+// A saved docket handed to the receive page, in the same shape the Scanner hands over
+// (sessionStorage "docketPrefill"). Products not on this order come through as extras.
+export function docketPrefillFor(scan, po) {
+  const onPo = new Set(((po && po.lines) || []).map((l) => l.productId).filter(Boolean));
+  const goods = docketGoods(scan);
+  let formType = "supplier";
+  try { if ((JSON.parse(scan.raw || "null") || {}).formType === "dermedica") formType = "dermedica"; } catch { /* stays supplier */ }
+  if ((scan.lines || []).some((l) => l && l.fromJt)) formType = "dermedica";
+  const pick = (l) => ({
+    productId: l.productId, qty: Number(l.qty) || 0, unit: l.unit || "", batch: l.batch || "", expiry: l.expiry || "",
+    toShelf: l.toShelf ?? null, toJt: l.toJt ?? null, toShelfTick: !!l.toShelfTick, toJtTick: !!l.toJtTick,
+  });
+  return {
+    poId: po ? po.id : "", scanId: scan.id,
+    photoUrl: (scan.photo && scan.photo.url) || "", photoPath: (scan.photo && scan.photo.path) || "",
+    docketNumber: scan.docketNumber || "", supplier: scan.supplierRead || scan.supplierName || "",
+    receivedBy: scan.receivedBy || "", receivedByUid: scan.receivedByUid || "",
+    receivedAt: scan.receivedAt || "", note: scan.note || "",
+    lines: goods.filter((l) => onPo.has(l.productId)).map((l) => ({ ...pick(l), formQty: l.formQty ?? null })),
+    formType,
+    extras: goods.filter((l) => !onPo.has(l.productId)).map((l) => ({ ...pick(l), text: l.text || "" })),
+  };
+}
