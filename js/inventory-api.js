@@ -672,7 +672,8 @@ export async function saveRequestSettings({ notifyIds, urgentOnly, approverId, a
 
 /* ===================== Purchase orders ===================== */
 export const PO_MAX_QTY = 999999;   // most of one item on a purchase order (in the supplier's order units)
-export const PO_STATUS = { draft: "Draft", sent: "Sent", part: "Part received", received: "Received", cancelled: "Cancelled" };
+// Sent and part received use the delivery wording shown everywhere else (Pending delivery, Purchase orders)
+export const PO_STATUS = { draft: "Draft", sent: "Waiting for delivery", part: "Partially received", received: "Received", cancelled: "Cancelled" };
 const PO_LIVE = ["sent", "part", "received"];
 const round2 = (n) => Math.round((Number(n) || 0) * 100) / 100;
 
@@ -1041,7 +1042,33 @@ export async function amendPo(poId, { lines, expectedDate, notesToSupplier, inte
   return result;
 }
 
+/* ---------- Scanned dockets linked to an order ---------- */
+// Dockets still linked to an order (not yet received). Done after the order's own change, so a docket
+// can never stop an order being cancelled or recorded. Returns how many were changed.
+async function linkedDocketRefs(poId) {
+  const snap = await getDocs(query(collection(db, "scans"), where("poId", "==", poId)));
+  return snap.docs.filter((d) => d.data().kind === "docket" && d.data().status === "linked").map((d) => d.ref);
+}
+async function unlinkPoDockets(po, by) {
+  const refs = await linkedDocketRefs(po.id);
+  const res = await Promise.allSettled(refs.map((r) => updateDoc(r, {
+    status: "unlinked", poId: "", poNumber: "", updatedAt: serverTimestamp(),
+    events: arrayUnion({ at: new Date().toISOString(), by, action: "Unlinked: order cancelled", note: po.number }),
+  })));
+  res.forEach((x) => { if (x.status === "rejected") console.warn("Docket not unlinked:", x.reason); });
+  return res.filter((x) => x.status === "fulfilled").length;
+}
+async function receivePoDockets(poId, receiptId) {
+  const refs = await linkedDocketRefs(poId);
+  const res = await Promise.allSettled(refs.map((r) => updateDoc(r, {
+    status: "received", receiptId, linkedAt: serverTimestamp(),
+  })));
+  res.forEach((x) => { if (x.status === "rejected") console.warn("Docket not marked received:", x.reason); });
+  return res.filter((x) => x.status === "fulfilled").length;
+}
+
 // Cancel a draft, or a sent order where nothing has arrived. Its requests go back to Open.
+// Returns { dockets }: how many linked scanned dockets went back to waiting.
 export async function cancelPo(po, reason, staff) {
   if (po.lines.some((l) => l.received > 0)) throw new Error("Stock has already been received on this order, so it can't be cancelled.");
   const by = String((staff && staff.name) || "").slice(0, 120);
@@ -1062,6 +1089,8 @@ export async function cancelPo(po, reason, staff) {
     });
   });
   await batch.commit();
+  const dockets = await unlinkPoDockets(po, by).catch((err) => { console.warn("Dockets not checked:", err); return 0; });
+  return { dockets };
 }
 
 // Admin: an order sent and received before the portal, recorded for history only.
@@ -1115,8 +1144,10 @@ export async function recordPastReceipt(poId, { sentDate = "", receivedDate, rec
       })),
       by, byUid, at: serverTimestamp(),
     });
-    result = { number: po.number, requestIds: po.requestIds };
+    result = { number: po.number, requestIds: po.requestIds, receiptId: recRef.id };
   });
+  // Its linked scanned docket belongs to this delivery
+  result.dockets = await receivePoDockets(poId, recRef.id).catch((err) => { console.warn("Dockets not checked:", err); return 0; });
   return result;
 }
 
@@ -1340,7 +1371,7 @@ export async function receivePo(poId, receipt, staff) {
       events: arrayUnion({
         at, by,
         action: !work.length && !receipt.close ? "Extra items received"
-          : status === "part" ? "Part received" : allIn ? "Received" : "Closed short",
+          : status === "part" ? "Partially received" : allIn ? "Received" : "Closed short",
         note: [docketNo && `Docket ${docketNo}`, summary].filter(Boolean).join(" · ").slice(0, 300),
       }),
     });

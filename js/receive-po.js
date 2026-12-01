@@ -570,7 +570,13 @@ export async function mountReceivePo(root, poId, staff, opts = {}) {
     const over = picked.filter(({ l, s }) => s.arrived > left(l));
     if (over.length && !confirm(`More arrived than was still to come for ${over.map((x) => x.l.name).join(", ")}. Receive anyway?`)) return;
     if (close && !confirm("Close this order? Anything not delivered won't be expected any more.")) return;
-    if (!docketFile && !uploaded && (picked.length || extraPicked.length) && !confirm("No docket photo has been added. Receive without one?")) return;
+    // Scanned dockets linked to this order that aren't being used
+    const unused = dk.list.filter((d) => d.poId === po.id && !(fromDocket && fromDocket.scanId === d.id));
+    if (!fromDocket && unused.length && (picked.length || extraPicked.length)
+      && !confirm(`A scanned docket is linked to ${po.number || "this order"}, but it isn't being used. Receive without it?\n\n`
+        + "To use it, press Cancel, then Use this docket under Scanned dockets.")) return;
+    if (!docketFile && !uploaded && !unused.length && (picked.length || extraPicked.length)
+      && !confirm("No docket photo has been added. Receive without one?")) return;
 
     busy = true;
     btn.disabled = true;
@@ -605,6 +611,15 @@ export async function mountReceivePo(root, poId, staff, opts = {}) {
       }, staff);
       if (fromDocket && fromDocket.scanId) {
         linkDocketReceipt(fromDocket.scanId, res.receiptId).catch((err) => console.warn("Docket scan not linked to the delivery:", err));
+      }
+      // Fully received: a linked docket that wasn't used would otherwise wait for this order for ever
+      if (res.status === "received" && unused.length) {
+        const one = unused.length === 1;
+        if (confirm(`${res.number} is now fully received. Mark ${one ? "its linked scanned docket" : `its ${unused.length} linked scanned dockets`} `
+          + `as received with this delivery?\n\nPress Cancel to leave ${one ? "it" : "them"} in Inventory → Dockets.`)) {
+          await Promise.all(unused.map((d) => linkDocketReceipt(d.id, res.receiptId)
+            .catch((err) => console.warn("Docket not marked received:", d.id, err))));
+        }
       }
       let done = [];
       try { done = await syncReceivedRequests(res.requestIds, staff); } catch (err) { console.warn("Requests not updated", err); }

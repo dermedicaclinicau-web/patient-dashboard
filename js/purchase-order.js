@@ -959,7 +959,8 @@ export async function mountPurchaseOrder(container, { id, staff } = {}) {
         try { await syncReceivedRequests(res.requestIds, staff); } catch (ex) { console.warn("Requests not updated", ex); }
         busy = false;
         dlg.close();
-        showToast(`${res.number} recorded as received ${niceDate(receivedDate)}. Stock wasn't changed.`);
+        showToast(`${res.number} recorded as received ${niceDate(receivedDate)}. Stock wasn't changed.${
+          res.dockets ? ` ${res.dockets === 1 ? "Its scanned docket is" : `${res.dockets} scanned dockets are`} marked received.` : ""}`);
         reload();
       } catch (ex) {
         console.error("Record past receipt failed:", ex);
@@ -1084,9 +1085,10 @@ export async function mountPurchaseOrder(container, { id, staff } = {}) {
       const reason = form.elements.reason.value.trim();
       if (!reason) { err.textContent = "Give a reason."; err.hidden = false; return; }
       try {
-        await cancelPo(po, reason, staff);
+        const res = await cancelPo(po, reason, staff);
         dlg.close();
-        showToast(`${po.number} cancelled`);
+        const n = (res && res.dockets) || 0;
+        showToast(`${po.number} cancelled${n ? `. ${n === 1 ? "Its scanned docket is" : `${n} scanned dockets are`} back in Inventory → Dockets, not linked.` : ""}`);
         reload();
       } catch (ex) {
         err.textContent = ex && ex.message && !ex.code ? ex.message : "Couldn't cancel. Try again.";
