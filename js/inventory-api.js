@@ -505,8 +505,12 @@ export async function listMovesBetween(from, to, types = null) {
 export async function applyStock(product, { type, ops, reason = "", note = "", date = "" }, staff) {
   const byUid = uid();
   const today = dayKey();
-  const when = type === "writeoff" && date ? String(date) : "";
-  if (when && (!KEY_RE.test(when) || when > today)) throw new Error("Choose the date it was written off. It can't be in the future.");
+  // Write-offs and stock added can be dated an earlier day
+  const dated = type === "writeoff" || type === "add";
+  const when = dated && date ? String(date) : "";
+  if (when && (!KEY_RE.test(when) || when > today)) {
+    throw new Error(`Choose the date it was ${type === "add" ? "added" : "written off"}. It can't be in the future.`);
+  }
   const eff = when && when < today ? when : "";
   const lines = (ops || [])
     .map((o) => ({
@@ -559,7 +563,8 @@ export async function applyStock(product, { type, ops, reason = "", note = "", d
     tx.update(pRef, { stock, stockAt: serverTimestamp() });
     tx.set(mRef, {
       type, productId: product.id, productName: product.name, unit: product.stockUnit,
-      lines, reason: clip(reason, 60), note: clip([eff && `Written off ${eff}`, note].filter(Boolean).join(" · "), 500), ref: "",
+      lines, reason: clip(reason, 60),
+      note: clip([eff && `${type === "add" ? "Added" : "Written off"} ${eff}`, note].filter(Boolean).join(" · "), 500), ref: "",
       ...(eff ? { effectiveDate: eff } : {}),
       by: String((staff && staff.name) || "").slice(0, 120), byUid, at: serverTimestamp(),
     });
@@ -567,10 +572,10 @@ export async function applyStock(product, { type, ops, reason = "", note = "", d
 
   // Written off on an earlier day: opening counts done since then were compared with digital that still had it
   const backdated = eff
-    ? await backdateCounts(lines.filter((l) => l.delta < 0).map((l, i) => ({
+    ? await backdateCounts(lines.filter((l) => (type === "add" ? l.delta > 0 : l.delta < 0)).map((l, i) => ({
         saleId: `${mRef.id}:${i}`, productId: product.id, date: eff, loc: l.loc,
-        rows: [{ batch: l.batch, expiry: l.expiry, taken: -l.delta }],
-      })), staff, { kind: "writeoff" })
+        rows: [{ batch: l.batch, expiry: l.expiry, taken: Math.abs(l.delta) }],
+      })), staff, { kind: type === "add" ? "added" : "writeoff" })
       .catch((err) => { console.warn("Counts not corrected:", err); return { lines: 0, closed: 0, skipped: [], failed: 1 }; })
     : { lines: 0, closed: 0, skipped: [], failed: 0 };
   return { id: mRef.id, backdated };
@@ -3605,6 +3610,8 @@ export const INV_OUTCOMES = {
     help: "A patient returned it before the count, but it was recorded afterwards. Closed automatically when it was recorded." },
   "late-writeoff": { label: "Written off before the count", adjust: false, system: true,
     help: "Written off before the count, but recorded afterwards. Closed automatically when it was recorded." },
+  "late-add": { label: "Added before the count", adjust: false, system: true,
+    help: "Stock added before the count, but recorded afterwards. Closed automatically when it was recorded." },
    baseline: { label: "Starting stock set", adjust: false, system: true,
     help: "Closed when the starting stock was set from an opening count." },
 };
@@ -4778,6 +4785,13 @@ export async function backdateCounts(applied, staff, { kind = "sale", before = n
       inv: "A write-off before the count was changed afterwards. Stock wasn't changed.",
       fixed: "Corrected: a write-off before the count was changed", closed: "Closed: a write-off before the count was changed",
       what: "from a write-off changed after the count", count: "Corrected for a write-off changed after the count",
+    },
+    // Stock added on an earlier day: counts done since then had it there, so their digital goes up
+    added: {
+      outcome: "late-add", add: true, line: "Added before the count; recorded later",
+      inv: "Stock was added before the count; it was recorded afterwards. Stock wasn't changed.",
+      fixed: "Corrected: added before the count, recorded later", closed: "Closed: added before the count, recorded later",
+      what: "added before the count", count: "Corrected for stock added after the count",
     },
     // Returns put stock back, so the count's digital goes UP instead of down
     return: {

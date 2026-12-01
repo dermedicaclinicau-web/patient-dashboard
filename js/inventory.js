@@ -2513,7 +2513,12 @@ export function mountInventory(container, { param = "", staff = null } = {}) {
         ${p.tracked ? `<div class="inv-two">
         <label class="lh-field"><span class="lh-label">${esc(batchName(p))} number</span><input name="batch" maxlength="40" autocomplete="off" /></label>
           <label class="lh-field"><span class="lh-label">Expiry date</span><input name="expiry" type="date" /></label></div>` : ""}
-        ${qtyField("How many")}
+        <div class="inv-two">
+          ${qtyField("How many")}
+          <label class="lh-field"><span class="lh-label">Date added</span>
+            <input type="date" name="date" value="${dayKey()}" max="${dayKey()}" /></label>
+        </div>
+        <p class="inv-hint" data-role="wodate" hidden></p>
         <label class="lh-field"><span class="lh-label">Reason</span><select class="fb-select" name="reason">${ADD_REASONS.map((r) => `<option>${r}</option>`).join("")}</select></label>`;
     } else if (mode === "count") {
       title = "Count stock";
@@ -2587,14 +2592,16 @@ export function mountInventory(container, { param = "", staff = null } = {}) {
         dlg.querySelector('[data-role="avail"]').textContent = `Available to move: ${plural(avail, unit)}.`;
       };
       syncMove();
-      // Write-off: an earlier date says what happens to it
-      if (mode === "writeoff" && f.date) {
+      
+      // Write-off and Add stock: an earlier date says what happens to it
+      if ((mode === "writeoff" || mode === "add") && f.date) {
         const hint = dlg.querySelector('[data-role="wodate"]');
         const syncDate = () => {
           const v = f.date.value;
           const early = /^\d{4}-\d{2}-\d{2}$/.test(v) && v < dayKey();
           hint.hidden = !early;
-          if (early) hint.textContent = `Dated ${niceDate(v)}. It's logged as written off that day, and opening counts done since then are corrected.`;
+          if (early) hint.textContent = `Dated ${niceDate(v)}. It's logged as ${mode === "add" ? "added" : "written off"} that day, `
+            + "and opening counts done since then are corrected.";
         };
         f.date.addEventListener("input", syncDate);
         syncDate();
@@ -2614,6 +2621,10 @@ export function mountInventory(container, { param = "", staff = null } = {}) {
         try {
           if (mode === "add") {
             if (!(qty >= 1)) throw new Error("Enter how many.");
+            if (f.date && (!/^\d{4}-\d{2}-\d{2}$/.test(f.date.value) || f.date.value > dayKey())) {
+              throw new Error(f.date.validity && f.date.validity.badInput
+                ? "That date doesn't exist. Check the day." : "Choose the date it was added. It can't be in the future.");
+            }
             if (p.tracked && !f.batch.value.trim()) throw new Error(`Enter the ${batchName(p).toLowerCase()} number.`);
             if (p.tracked && !f.expiry.value) {
               throw new Error(f.expiry.validity && f.expiry.validity.badInput
@@ -2669,14 +2680,14 @@ export function mountInventory(container, { param = "", staff = null } = {}) {
         btn.disabled = true;
         btn.textContent = "Saving…";
         try {
-          const res = await applyStock(p, { type: mode, ops, reason, note: f.note.value,
-            date: mode === "writeoff" && f.date ? f.date.value : "" }, staff);
+          const dated = (mode === "writeoff" || mode === "add") && f.date;
+          const res = await applyStock(p, { type: mode, ops, reason, note: f.note.value, date: dated ? f.date.value : "" }, staff);
           saved = true;
           dlg.close();
           const bd = (res && res.backdated) || {};
-          const early = mode === "writeoff" && f.date && f.date.value < dayKey();
-          showToast(mode === "move" ? "Stock moved" : mode === "count" ? "Count saved" : mode === "add" ? "Stock added"
-            : [`Stock written off${early ? `, dated ${niceDate(f.date.value)}` : ""}.`,
+          const early = dated && f.date.value < dayKey();
+          showToast(mode === "move" ? "Stock moved" : mode === "count" ? "Count saved"
+            : [`${mode === "add" ? "Stock added" : "Stock written off"}${early ? `, dated ${niceDate(f.date.value)}` : ""}.`,
               bd.lines ? `${bd.lines} count line${bd.lines === 1 ? "" : "s"} corrected${bd.closed ? `, ${bd.closed} investigation${bd.closed === 1 ? "" : "s"} closed` : ""}.` : "",
               bd.skipped && bd.skipped.length ? `Already accepted, so not changed: ${bd.skipped.join(", ")}.` : ""].filter(Boolean).join(" "));
         } catch (ex) {
