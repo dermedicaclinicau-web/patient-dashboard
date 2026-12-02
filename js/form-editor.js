@@ -30,7 +30,7 @@ import { listAftercare } from "./aftercare-api.js";
 import { openAftercarePicker } from "./aftercare-bank.js";
 import { mountAftercareField } from "./aftercare-field.js";
 import { listTaskTypes } from "./task-types.js";
-import { listProducts, isKitProduct, listServicesSeen } from "./inventory-api.js";
+import { listProducts, isKitProduct, listServicesSeen, getPlaces, orderedPlaces } from "./inventory-api.js";
 import { openProductPicker } from "./consumables-field.js";
 import { listMarkingSets, openMarkingSetsDialog } from "./marking-sets.js";
 import { listSpecialists, specialitiesOf } from "./specialists-api.js";
@@ -138,6 +138,10 @@ export async function mountFormEditor(container, { templateId, staff }) {
   let aftercareMap = null;   // aftercare id -> aftercare, once loaded
   let emailTemplates = [];   // To Patient task types, for the aftercare email
   let products = [];         // inventory products, for the Consumables field
+  let places = [];           // Inventory → Places, for the Consumables field's "Taken from"
+  // What the build page calls a Consumables field's place
+  const placeLabel = (id) => (id === "main" ? "Main shelf"
+    : (places.find((x) => x.id === id) || { name: "a place no longer in use" }).name);
   let markSets = null;       // marking sets, once loaded
   let specialities = [];     // from the Specialist Bank, for the field's Speciality suggestions
   let services = null;       // services booked in the last 90 days, for "From today's appointment"
@@ -427,6 +431,10 @@ export async function mountFormEditor(container, { templateId, staff }) {
     if (f.type === "consumables" && !(f.items || []).length) {
       return { id: f.id, msg: "Choose at least one product for the Consumables field." };
     }
+    if (f.type === "consumables" && f.place && f.place !== "main" && places.length
+      && !places.some((x) => x.id === f.place && x.active)) {
+      return { id: f.id, msg: "Its “Taken from” place is no longer in use (Inventory → Places). Choose another." };
+    }
     if (f.type === "consumables") {
       const bad = (f.items || []).find((it) => {
         if (!it.from) return false;
@@ -638,6 +646,7 @@ export async function mountFormEditor(container, { templateId, staff }) {
   const EYE_OFF = '<path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94"/><path d="M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19"/><line x1="1" y1="1" x2="23" y2="23"/>';
   const NO_PDF = '<path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><line x1="4" y1="4" x2="20" y2="20"/>';
   const WARN = '<path d="M10.29 3.86 1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/>';
+  const PIN = '<path d="M20 10c0 6-8 12-8 12s-8-6-8-12a8 8 0 0 1 16 0z"/><circle cx="12" cy="10" r="3"/>';
 
   // One question on the build page (also used to redraw just that question while typing)
   function fieldHtml(f, i, c, tagOwners, bad) {
@@ -655,6 +664,7 @@ export async function mountFormEditor(container, { templateId, staff }) {
       f.fill && `<span class="fe-chip">${svg(UI.user)}Auto-filled: ${esc(FILLS[f.fill] || f.fill)}</span>`,
       pf && `<span class="fe-chip">${svg('<polyline points="20 6 9 17 4 12"/>')}Pre-filled: ${esc(pf)}</span>`,
       apptFillOn(f) && `<span class="fe-chip">${svg(ICONS.date)}From today's appointment</span>`,
+      f.type === "consumables" && f.place && `<span class="fe-chip">${svg(PIN)}Stock from: ${esc(placeLabel(f.place))}</span>`,
       (() => {
         const tn = tagOwners.has(f.id) ? fieldTagName(f) : "";
         const n = tn ? tagUsedBy(fields, tn, f.id).length : 0;
@@ -948,6 +958,25 @@ export async function mountFormEditor(container, { templateId, staff }) {
       </div>`;
   }
 
+  // Consumables: where Shelf stock is taken from when this form is filled in (staff can still change it)
+  function placeSettingHtml(f) {
+    const cur = f.place || "";
+    const list = orderedPlaces(places.filter((x) => x.active || x.id === cur));
+    const roomName = (id) => (places.find((x) => x.id === id) || {}).name || "";
+    const opt = (v, l) => `<option value="${esc(v)}"${cur === v ? " selected" : ""}>${esc(l)}</option>`;
+    const named = (x) => `${x.kind === "machine" && x.room ? `${x.name} (${roomName(x.room)})` : x.name}${x.active ? "" : " · no longer in use"}`;
+    const rm = list.filter((x) => x.kind === "room" || x.kind === "machine");
+    const other = list.filter((x) => x.kind !== "room" && x.kind !== "machine");
+    return setting("Taken from", `<select class="fb-select" data-k="place" data-rerender="">
+        ${opt("", "Where the clinician last worked")}${opt("main", "Main shelf")}
+        ${rm.length ? `<optgroup label="Rooms and machines">${rm.map((x) => opt(x.id, named(x))).join("")}</optgroup>` : ""}
+        ${other.length ? `<optgroup label="Other places">${other.map((x) => opt(x.id, named(x))).join("")}</optgroup>` : ""}
+      </select>`,
+      "Where Shelf stock comes from when this form is filled in, e.g. Ulthera for the Ulthera record. "
+      + "Staff can still change it on the form. If the place has none left, it's taken from the Main shelf and flagged for a top-up. "
+      + "Kit products always come from the clinician's kit.");
+  }
+
   // This answer's own tag: what it's called, where it's used, and a name of its own if wanted
   function myTagHtml(f) {
     if (!TAG_TYPES.includes(f.type)) return "";
@@ -1007,6 +1036,7 @@ export async function mountFormEditor(container, { templateId, staff }) {
         <button type="button" class="hx-add" data-act="optadd">+ Add a choice</button></div>`;
     }
     h += fieldSettings(f, ctx(false));
+    if (f.type === "consumables" && places.length) h += placeSettingHtml(f);
     if (FILLS_FOR[f.type]) {
       h += setting("Fill in automatically",
         `<select class="fb-select" data-k="fill" data-rerender="">${FILLS_FOR[f.type].map((k) =>
@@ -2698,6 +2728,15 @@ export async function mountFormEditor(container, { templateId, staff }) {
       if (root.isConnected && f && f.type === "consumables") renderInspector();
     })
     .catch((err) => console.warn("Couldn't load products:", err));
+
+  getPlaces()
+    .then((list) => {
+      places = list;
+      if (!root.isConnected) return;
+      const f = current();
+      if (f && f.type === "consumables") renderInspector();
+    })
+    .catch((err) => console.warn("Couldn't load the places:", err));
 
   listMarkingSets()
     .then((sets) => {

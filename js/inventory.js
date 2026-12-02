@@ -15,7 +15,8 @@ import {
   removeBaseCount, canUndoCorrection, undoCorrection, productSales, settlePendingSales, settleShortSales,
   settleInvoiceFixes, countFixPlan, fixCountDifference, closeCountLines, fillRequestFromJt,
 } from "./inventory-api.js";
-import { getPlaces, savePlaces, orderedPlaces, placeName, placedQty, newPlaceId, PLACE_KINDS, MAIN_SHELF } from "./inventory-api.js";
+import { getPlaces, savePlaces, orderedPlaces, placeName, placedQty, newPlaceId, PLACE_KINDS, MAIN_SHELF,
+  getTopUpLevels, saveTopUpLevels, topUpPlan, topUpFlags, topUpPlace } from "./inventory-api.js";
 import { searchPatients } from "./task-runner.js";
 import { openSetKitDialog, openKitFromShelfDialog } from "./kit-admin.js";
 import { renderInvestigations, mountInvestigation } from "./investigations.js";
@@ -59,6 +60,7 @@ const TAB_ICONS = {
 };
 TAB_ICONS.dockets = '<path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6"/><path d="m9 15 2 2 4-4"/>';
 TAB_ICONS.places = '<path d="M20 10c0 6-8 12-8 12s-8-6-8-12a8 8 0 0 1 16 0z"/><circle cx="12" cy="10" r="3"/>';
+TAB_ICONS.topups = '<path d="M3 21h18"/><path d="M6 21V4a1 1 0 0 1 1-1h10a1 1 0 0 1 1 1v17"/><path d="M12 15V8"/><path d="m9 11 3-3 3 3"/>';
 // Inventory → Places: one icon per kind of place
 const PL_SVG = {
   room: '<path d="M3 21h18"/><path d="M6 21V4a1 1 0 0 1 1-1h10a1 1 0 0 1 1 1v17"/><path d="M14 12h.01"/>',
@@ -71,7 +73,7 @@ let PLACE_NAMES = new Map();
 const tabIcon = (k) => (TAB_ICONS[k]
   ? `<svg class="inv-tab-ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${TAB_ICONS[k]}</svg>`
   : "");
-const TABS = [["stock", "Stock"], ["kits", "Kits"], ["investigations", "Investigations"], ["billing", "Billing check"], ["requests", "Requests"],
+const TABS = [["stock", "Stock"], ["topups", "Room top-ups"], ["kits", "Kits"], ["investigations", "Investigations"], ["billing", "Billing check"], ["requests", "Requests"],
   ["receive", "Pending delivery"], ["dockets", "Dockets"], ["orders", "Purchase orders"], ["products", "Products"], ["places", "Places"], ["services", "Service links"],
   ["suppliers", "Suppliers"], ["activity", "Activity"], ["notifications", "Notifications"]];
 const niceDate = (key) => {
@@ -415,7 +417,7 @@ export function mountInventory(container, { param = "", staff = null } = {}) {
   const showInv = canMove || can("inventory.count") || can("menu.reports");
   const TAB_OK = {
     stock: canView, kits: showKits, investigations: showInv, billing: showInv, requests: canRequest || canMove, receive: canReceive,
-    orders: canMove, dockets: canView || canReceive, products: canView, places: canView, services: canManage, suppliers: canView, activity: canView, notifications: canManage,
+    orders: canMove, dockets: canView || canReceive, products: canView, places: canView, topups: canPlaceMove, services: canManage, suppliers: canView, activity: canView, notifications: canManage,
   };
   const tabs = TABS.filter(([k]) => TAB_OK[k]);
   const noAccess = () => {
@@ -458,7 +460,8 @@ export function mountInventory(container, { param = "", staff = null } = {}) {
         `<a href="#/inventory/${k}"${k === tab ? ' class="active" aria-current="page"' : ""}${
           k === "receive" ? ' title="Click here to check delivery and match delivery docket."' : ""}>${tabIcon(k)}<span>${l}</span>${
         k === "requests" ? ' <em class="inv-tabcount" data-role="reqcount" hidden></em>' : ""}${
-        k === "investigations" ? ' <em class="inv-tabcount" data-role="ivxcount" hidden></em>' : ""}</a>`).join("")}</nav>
+        k === "investigations" ? ' <em class="inv-tabcount" data-role="ivxcount" hidden></em>' : ""}${
+        k === "topups" ? ' <em class="inv-tabcount" data-role="tucount" hidden></em>' : ""}</a>`).join("")}</nav>
     <div data-role="body"><div class="skeleton" style="height:320px;border-radius:14px"></div></div>`;
 
   container.replaceChildren(root);
@@ -475,6 +478,7 @@ export function mountInventory(container, { param = "", staff = null } = {}) {
     quick: false, qv: new Map(),   // Stock → Update digital count: on/off, and what's been typed ("productId|loc" → "12")
     dockets: null,   // Purchase orders: scanned dockets not yet received (loaded when the tab opens)
     places: [], placesDraft: null,   // Inventory → Places: saved, and being changed
+    levels: {}, flags: [],           // Room top-ups: each product's level per place, and rooms found empty on treatment records
   };
   const supplierOf = (id) => st.suppliers.find((s) => s.id === id) || null;
   // "Merz Aesthetics / Medical Supplies Co" (main first)
@@ -521,7 +525,8 @@ export function mountInventory(container, { param = "", staff = null } = {}) {
 
   async function load() {
     try {
-      [st.products, st.suppliers, st.lots, st.requests, st.pos, st.counts, st.invs, st.open, st.bases, st.reqCfg, st.places] = await Promise.all([
+      [st.products, st.suppliers, st.lots, st.requests, st.pos, st.counts, st.invs, st.open, st.bases, st.reqCfg, st.places,
+        st.levels, st.flags] = await Promise.all([
         listProducts(), listSuppliers(), listAllLots(), listRequests({ max: 300 }).catch(() => []), listPos().catch(() => []),
         listCounts({ from: dayKey(new Date(Date.now() - 120 * 864e5)) }).catch(() => []),
         listInvestigations({ open: true }).catch(() => []),
@@ -529,6 +534,8 @@ export function mountInventory(container, { param = "", staff = null } = {}) {
         listBaseCounts().catch((err) => { console.warn("Base counts not loaded:", err); return new Map(); }),
         getRequestSettings().catch(() => st.reqCfg),
         getPlaces().catch(() => []),
+        getTopUpLevels().catch((err) => { console.warn("Top-up levels not loaded:", err); return {}; }),
+        topUpFlags().catch(() => []),
       ]);
       PLACE_NAMES = new Map(st.places.map((x) => [x.id, x.name]));
       if (!root.isConnected) return;
@@ -538,6 +545,8 @@ export function mountInventory(container, { param = "", staff = null } = {}) {
       if (badge) { badge.textContent = open; badge.hidden = !open; }
       const ib = root.querySelector('[data-role="ivxcount"]');
       if (ib) { ib.textContent = st.invs.length; ib.hidden = !st.invs.length; }
+      const tb = root.querySelector('[data-role="tucount"]');
+      if (tb) { const n = topups().length; tb.textContent = n; tb.hidden = !n; }
       render();
     } catch (err) {
       console.error("Inventory load failed:", err);
@@ -562,6 +571,7 @@ export function mountInventory(container, { param = "", staff = null } = {}) {
     else if (tab === "orders") renderOrders();
     else if (tab === "products") renderProducts();
     else if (tab === "places") renderPlaces();
+    else if (tab === "topups") renderTopups();
     else if (tab === "suppliers") renderSuppliers();
     else if (tab === "notifications") {
       if (canManage) renderNotifications(body, { staff });
@@ -1968,6 +1978,80 @@ export function mountInventory(container, { param = "", staff = null } = {}) {
     }
   }
 
+  /* ---------- Room top-ups: what Reception moves from the Main shelf into each room or machine ---------- */
+  const topups = () => topUpPlan({ products: st.products, lots: st.lots, places: st.places, levels: st.levels, flags: st.flags });
+  function renderTopups() {
+    const groups = topups();
+    const anyLevels = Object.keys(st.levels).length > 0;
+    const row = (g, x) => {
+      const u = unitPlural(x.p.stockUnit);
+      const detail = [x.level ? `Keeps ${x.level.par} · top up at ${x.level.min} or below` : "No level set",
+        x.main ? `Main shelf: ${x.main}` : ""].filter(Boolean).join(" · ");
+      return `<div class="tu-row" data-tup="${esc(x.p.id)}" data-tupl="${esc(g.place.id)}">
+        <span class="tu-name"><strong>${esc(x.p.name)}</strong><small>${esc(detail)}</small>
+          ${x.flag ? `<span class="inv-flag is-warn" title="${esc(`Last on ${when(x.flag.at)}`)}">Found empty on ${esc(plural(x.flag.times, "treatment record"))}</span>` : ""}
+          ${x.main ? "" : '<span class="inv-flag is-bad">None on the Main shelf: order more</span>'}</span>
+        <span class="tu-have"><b>${x.have}</b><small>there now</small></span>
+        <label class="tu-qty"><input class="fe-input inv-num" type="number" min="1" step="1" inputmode="numeric" data-tuqty
+          value="${x.qty || ""}"${x.main ? "" : " disabled"} aria-label="${esc(`How many ${u} moved to ${g.place.name}`)}" /><span>${esc(u)}</span></label>
+        <button type="button" class="lh-btn is-primary" data-tumove${x.main ? "" : " disabled"}>Moved</button>
+      </div>`;
+    };
+    body.innerHTML = `
+      <div class="tu-intro"><div><h3>${groups.length ? `${groups.length} ${groups.length === 1 ? "place needs" : "places need"} stock` : "Room top-ups"}</h3>
+        <p class="muted">Take it from the Main shelf, oldest expiry first, put it in the room, then press Moved.
+          It's logged as a room move, and the Shelf total doesn't change.</p></div></div>
+      ${groups.length ? groups.map((g) => {
+        const pl = g.place;
+        const ready = g.items.filter((x) => x.main).length;
+        return `<section class="tu-card">
+          <div class="tu-card-h"><strong>${esc(pl.name)}</strong>${pl.kind === "machine" && pl.room ? `<small>${esc(placeName(st.places, pl.room))}</small>` : ""}
+            <small>${esc(plural(g.items.length, "product"))}</small><span class="inv-spacer"></span>
+            ${ready > 1 ? `<button type="button" class="lh-btn" data-tuall="${esc(pl.id)}">All moved</button>` : ""}</div>
+          ${g.items.map((x) => row(g, x)).join("")}
+        </section>`;
+      }).join("")
+      : `<div class="tm-empty">${anyLevels ? "Every room and machine has what it needs. 👍"
+        : `No top-up levels are set yet.${canManage ? " Open a product in Stock, then press <strong>Top-up levels</strong> under Where it is." : " Ask an Admin to set them."}`}</div>`}
+      ${anyLevels || groups.length ? `<p class="tu-note">A room found empty on a treatment record shows here until it's topped up.
+        Levels are set on each product: Stock → the product → Top-up levels.</p>` : ""}`;
+  }
+  // One row: what was typed comes off the Main shelf and goes into the room
+  async function moveTopUp(rowEl) {
+    const p = st.products.find((x) => x.id === rowEl.dataset.tup);
+    const pl = st.places.find((x) => x.id === rowEl.dataset.tupl);
+    if (!p || !pl) return false;
+    const n = parseInt(rowEl.querySelector("[data-tuqty]").value, 10);
+    if (!(n >= 1)) throw new Error(`${p.name}: enter how many were moved.`);
+    await topUpPlace(p, pl.id, n, staff, pl.name);
+    return true;
+  }
+  async function topUpRow(rowEl, btn) {
+    btn.disabled = true;
+    btn.textContent = "Saving…";
+    try {
+      if (await moveTopUp(rowEl)) { showToast("Moved. It's logged in Activity."); await load(); return; }
+    } catch (err) {
+      console.error("Top-up failed:", err);
+      showToast(errText(err, "Couldn't save. Try again."));
+    }
+    if (btn.isConnected) { btn.disabled = false; btn.textContent = "Moved"; }
+  }
+  async function topUpAll(placeId, btn) {
+    const rows = [...body.querySelectorAll(`[data-tupl="${CSS.escape(placeId)}"]`)]
+      .filter((r) => !r.querySelector("[data-tumove]").disabled);
+    btn.disabled = true;
+    btn.textContent = "Saving…";
+    let done = 0;
+    const failed = [];
+    for (const r of rows) {
+      try { if (await moveTopUp(r)) done++; }
+      catch (err) { console.error("Top-up failed:", err); failed.push(errText(err, "Couldn't save")); }
+    }
+    showToast(failed.length ? `Moved ${done}. Not saved: ${failed.slice(0, 2).join(" · ")}` : `${plural(done, "product")} moved.`);
+    await load();
+  }
+
   /* ---------- Suppliers ---------- */
   function renderSuppliers() {
     if (!st.suppliers.length) {
@@ -3290,21 +3374,31 @@ export function mountInventory(container, { param = "", staff = null } = {}) {
       await load();
       if (dlg.open) { draw(); await loadSales(); }
     }
-    // Where it is: the Main shelf and each room or machine holding it (together they're the Shelf total)
+    // Where it is: the Main shelf and each room or machine holding it (together they're the Shelf total),
+    // with each place's top-up level
     function whereHtml(p) {
       if (!st.places.length) return "";
       const byPlace = new Map();
       st.lots.forEach((l) => {
         if (l.productId === p.id && l.loc === "shelf" && l.place) byPlace.set(l.place, (byPlace.get(l.place) || 0) + l.qty);
       });
-      if (!byPlace.size && !(canPlaceMove && p.stock.shelf > 0)) return "";
+      const levels = st.levels[p.id] || {};
+      const canLevels = canManage && !isKitProduct(p);
+      if (!byPlace.size && !Object.keys(levels).length && !(canPlaceMove && p.stock.shelf > 0) && !canLevels) return "";
       const main = Math.max(0, p.stock.shelf - [...byPlace.values()].reduce((a, n) => a + n, 0));
       const tile = (cls, label, n, extra = "") => `<div class="inv-wh ${cls}"><span>${esc(label)}</span><b>${n}</b>
         <small>${esc(boxText(p, n) || unitPlural(p.stockUnit))}</small>${extra}</div>`;
-      const tiles = orderedPlaces(st.places).filter((x) => byPlace.has(x.id)).map((x) => tile(`is-${x.kind}`, x.name, byPlace.get(x.id),
-        x.kind === "machine" && x.room ? `<em>${esc(placeName(st.places, x.room))}</em>` : ""));
+      const tiles = orderedPlaces(st.places).filter((x) => byPlace.has(x.id) || (x.active && levels[x.id])).map((x) => {
+        const n = byPlace.get(x.id) || 0;
+        const lv = levels[x.id];
+        const low = !!lv && n <= lv.min;
+        return tile(`is-${x.kind}${low ? " is-low" : ""}`, x.name, n,
+          (x.kind === "machine" && x.room ? `<em>${esc(placeName(st.places, x.room))}</em>` : "")
+          + (lv ? (low ? `<em class="inv-wh-need">Needs ${lv.par - n} · keeps ${lv.par}</em>` : `<em class="inv-wh-keep">Keeps ${lv.par}</em>`) : ""));
+      });
       return `<div class="inv-pd-sec"><h4>Where it is <small>(Shelf total ${esc(qtyText(p, p.stock.shelf))})</small>${
-        canPlaceMove && p.stock.shelf > 0 ? ' <button type="button" class="rc-link" data-act="place-move">Move to a place</button>' : ""}</h4>
+        canPlaceMove && p.stock.shelf > 0 ? ' <button type="button" class="rc-link" data-act="place-move">Move to a place</button>' : ""}${
+        canLevels ? ' <button type="button" class="rc-link" data-act="levels">Top-up levels</button>' : ""}</h4>
         <div class="inv-wh-grid">${tile("is-main", MAIN_SHELF, main)}${tiles.join("")}</div>
         ${byPlace.size ? "" : '<p class="muted">Everything is on the Main shelf.</p>'}</div>`;
     }
@@ -3390,6 +3484,78 @@ export function mountInventory(container, { param = "", staff = null } = {}) {
             err.hidden = false;
             btn.disabled = false;
             btn.textContent = "Move";
+          }
+        });
+        d2.addEventListener("close", () => resolve(saved));
+      });
+    }
+
+    // Manage inventory: how many each room or machine keeps of this product, for Reception's Room top-ups list
+    function levelsDialog(p) {
+      const cur = st.levels[p.id] || {};
+      const list = orderedPlaces(st.places.filter((x) => x.active || cur[x.id]));
+      const have = (id) => st.lots.filter((l) => l.productId === p.id && l.loc === "shelf" && l.place === id).reduce((a, l) => a + l.qty, 0);
+      const u = unitPlural(p.stockUnit);
+      return new Promise((resolve) => {
+        let saved = false;
+        const d2 = openDialog("inv-dlg", `
+          <form class="lh-form" novalidate>
+            <div class="lh-dialog-head"><h3>Top-up levels: ${esc(p.name)}</h3>
+              <p>How many each room or machine keeps. Once it's at or below <strong>Top up at</strong>, it goes on the Room top-ups
+                list, to be filled back up to <strong>Keep</strong> from the Main shelf. Leave Keep empty where it isn't kept.</p></div>
+            <div class="sc-scroll"><table class="inv-table tu-lv"><thead><tr><th>Place</th><th>There now</th><th>Keep</th><th>Top up at</th></tr></thead><tbody>
+              ${list.map((x) => {
+                const lv = cur[x.id];
+                const name = x.kind === "machine" && x.room ? `${x.name} (${placeName(st.places, x.room)})` : x.name;
+                return `<tr data-lv="${esc(x.id)}">
+                  <td>${esc(name)}${x.active ? "" : " <small class=\"muted\">(not in use)</small>"}</td><td>${have(x.id)}</td>
+                  <td><input class="fe-input inv-num" type="number" min="1" step="1" inputmode="numeric" data-lvk="par"
+                    value="${lv ? lv.par : ""}" placeholder="—" aria-label="${esc(`${name}: keep`)}" /></td>
+                  <td><input class="fe-input inv-num" type="number" min="0" step="1" inputmode="numeric" data-lvk="min"
+                    value="${lv ? lv.min : ""}" placeholder="Below keep" aria-label="${esc(`${name}: top up at`)}" /></td></tr>`;
+              }).join("")}</tbody></table></div>
+            <small class="fe-note">In ${esc(u)}. Top up at left empty: it's topped up as soon as it's below Keep.</small>
+            <p class="lh-error" role="alert" hidden></p>
+            <div class="lh-actions">
+              <button type="button" class="lh-btn is-quiet" data-act="cancel">Cancel</button>
+              <button type="submit" class="lh-btn is-primary">Save levels</button>
+            </div>
+          </form>`);
+        const form = d2.querySelector("form");
+        const err = d2.querySelector(".lh-error");
+        d2.querySelector('[data-act="cancel"]').addEventListener("click", () => d2.close());
+        form.addEventListener("submit", async (e) => {
+          e.preventDefault();
+          err.hidden = true;
+          const out = {};
+          for (const tr of form.querySelectorAll("[data-lv]")) {
+            const par = tr.querySelector('[data-lvk="par"]').value.trim();
+            const min = tr.querySelector('[data-lvk="min"]').value.trim();
+            const name = tr.cells[0].textContent.trim();
+            if (!par && !min) continue;
+            if (!par) { err.textContent = `${name}: fill in Keep, or clear Top up at.`; err.hidden = false; return; }
+            if (!(parseInt(par, 10) >= 1)) { err.textContent = `${name}: Keep must be 1 or more.`; err.hidden = false; return; }
+            if (min !== "" && !(parseInt(min, 10) >= 0 && parseInt(min, 10) < parseInt(par, 10))) {
+              err.textContent = `${name}: Top up at must be less than Keep.`; err.hidden = false; return;
+            }
+            out[tr.dataset.lv] = { par, min };
+          }
+          const btn = form.querySelector('[type="submit"]');
+          btn.disabled = true;
+          btn.textContent = "Saving…";
+          try {
+            const clean = await saveTopUpLevels(p.id, out, staff);
+            st.levels = { ...st.levels, [p.id]: clean };
+            if (!Object.keys(clean).length) delete st.levels[p.id];
+            saved = true;
+            d2.close();
+            showToast("Top-up levels saved");
+          } catch (ex) {
+            console.error("Top-up levels not saved:", ex);
+            err.textContent = errText(ex, "Couldn't save. Try again.");
+            err.hidden = false;
+            btn.disabled = false;
+            btn.textContent = "Save levels";
           }
         });
         d2.addEventListener("close", () => resolve(saved));
@@ -4022,6 +4188,10 @@ export function mountInventory(container, { param = "", staff = null } = {}) {
       if (!p) return;
       if (e.target.closest('[data-act="place-move"]')) {
         if (await placeMoveDialog(p)) { await load(); if (dlg.open) draw(); }
+        return;
+      }
+      if (e.target.closest('[data-act="levels"]')) {
+        if (await levelsDialog(p)) { await load(); if (dlg.open) draw(); }
         return;
       }
       if (e.target.closest('[data-act="sale"]')) {
@@ -5089,6 +5259,10 @@ export function mountInventory(container, { param = "", staff = null } = {}) {
     if ((tab === "receive" || tab === "dockets") && body.contains(e.target)) return;   // these screens handle their own clicks
     if (e.target.closest('[data-act="set-kit"]')) { openSetKit(); return; }
     if (e.target.closest('[data-act="kit-from-shelf"]')) { openSetKit("", "shelf"); return; }
+    const tm = e.target.closest("[data-tumove]");
+    if (tm) { topUpRow(tm.closest("[data-tup]"), tm); return; }
+    const ta = e.target.closest("[data-tuall]");
+    if (ta) { topUpAll(ta.dataset.tuall, ta); return; }
     const pa = e.target.closest("[data-pladd]");
     if (pa) { addPlace(pa.dataset.pladd); return; }
     const pm = e.target.closest("[data-plmv]");

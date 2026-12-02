@@ -16125,3 +16125,37 @@ body:not(.scan-app) .dkx-doc { top: calc(var(--topbar-h) + var(--recbar-h, 0px) 
 
 /* Opening count: many places wrap onto a second line */
 .sc-places{flex-wrap:wrap}
+
+/* Treatment records: where the treatment is */
+.cs-where{display:flex;flex-wrap:wrap;align-items:center;gap:8px 12px;padding:8px 12px;margin:0 0 10px;
+  border:1px solid #99f6e4;border-radius:12px;background:#f0fdfa}
+.cs-where svg{width:18px;height:18px;color:#0f766e;flex:none}
+.cs-where-lbl{display:flex;align-items:center;gap:8px;font-size:13.5px;font-weight:600;color:#134e4a}
+.cs-where-lbl select{min-width:200px;font-weight:400}
+.cs-where small{color:#0f766e;font-size:12px}
+.cs-placenote{display:block;margin-top:4px}
+
+/* Room top-ups (Step D) */
+.tu-intro{display:flex;flex-wrap:wrap;align-items:center;gap:8px 16px;margin:0 0 14px}
+.tu-intro h3{margin:0 0 2px;font-size:17px}
+.tu-card{border:1px solid #e5e7eb;border-radius:14px;background:#fff;margin:0 0 12px;overflow:hidden}
+.tu-card-h{display:flex;flex-wrap:wrap;align-items:center;gap:6px 10px;padding:10px 14px;background:#fffbeb;border-bottom:1px solid #fde68a}
+.tu-card-h strong{font-size:15px}
+.tu-card-h small{color:#92400e}
+.tu-row{display:grid;grid-template-columns:minmax(0,1fr) auto auto auto;align-items:center;gap:12px;padding:10px 14px;border-top:1px solid #f1f5f9}
+.tu-card-h + .tu-row{border-top:0}
+.tu-name{display:flex;flex-direction:column;gap:3px;min-width:0}
+.tu-name small{color:#64748b}
+.tu-name .inv-flag{align-self:flex-start}
+.tu-have{text-align:center;line-height:1.1}
+.tu-have b{display:block;font-size:18px}
+.tu-have small{font-size:11px;color:#64748b}
+.tu-qty{display:flex;align-items:center;gap:6px;font-size:13px;color:#475569}
+.tu-qty .inv-num{width:72px}
+.tu-note{margin:6px 0 0;color:#64748b;font-size:13px}
+.tu-lv th,.tu-lv td{text-align:left}
+.tu-lv .inv-num{width:84px}
+.inv-wh.is-low{border-color:#fbbf24;background:#fffbeb}
+.inv-wh-need{display:block;font-style:normal;font-weight:600;color:#92400e;font-size:12px}
+.inv-wh-keep{display:block;font-style:normal;color:#64748b;font-size:12px}
+@media (max-width:640px){.tu-row{grid-template-columns:1fr auto}.tu-qty{grid-column:1}}

@@ -10,7 +10,7 @@
 import {
   listProducts, listAllLots, listKits, listOpenContainers, isKitProduct, isSharedProduct, openState, kitUnits,
   plural, unitPlural, fefo, lotId, INV_CATEGORIES, batchName, batchText, createRequest, suggestOrder, openContainer,
-  expiryState, listReleases, myUid, getPlaces,
+  expiryState, listReleases, myUid, getPlaces, orderedPlaces, getMyLastPlace, setMyLastPlace,
 } from "./inventory-api.js";
 import { takeFromShelfDialog, borrowDialog, jtReleaseDialog } from "./inventory-kits.js";
 import { isInjector, isAdmin, can } from "./perms.js";
@@ -60,8 +60,9 @@ function loadStock(force = false, kitUid = "") {
       ? listKits().then((ks) => ks.filter((k) => k.staffUid === kitUid))
       : listKits({ mine: true });
     stockJob = Promise.all([listProducts(), listAllLots(), kitsJob.catch(() => []),
-      listOpenContainers().catch(() => []), listReleases().catch(() => []), getPlaces().catch(() => [])])
-      .then(([products, lots, kits, open, rels, places]) => ({ products, lots, kits, open, rels, places }));
+      listOpenContainers().catch(() => []), listReleases().catch(() => []), getPlaces().catch(() => []),
+      getMyLastPlace().catch(() => "")])
+      .then(([products, lots, kits, open, rels, places, lastPlace]) => ({ products, lots, kits, open, rels, places, lastPlace }));
     stockJob.catch(() => { stockJob = null; });
   }
   return stockJob;
@@ -223,6 +224,63 @@ export function mountConsumablesField(w, f, { staff, kitFor = null, onChange = (
   // An untracked product's stock in rooms and machines (the Shelf only)
   const placeLots = (p, l) => (l.loc === "shelf"
     ? stock.lots.filter((x) => x.productId === p.id && x.loc === "shelf" && x.place && x.qty > 0) : []);
+  /* ---------- Where this treatment is: the room or machine stock is taken from ---------- */
+  // here: a place id, or "" for the Main shelf (null until the stock has loaded). hereSrc: form · remembered · main · picked
+  let here = null, hereSrc = "main";
+  const activePlaces = () => ((stock && stock.places) || []).filter((x) => x.active);
+  // 0: this place (or the only place, for JT storage) · 1: the Main shelf · 2: another room or machine
+  const tierOf = (l, pl) => (l.loc !== "shelf" ? 0 : (pl || "") === (here || "") ? 0 : !pl ? 1 : 2);
+  // This place first, then the Main shelf. Other rooms are listed last, and only used when someone picks them.
+  function orderSrc(l, list) {
+    const rank = (s) => (s.tier < 2 ? (s.avail > 0 ? s.tier : 2) : 3);
+    return list.map((s, i) => ({ s: { ...s, tier: tierOf(l, s.place) }, i }))
+      .sort((a, b) => rank(a.s) - rank(b.s) || a.i - b.i).map((x) => x.s);
+  }
+  // The form's own place, then where this person last worked (not on someone else's paper record), then the Main shelf
+  function startPlace() {
+    const ok = (id) => activePlaces().some((x) => x.id === id);
+    if (f.place === "main") return ["", "form"];
+    if (f.place && ok(f.place)) return [f.place, "form"];
+    const last = forOther ? "" : stock.lastPlace;
+    if (last === "main") return ["", "remembered"];
+    if (last && ok(last)) return [last, "remembered"];
+    return ["", "main"];
+  }
+  const nonKit = (l) => { const p = rawProduct(l); return !!p && !isKitProduct(p); };
+  const showWhere = () => activePlaces().length > 0 && (lines.some(nonKit) || f.allowExtra !== false);
+  function whereHtml() {
+    if (!stock || !showWhere()) return "";
+    const list = orderedPlaces(activePlaces());
+    const opt = (x) => `<option value="${esc(x.id)}"${x.id === here ? " selected" : ""}>${esc(x.kind === "machine" && x.room
+      ? `${x.name} (${placeNameOf(x.room)})` : x.name)}</option>`;
+    const a = list.filter((x) => x.kind === "room" || x.kind === "machine");
+    const b = list.filter((x) => x.kind !== "room" && x.kind !== "machine");
+    const note = { form: "Set by this form", remembered: "Where you last worked" }[hereSrc] || "";
+    return `<div class="cs-where">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 10c0 6-8 12-8 12s-8-6-8-12a8 8 0 0 1 16 0z"/><circle cx="12" cy="10" r="3"/></svg>
+      <label class="cs-where-lbl"><span>Taken from</span>
+        <select class="fe-in" data-cs-place aria-label="Where this treatment is">
+          <option value=""${!here ? " selected" : ""}>Main shelf</option>
+          ${a.length ? `<optgroup label="Rooms and machines">${a.map(opt).join("")}</optgroup>` : ""}
+          ${b.length ? `<optgroup label="Other places">${b.map(opt).join("")}</optgroup>` : ""}
+        </select></label>
+      ${note ? `<small>${esc(note)}</small>` : ""}</div>`;
+  }
+  // A new place: each Shelf line works out its batches again (linked amounts are split again from the new place)
+  function setPlace(id, src) {
+    here = id;
+    hereSrc = src;
+    lines.forEach((l) => {
+      const p = productOf(l);
+      if (!p || l.loc !== "shelf" || isKit(p) || vial(p)) return;
+      if (shared(p)) { const r = l.rows[0]; if (r && String(r.ref || "").startsWith("new:")) r.ref = ""; return; }
+      if (l.item && l.item.from && !l.manual && !l.split && l.linkVal !== undefined) fillFrom(l, num(l.linkVal));
+      else l.rows.forEach((r) => { r.ref = ""; });
+    });
+    onChange();
+    draw();
+  }
+
   // Where each row can come from. label: with what's left (Manage inventory). plain: batch and expiry only.
   function sources(l) {
     const p = productOf(l);
@@ -235,25 +293,24 @@ export function mountConsumablesField(w, f, { staff, kitFor = null, onChange = (
       }));
     }
     if (!p.tracked) {
-      // The Main shelf (or JT storage), then each room or machine holding it. Ones with stock come first.
+      // The Main shelf (or JT storage) and each room or machine holding it, the place chosen above first
       const id = lotId(p.id, l.loc, "", "");
       const lot = stock.lots.find((x) => x.id === id);
       const inPlaces = placeLots(p, l);
-      const mainName = inPlaces.length ? "Main shelf" : whereOf(l);
-      const list = [{ ref: id, batch: "", expiry: "", avail: lot ? lot.qty : 0, where: "", plain: mainName,
+      const mainName = l.loc === "shelf" && (inPlaces.length || here) ? "Main shelf" : whereOf(l);
+      return orderSrc(l, [{ ref: id, batch: "", expiry: "", avail: lot ? lot.qty : 0, place: "", where: "", plain: mainName,
           label: `${mainName} · ${plural(lot ? lot.qty : 0, p.stockUnit)}` },
-        ...inPlaces.map((x) => ({ ref: x.id, batch: "", expiry: "", avail: x.qty, where: placeNameOf(x.place),
-          plain: placeNameOf(x.place), label: `${placeNameOf(x.place)} · ${plural(x.qty, p.stockUnit)}` }))];
-      return list.filter((s) => s.avail > 0).concat(list.filter((s) => !(s.avail > 0)));
+        ...inPlaces.map((x) => ({ ref: x.id, batch: "", expiry: "", avail: x.qty, place: x.place, where: placeNameOf(x.place),
+          plain: placeNameOf(x.place), label: `${placeNameOf(x.place)} · ${plural(x.qty, p.stockUnit)}` }))]);
     }
-    return stock.lots.filter((x) => x.productId === p.id && x.loc === l.loc && x.qty > 0).sort(fefo).map((x) => {
+    return orderSrc(l, stock.lots.filter((x) => x.productId === p.id && x.loc === l.loc && x.qty > 0).sort(fefo).map((x) => {
       const at = x.place ? `${placeNameOf(x.place)} · ` : "";
       return {
-        ref: x.id, batch: x.batch, expiry: x.expiry, avail: x.qty, where: x.place ? placeNameOf(x.place) : "",
+        ref: x.id, batch: x.batch, expiry: x.expiry, avail: x.qty, place: x.place || "", where: x.place ? placeNameOf(x.place) : "",
         plain: `${at}${batchText(p, x.batch)} · Exp ${niceDate(x.expiry)}`,
         label: `${at}${batchText(p, x.batch)} · Exp ${niceDate(x.expiry)} · ${plural(x.qty, p.stockUnit)}`,
       };
-    });
+    }));
   }
   /* ---------- Opened vials in JT storage / on the Shelf ---------- */
   function vialStock(l, p) {
@@ -314,9 +371,10 @@ export function mountConsumablesField(w, f, { staff, kitFor = null, onChange = (
         s === "overdue" ? "PAST USE-BY" : s === "soon" ? `use by ${niceDate(c.useBy)}` : "",
       ].filter(Boolean).join(" · ") };
     });
-    const fresh = stock.lots.filter((x) => x.productId === p.id && x.loc === l.loc && x.qty > 0).sort(fefo).map((x) => ({
+    const fresh = stock.lots.filter((x) => x.productId === p.id && x.loc === l.loc && x.qty > 0).sort(fefo)
+      .sort((a, b) => tierOf(l, a.place) - tierOf(l, b.place)).map((x) => ({
       value: `new:${x.id}`, lot: x,
-      label: `${p.tracked ? `${batchText(p, x.batch)} · Exp ${niceDate(x.expiry)} · ` : ""}${seeStock
+      label: `${x.place ? `${placeNameOf(x.place)} · ` : ""}${p.tracked ? `${batchText(p, x.batch)} · Exp ${niceDate(x.expiry)} · ` : ""}${seeStock
         ? `${plural(x.qty, p.stockUnit)} on the ${whereOf(l)}` : `from the ${whereOf(l)}`}`,
     }));
     return { open, fresh };
@@ -428,7 +486,7 @@ export function mountConsumablesField(w, f, { staff, kitFor = null, onChange = (
     }
     let left = val;
     const rows = [];
-    for (const s of sources(l)) {
+    for (const s of sources(l).filter((x) => !(x.tier >= 2))) {   // never another room by itself
       if (left <= 0.0001) break;
       const take = Math.min(left, Math.max(0, s.avail));
       if (take > 0) { rows.push({ ...newRow(), ref: s.ref, amount: r2(take) }); left = r2(left - take); }
@@ -464,7 +522,7 @@ export function mountConsumablesField(w, f, { staff, kitFor = null, onChange = (
     l.rows.forEach((r, i) => {
       if (src.some((s) => s.ref === r.ref)) return;
       const used = l.rows.filter((x, j) => j !== i).map((x) => x.ref);
-      r.ref = (src.find((s) => !used.includes(s.ref)) || src[0] || { ref: "" }).ref;
+      r.ref = (src.find((s) => !(s.tier >= 2) && !used.includes(s.ref)) || src.find((s) => !used.includes(s.ref)) || src[0] || { ref: "" }).ref;
     });
   }
 
@@ -487,7 +545,21 @@ export function mountConsumablesField(w, f, { staff, kitFor = null, onChange = (
     return Math.round(short * 10) / 10;
   }
 
-  function msgHtml(l) {
+  // A room or machine was chosen, but some of this comes from somewhere else
+  function placeNote(l) {
+    const p = productOf(l);
+    if (!p || !here || l.loc !== "shelf" || isKit(p) || vial(p) || shared(p)) return "";
+    const src = sources(l);
+    const off = l.rows.filter((r) => num(r.amount) > 0).map((r) => src.find((s) => s.ref === r.ref)).filter((s) => s && s.tier !== 0);
+    if (!off.length) return "";
+    const name = placeNameOf(here);
+    const from = [...new Set(off.map((s) => s.where || "the Main shelf"))].join(" and ");
+    return src.some((s) => s.tier === 0 && s.avail > 0)
+      ? ` <span class="cs-warn cs-placenote">Taken from ${esc(from)}, not ${esc(name)}.</span>`
+      : ` <span class="cs-warn cs-placenote">None left in ${esc(name)}, so it's taken from ${esc(from)}. ${esc(name)} is flagged for a top-up.</span>`;
+  }
+  function msgHtml(l) { return baseMsg(l) + placeNote(l); }
+  function baseMsg(l) {
     const p = productOf(l);
     if (!p) return "";
     if (shared(p)) return sharedMsg(l, p);
@@ -896,13 +968,14 @@ export function mountConsumablesField(w, f, { staff, kitFor = null, onChange = (
       const p = productOf(l);
       if (p && shared(p)) fixShared(l, p); else fixRefs(l);
     });
-    host.innerHTML = lines.map(lineHtml).join("") + addHtml();
+    host.innerHTML = whereHtml() + lines.map(lineHtml).join("") + addHtml();
   }
 
   async function refresh(force = false) {
     try {
       stock = await loadStock(force, kitUid);
       failed = false;
+      if (here === null) { const [id, src] = startPlace(); here = id; hereSrc = src; }
     } catch (err) {
       console.error("Stock load failed:", err);
       failed = true;
@@ -916,6 +989,13 @@ export function mountConsumablesField(w, f, { staff, kitFor = null, onChange = (
     loadStock(false, kitUid).then((s) => { stock = s; draw(); }).catch(() => {});
   };
   document.addEventListener("cs:stock", onStock);
+  // Another Products used field on this form changed where the treatment is: this one follows (unless its form set it)
+  const onPlace = (e) => {
+    if (!host.isConnected) { document.removeEventListener("cs:place", onPlace); return; }
+    if (!stock || !e.detail || e.detail.from === host || hereSrc === "form" || e.detail.id === here) return;
+    setPlace(e.detail.id, "picked");
+  };
+  document.addEventListener("cs:place", onPlace);
 
   host.addEventListener("input", (e) => {
     const el = e.target;
@@ -982,6 +1062,15 @@ export function mountConsumablesField(w, f, { staff, kitFor = null, onChange = (
 
   host.addEventListener("change", (e) => {
     const el = e.target;
+    if (el.matches("[data-cs-place]")) {
+      const id = el.value;
+      setPlace(id, "picked");
+      // Remembered for next time (rooms and the Main shelf; a machine belongs to its form)
+      const pl = activePlaces().find((x) => x.id === id);
+      if (!forOther && (!pl || pl.kind !== "machine")) setMyLastPlace(id).catch((err) => console.warn("Place not remembered:", err));
+      document.dispatchEvent(new CustomEvent("cs:place", { detail: { id, from: host } }));
+      return;
+    }
     if (el.matches("[data-cs-add]")) {
       if (el.value) {
         lines.push({ productId: el.value, item: null, extra: true, loc: defLoc, rows: [newRow()] });
@@ -1260,7 +1349,7 @@ export function mountConsumablesField(w, f, { staff, kitFor = null, onChange = (
       const s = src.find((x) => x.ref === r.ref);
       const amount = kit ? Math.round(num(r.amount) * 10) / 10 : Math.round(num(r.amount));
       const dose = kit ? amount : dosed(p) ? r2(num(r.dose)) : 0;
-      return { ref: r.ref || "", batch: s ? s.batch : "", expiry: s ? s.expiry : "", amount, dose };
+      return { ref: r.ref || "", batch: s ? s.batch : "", expiry: s ? s.expiry : "", where: s ? s.where || "" : "", amount, dose };
     }).filter((r) => r.amount > 0 || r.dose > 0);
     if (!rows.length) return null;
     return {
@@ -1268,6 +1357,7 @@ export function mountConsumablesField(w, f, { staff, kitFor = null, onChange = (
       unit: kit ? p.doseUnit : p.stockUnit, doseUnit: kit || dosed(p) ? p.doseUnit : "",
       dosePer: dosed(p) ? p.dosePer : 0, batchLabel: batchName(p),
       loc: kit ? "kit" : l.loc, block: f.ifShort === "block", rows,
+      ...(!kit && l.loc === "shelf" && here ? { wantPlace: here, wantName: placeNameOf(here) } : {}),
       ...(kit ? { kitUid: kitUid || me } : {}),
     };
   }).filter(Boolean));
@@ -1358,12 +1448,13 @@ export function consumablesViewHtml(v) {
   if (!lines.length) return '<p class="fe-help">Nothing recorded.</p>';
   const from = (l, r) => (r.from === "kit" ? "Clinician's kit"
     : r.from === "open" ? `Opened ${l.unit}`
-    : `${r.from === "jt" ? "JT storage" : "Shelf"}${l.kind === "shared" && r.opened ? ` (new ${l.unit} opened)` : ""}`);
+    : `${r.from === "jt" ? "JT storage" : r.where || "Shelf"}${l.kind === "shared" && r.opened ? ` (new ${l.unit} opened)` : ""}`);
   const shortText = (l) => (l.kind === "shared" ? "None in stock"
     : `Stock short by ${fmt(l.short)} ${l.kind === "kit" || l.kind === "vial" ? l.unit : unitPlural(l.unit)}`);
   return `<table class="inv-table cs-view"><thead><tr><th>Product</th><th>Amount</th><th>Batch / Lot</th><th>Expiry</th><th>From</th></tr></thead><tbody>${
   lines.map((l) => (l.rows && l.rows.length ? l.rows : [{ amount: l.total }]).map((r, i) => `<tr>
-      <td>${i ? "" : `<strong>${esc(l.name)}</strong>${l.short > 0 ? ` <span class="inv-flag is-warn">${esc(shortText(l))}</span>` : ""}`}</td>
+      <td>${i ? "" : `<strong>${esc(l.name)}</strong>${l.short > 0 ? ` <span class="inv-flag is-warn">${esc(shortText(l))}</span>` : ""}${
+        l.fallback ? ` <span class="inv-flag is-warn">None in ${esc(l.wantName || "the room")}</span>` : ""}`}</td>
       <td>${esc(consumableAmountText(l, r))}</td>
       <td>${esc(r.batch ? `${l.batchLabel || "Batch"} ${r.batch}` : "—")}</td>
       <td>${esc(r.expiry ? niceDate(r.expiry) : "—")}</td><td>${esc(from(l, r))}</td></tr>`).join("")).join("")}</tbody></table>`;

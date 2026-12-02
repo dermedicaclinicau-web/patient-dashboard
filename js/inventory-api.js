@@ -97,9 +97,140 @@ export function orderedPlaces(places) {
 export const placeName = (places, id) => (!id ? MAIN_SHELF : ((places || []).find((p) => p.id === id) || { name: "Another place" }).name);
 // The place on the end of a batch id, or ""
 export const placeOfId = (id) => { const m = /__@([a-z0-9-]{1,40})$/.exec(String(id || "")); return m ? m[1] : ""; };
+// Treatment records: where this person last worked ("main", or a room's id). Kept in their own staff_prefs.
+export async function getMyLastPlace() {
+  const s = await getDoc(doc(db, "staff_prefs", uid()));
+  const v = s.exists() ? String(s.data().invPlace || "") : "";
+  return v === "main" || PLACE_ID_RE.test(v) ? v : "";
+}
+export async function setMyLastPlace(id) {
+  const v = !id || id === "main" ? "main" : id;
+  if (v !== "main" && !PLACE_ID_RE.test(v)) return;
+  await setDoc(doc(db, "staff_prefs", uid()), { invPlace: v, invPlaceAt: serverTimestamp() }, { merge: true });
+}
 // How much of a product is kept in places. An untracked product's Main shelf is the Shelf total less this.
 export const placedQty = (lots, productId) => (lots || [])
   .filter((l) => l.productId === productId && l.loc === "shelf" && l.place).reduce((a, l) => a + (Number(l.qty) || 0), 0);
+
+/* ---------- Room top-ups: the level each room or machine keeps, and what Reception moves in from the Main shelf ---------- */
+// inv_settings/topups → { levels: { <productId>: { <placeId>: { par, min } } } }
+// par: fill up to. min: top up when at or below (left empty: as soon as it's below par).
+function cleanLevel(x) {
+  const par = parseInt(x && x.par, 10);
+  if (!(par >= 1)) return null;
+  const m = x && x.min !== "" && x.min !== null && x.min !== undefined ? parseInt(x.min, 10) : NaN;
+  return { par: Math.min(par, 9999), min: Number.isInteger(m) && m >= 0 && m < par ? m : par - 1 };
+}
+export async function getTopUpLevels() {
+  const s = await getDoc(doc(db, "inv_settings", "topups"));
+  const raw = s.exists() && s.data().levels && typeof s.data().levels === "object" ? s.data().levels : {};
+  const out = {};
+  Object.entries(raw).forEach(([pid, m]) => {
+    const per = {};
+    Object.entries(m && typeof m === "object" ? m : {}).forEach(([pl, x]) => {
+      const c = PLACE_ID_RE.test(pl) ? cleanLevel(x) : null;
+      if (c) per[pl] = c;
+    });
+    if (Object.keys(per).length) out[pid] = per;
+  });
+  return out;
+}
+// One product's levels (the whole set for that product is replaced). Returns what was saved.
+export async function saveTopUpLevels(productId, levels, staff) {
+  if (!/^[A-Za-z0-9_-]{1,60}$/.test(productId || "")) throw new Error("This product can't have levels set.");
+  const clean = {};
+  Object.entries(levels || {}).forEach(([pl, x]) => { const c = PLACE_ID_RE.test(pl) ? cleanLevel(x) : null; if (c) clean[pl] = c; });
+  const ref = doc(db, "inv_settings", "topups");
+  try {
+    await updateDoc(ref, { [`levels.${productId}`]: clean, ...stamp(staff) });
+  } catch (err) {
+    if (!err || err.code !== "not-found") throw err;
+    await setDoc(ref, { levels: { [productId]: clean }, ...stamp(staff) });
+  }
+  return clean;
+}
+
+// Treatment records in the last few days that found a room empty and took the stock from elsewhere,
+// left out once that room has been topped up with that product since. [{ place, productId, n, at }]
+export async function topUpFlags(days = 7) {
+  const from = new Date(Date.now() - days * 864e5), to = new Date(Date.now() + 60000);
+  const [usage, moves] = await Promise.all([listUsageBetween(from, to), listMovesBetween(from, to, ["place-move"]).catch(() => [])]);
+  const lastIn = new Map();
+  moves.forEach((m) => (m.lines || []).forEach((l) => {
+    if (!(Number(l.delta) > 0) || !l.place || !m.at) return;
+    const k = `${l.place}|${m.productId}`;
+    if (!lastIn.has(k) || m.at > lastIn.get(k)) lastIn.set(k, m.at);
+  }));
+  const out = [];
+  usage.forEach((u) => (u.lines || []).forEach((l) => {
+    if (!l.fallback || !l.wantPlace || !u.at) return;
+    const k = `${l.wantPlace}|${l.productId}`;
+    if (lastIn.has(k) && u.at <= lastIn.get(k)) return;
+    const n = (l.rows || []).filter((r) => (r.place || "") !== l.wantPlace).reduce((a, r) => a + (Number(r.taken) || 0), 0);
+    if (n > 0) out.push({ place: l.wantPlace, productId: l.productId, n, at: u.at });
+  }));
+  return out;
+}
+
+// Each room or machine that needs stock, and how much to move in from the Main shelf (never expired stock).
+// Kit products aren't kept in rooms. A product with no level shows only when a treatment record found the room empty.
+export function topUpPlan({ products, lots, places, levels = {}, flags = [] }) {
+  const have = (pid, pl) => lots.filter((l) => l.productId === pid && l.loc === "shelf" && l.place === pl).reduce((a, l) => a + l.qty, 0);
+  const mainOf = (p) => (p.tracked
+    ? lots.filter((l) => l.productId === p.id && l.loc === "shelf" && !l.place && l.qty > 0 && expiryState(l.expiry) !== "expired")
+      .reduce((a, l) => a + l.qty, 0)
+    : Math.max(0, p.stock.shelf - placedQty(lots, p.id)));
+  const live = products.filter((p) => p.active && !isKitProduct(p));
+  const flagged = new Map();
+  flags.forEach((f) => {
+    const k = `${f.place}|${f.productId}`;
+    const x = flagged.get(k) || { n: 0, times: 0, at: null };
+    x.n += f.n;
+    x.times++;
+    if (!x.at || f.at > x.at) x.at = f.at;
+    flagged.set(k, x);
+  });
+  return orderedPlaces(places.filter((x) => x.active)).map((pl) => {
+    const items = [];
+    live.forEach((p) => {
+      const level = (levels[p.id] || {})[pl.id] || null;
+      const flag = flagged.get(`${pl.id}|${p.id}`) || null;
+      const n = have(p.id, pl.id);
+      const need = level ? (n <= level.min ? level.par - n : 0) : flag ? Math.max(0, flag.n - n) : 0;
+      if (!need) return;
+      const main = mainOf(p);
+      items.push({ p, have: n, level, flag, need, main, qty: Math.min(need, main) });
+    });
+    items.sort((a, b) => a.p.name.localeCompare(b.p.name, "en-AU"));
+    return { place: pl, items };
+  }).filter((g) => g.items.length);
+}
+
+// Reception: n from the Main shelf into a room or machine, oldest expiry first (never expired stock). A room move.
+export async function topUpPlace(product, placeId, qty, staff, placeLabel = "") {
+  const n = parseInt(qty, 10);
+  if (!(n >= 1)) throw new Error("Enter how many were moved.");
+  if (!PLACE_ID_RE.test(placeId || "")) throw new Error("Choose the room.");
+  const ops = [];
+  if (product.tracked) {
+    const main = (await listLotsForProduct(product.id))   // oldest expiry first
+      .filter((l) => l.loc === "shelf" && !l.place && l.qty > 0 && expiryState(l.expiry) !== "expired");
+    let left = n;
+    for (const l of main) {
+      if (!left) break;
+      const k = Math.min(left, l.qty);
+      ops.push({ loc: "shelf", place: "", batch: l.batch, expiry: l.expiry, delta: -k },
+        { loc: "shelf", place: placeId, batch: l.batch, expiry: l.expiry, delta: k });
+      left -= k;
+    }
+    if (left) throw new Error(`Only ${plural(n - left, product.stockUnit)} on the Main shelf that haven't expired.`);
+  } else {
+    ops.push({ loc: "shelf", place: "", delta: -n }, { loc: "shelf", place: placeId, delta: n });
+  }
+  return applyStock(product, {
+    type: "place-move", ops, reason: `${MAIN_SHELF} → ${placeLabel || placeId}`.slice(0, 60), note: "Room top-up",
+  }, staff);
+}
 
 export const catLabel = (k) => (INV_CATEGORIES.find((c) => c.key === k) || { label: "Other" }).label;
 export const locLabel = (k) => (k === "kit" ? "Kit" : (LOCATIONS.find((l) => l.key === k) || { label: k }).label);
@@ -2108,16 +2239,21 @@ export async function consumeInTx(tx, { submissionId, lines, patientId, patientN
       // One syringe per patient: whatever is left in the syringes opened is wastage
       const per = Number(l.dosePer) || 0;
       const waste = l.kind !== "kit" && per && dose ? Math.max(0, r2(want * per - dose)) : 0;
-      return { ref: r.ref || "", batch: clip(r.batch, 40), expiry: KEY_RE.test(r.expiry || "") ? r.expiry : "", amount: want, taken, from, place, dose, waste };
+      return { ref: r.ref || "", batch: clip(r.batch, 40), expiry: KEY_RE.test(r.expiry || "") ? r.expiry : "", amount: want, taken, from, place,
+        where: place ? clip(r.where || "", 60) : "", dose, waste };
     });
     const total = round1(rows.reduce((a, r) => a + r.amount, 0));
     const short = round1(rows.reduce((a, r) => a + (r.amount - r.taken), 0));
+    // A room or machine was chosen on the form, but some came from somewhere else (it had none): flagged for a top-up
+    const wantPlace = l.kind === "storage" && l.loc !== "jt" ? clip(l.wantPlace || "", 40) : "";
+    const fallback = !!wantPlace && rows.some((r) => r.taken > 0 && (r.place || "") !== wantPlace);
     return { fid: l.fid, productId: clip(l.productId, 60), name: clip(l.name, 150),
       kind: ["kit", "shared", "vial"].includes(l.kind) ? l.kind : "storage",
       stockUnit: clip(l.stockUnit || "", 30),
       unit: clip(l.unit, 30), batchLabel: clip(l.batchLabel || "", 20), doseUnit: clip(l.doseUnit || "", 20),
       doseTotal: r2(rows.reduce((a, r) => a + r.dose, 0)), waste: r2(rows.reduce((a, r) => a + r.waste, 0)),
       total, short, rows, block: l.block === true,
+      ...(wantPlace ? { wantPlace, wantName: clip(l.wantName || "", 60), fallback } : {}),
       kitUid: l.kind === "kit" ? clip(l.kitUid || "", 128) : "" };
   });
 
@@ -2186,6 +2322,7 @@ export async function consumeInTx(tx, { submissionId, lines, patientId, patientN
       type: l.kind === "kit" ? "kit-use" : "use", productId: l.productId, productName: l.name, unit: l.unit,
       lines: moved.map((r) => ({ loc: r.from, place: r.place || "", batch: r.batch, expiry: r.expiry, delta: -r.taken })),
       reason: "Treatment", note: [`${patientName} · ${formName}`,
+        l.fallback ? `None in ${l.wantName || "the room"}: taken from elsewhere` : "",
         l.doseUnit && l.kind !== "kit" ? `${l.doseTotal} ${l.doseUnit} given` : "",
         l.waste ? `${l.waste} ${l.doseUnit} discarded` : ""].filter(Boolean).join(" · ").slice(0, 500),
     });
