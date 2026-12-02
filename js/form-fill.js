@@ -1548,6 +1548,7 @@ export async function mountFormFill(container, param, { staff, embedded = null }
         const d = readTableDisc(f, w);
         if (inv && inv.disc === "percent" && d !== null && d > 100) out.push({ id: f.id, msg: "The discount can't be more than 100%." });
         else if (readTablePays(f, w).some((p) => p.amount > 0 && !p.method)) out.push({ id: f.id, msg: "Choose how each payment was made." });
+        else if (readTablePays(f, w).some((p) => p.amount > 0 && !p.date)) out.push({ id: f.id, msg: "Add the date of each payment." });
       }
       if (f.type === "date" && v) {
         if (f.range === "past" && v > t) out.push({ id: f.id, msg: "Choose today or an earlier date." });
@@ -2004,6 +2005,10 @@ export async function mountFormRecord(container, submissionId, { staff } = {}) {
   applyTagNodes(collectTagNodes(sheet), savedTags);
   syncButtons(sheet, fields, savedTags);
   $all(sheet, "[data-tadd], [data-trm], [data-tpayadd], [data-tpayrm]").forEach((b) => b.remove()); // a saved form can't change
+  $all(sheet, "[data-tpay] .fe-tpay-row").forEach((r) => { // an unused payment line
+    const m = r.querySelector("[data-pm]"), a = r.querySelector("[data-pa]");
+    if (!(m && m.value) && !(a && a.value)) r.remove();
+  });
   // Products used: the stock record, with Correct for Manage inventory. One form has one stock record, shown under its first products field.
   const csWrap = fields.filter((f) => f.type === "consumables" && shownIds.has(f.id)).map((f) => sheet.querySelector(`[data-fid="${CSS.escape(f.id)}"]`)).find(Boolean);
   if (csWrap) renderUsage(csWrap, sub, staff);

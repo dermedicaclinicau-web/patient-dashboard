@@ -142,7 +142,7 @@ const COL_ID = /^[A-Za-z0-9_-]{1,20}$/;
 const newColId = () => "c" + Math.random().toString(36).slice(2, 8);
 // Columns that hold numbers (typed, or worked out from other columns)
 export const isNumCol = (c) => !!c && (c.type === "number" || c.type === "calc");
-export const TABLE_GST = [["none", "No GST"], ["incl", "Prices include GST"], ["add", "Add 10% GST"]];
+export const TABLE_GST = [["none", "No GST"], ["incl", "Prices include GST"], ["add", "Add 10% GST"], ["line", "GST on ticked lines only"]];
 const INV_KEYS = { __sub: "Subtotal", __gst: "GST", __total: "Total", __disc: "Discount", __paid: "Amount paid", __due: "Amount due" };
 export const TABLE_DISC = [["none", "No discount"], ["percent", "Staff enter a % discount"], ["amount", "Staff enter a $ discount"]];
 export const DEFAULT_PAY = ["EFTPOS", "Credit card", "Cash", "Bank transfer", "Gift voucher", "Afterpay", "Health fund"];
@@ -293,11 +293,11 @@ export const fmtCol = (c, n) => (n === null || n === undefined || !Number.isFini
 export const fmtInv = (c, n) => fmtCol({ ...(c || {}), decimals: Math.max(2, (c && c.decimals) || 0) }, n);
 
 // One row's Calculated cell. Empty until at least one of the numbers it uses is filled in.
-function rowCalc(c, vals) {
+function rowCalc(c, vals, ticks = {}) {
   if (!c.formula.trim()) return null;
-  const refs = calcRefs(c.formula);
+  const refs = calcRefs(c.formula).filter((r) => !(r in ticks)); // an empty row stays empty, ticked or not
   if (refs.length && refs.every((r) => vals[r] === null || vals[r] === undefined)) return null;
-  const r = runCalc(c.formula, (id) => vals[id]);
+  const r = runCalc(c.formula, (id) => (id in ticks ? ticks[id] : vals[id]));
   return r.ok && Number.isFinite(r.value) ? Math.round(r.value * 1e6) / 1e6 : null;
 }
 
@@ -305,13 +305,15 @@ function rowCalc(c, vals) {
 export function tableInvoice(f) {
   const inv = f && f.invoice;
   if (!inv || !inv.col) return null;
-  const col = tableCols(f).find((c) => c.id === inv.col && isNumCol(c));
+  const cols = tableCols(f);
+  const col = cols.find((c) => c.id === inv.col && isNumCol(c));
   if (!col) return null;
   const disc = ["percent", "amount"].includes(inv.disc) ? inv.disc : "none";
   const dd = inv.discDefault === "" || inv.discDefault === null || inv.discDefault === undefined ? NaN : Number(inv.discDefault);
   return {
     col,
-    gst: ["incl", "add"].includes(inv.gst) ? inv.gst : "none",
+    gst: ["incl", "add", "line"].includes(inv.gst) ? inv.gst : "none",
+    taxCol: inv.gst === "line" ? cols.find((c) => c.id === inv.taxCol && c.type === "check") || null : null,
     disc,
     discDefault: disc !== "none" && Number.isFinite(dd) && dd >= 0 ? dd : null,
     pay: inv.pay === true,
@@ -352,12 +354,25 @@ export function tableSums(f, rows, discIn = null, pays = null) {
     const net = cents(base - disc); // the discount comes off before GST
     if (inv.gst === "add") { out.sub = net; out.gst = cents(net * 0.1); out.total = cents(out.sub + out.gst); }
     else if (inv.gst === "incl") { out.total = net; out.gst = cents(net / 11); out.sub = cents(out.total - out.gst); }
+    else if (inv.gst === "line") {
+      // GST is 1/11 of each ticked line's total (line totals include GST)
+      const vi = cols.findIndex((c) => c.id === inv.col.id);
+      const ti = inv.taxCol ? cols.findIndex((c) => c.id === inv.taxCol.id) : -1;
+      let taxed = 0;
+      if (ti >= 0) (rows || []).forEach((r) => {
+        if (!Array.isArray(r) || r[ti] !== true) return;
+        const n = Number(r[vi]);
+        if (Number.isFinite(n)) taxed += n;
+      });
+      const share = base > 0 ? Math.max(0, net) / base : 1; // a discount lowers the GST in proportion
+      out.total = net; out.gst = cents((taxed * share) / 11); out.sub = cents(out.total - out.gst);
+    }
     else out.total = net;
   }
   if (inv && inv.pay) {
     const cents = (x) => Math.round(x * 100) / 100;
     out.pays = (Array.isArray(pays) ? pays : []).filter((p) => p && Number(p.amount) > 0)
-      .map((p) => ({ method: String(p.method || ""), amount: cents(Number(p.amount)) }));
+      .map((p) => ({ method: String(p.method || ""), date: /^\d{4}-\d{2}-\d{2}$/.test(p.date || "") ? p.date : "", amount: cents(Number(p.amount)) }));
     out.paid = cents(out.pays.reduce((a, p) => a + p.amount, 0));
     out.due = out.total !== null ? cents(out.total - out.paid) : null;
   }
@@ -369,16 +384,17 @@ export function tableRecalc(f, w) {
   if (!f || f.type !== "table" || !w) return null;
   const cols = tableCols(f);
   const rows = [...w.querySelectorAll("tbody tr")].map((tr) => {
-    const vals = {};
+    const vals = {}, ticks = {};
     return cols.map((c, ci) => {
       const el = tr.querySelector(`[data-c="${ci}"]`);
+      if (el && c.type === "check") { ticks[c.id] = el.checked ? 1 : 0; return el.checked; }
       if (!el || !isNumCol(c)) return "";
       let v = null;
       if (c.type === "number") {
         const n = el.value === "" ? NaN : Number(el.value);
         v = Number.isFinite(n) ? n : null;
       } else {
-        v = rowCalc(c, vals);
+        v = rowCalc(c, vals, ticks);
         el.dataset.v = v === null ? "" : String(v);
         el.textContent = v === null ? "" : fmtCol(c, v);
       }
@@ -398,9 +414,21 @@ export function tableRecalc(f, w) {
     if (el.dataset.tinv === "due" && v < 0) { el.textContent = `${fmtInv(s.col, -v)} credit`; return; }
     el.textContent = v === null || v === undefined ? "—" : fmtInv(s.col, v);
   });
+  w.querySelectorAll("[data-tpst]").forEach((el) => {
+    const st = payStatus(s);
+    el.textContent = st.label;
+    el.className = `fe-tpst${st.key ? ` is-${st.key}` : ""}`;
+  });
   return s;
 }
 
+// Invoice paid in full / Part paid / Unpaid (only when payments are switched on)
+export function payStatus(s) {
+  if (!s || !("paid" in s) || !(s.total > 0)) return { key: "", label: "" };
+  if (s.due <= 0) return { key: "paid", label: "Invoice paid in full" };
+  if (s.paid > 0) return { key: "part", label: "Part paid" };
+  return { key: "unpaid", label: "Unpaid" };
+}
 // The discount typed under a table, or null (none set up, or left empty)
 export function readTableDisc(f, w) {
   const inv = tableInvoice(f);
@@ -421,6 +449,7 @@ function payRowHtml(inv, live, removable) {
   return `<div class="fe-tpay-row">
     <select class="fe-in" data-pm aria-label="Payment method"${inert}><option value="">Payment method</option>${
       inv.payMethods.map((m) => `<option value="${esc(m)}">${esc(m)}</option>`).join("")}</select>
+    <input class="fe-in fe-tpay-date" type="date" data-pd aria-label="Payment date"${live ? ` value="${todayIso()}"` : ""}${inert} />
     <span class="fe-tinv-din"><em>${esc(inv.col.prefix || "$")}</em><input class="fe-in" type="number" min="0" step="any" inputmode="decimal"
       data-pa aria-label="Amount paid"${inert} /></span>
     ${removable ? `<button type="button" class="hx-x" data-tpayrm aria-label="Remove this payment">${svg(ICONS.x)}</button>` : '<span class="fe-tpay-sp"></span>'}
@@ -442,7 +471,9 @@ export function readTablePays(f, w) {
     const m = r.querySelector("[data-pm]");
     const a = r.querySelector("[data-pa]");
     const n = a && a.value !== "" ? Number(a.value) : NaN;
-    return { method: m ? String(m.value).slice(0, 60) : "", amount: Number.isFinite(n) && n >= 0 ? Math.round(n * 100) / 100 : null };
+    const dt = r.querySelector("[data-pd]");
+    return { method: m ? String(m.value).slice(0, 60) : "", date: dt && /^\d{4}-\d{2}-\d{2}$/.test(dt.value) ? dt.value : "",
+      amount: Number.isFinite(n) && n >= 0 ? Math.round(n * 100) / 100 : null };
   }).filter((p) => p.method || p.amount !== null).slice(0, MAX_PAYS);
 }
 export function writeTablePays(f, w, list) {
@@ -462,6 +493,8 @@ export function writeTablePays(f, w, list) {
       m.value = p.method || "";
     }
     if (a) a.value = p.amount === null || p.amount === undefined ? "" : String(p.amount);
+    const dt = r.querySelector("[data-pd]");
+    if (dt && pays[i]) dt.value = p.date || ""; // an unused line keeps today's date
   });
   syncPayRows(w);
 }
@@ -491,7 +524,7 @@ export function tableColProblem(f, ci) {
   for (const id of calcRefs(c.formula)) {
     const k = cols.findIndex((x) => x.id === id);
     if (k < 0) return `“${name}” uses a column that has been removed.`;
-    if (!isNumCol(cols[k])) return `“${name}” uses “${cols[k].label || "a column"}”, which isn't a Number or Calculated column.`;
+    if (!isNumCol(cols[k]) && cols[k].type !== "check") return `“${name}” uses “${cols[k].label || "a column"}”, which isn't a Number, Calculated or Tick box column.`;
     if (k >= ci) return `“${name}” can only use columns to its left. Move “${cols[k].label || "that column"}” left with ◀.`;
   }
   const r = runCalc(c.formula, () => 1);
@@ -531,12 +564,12 @@ function tableInvHtml(f, live = false) {
       inv.disc === "percent" ? "<em>%</em>" : ""}</span><strong data-tinv="disc">—</strong></div>` : "";
   const top = hasD ? row("Subtotal", "base") + disc : "";
   const main = inv.gst === "add" ? (hasD ? top : row("Subtotal", "sub")) + row("GST (10%)", "gst") + row("Total", "total", "is-total")
-    : inv.gst === "incl" ? top + row("Total", "total", "is-total") + row("Includes GST of", "gst")
+    : inv.gst === "incl" || inv.gst === "line" ? top + row("Total", "total", "is-total") + row("Includes GST of", "gst")
     : top + row("Total", "total", "is-total");
   const pay = inv.pay
     ? `<div class="fe-tpay" data-tpay>${payRowHtml(inv, live, false)}</div>${
         live ? '<button type="button" class="hx-add fe-tpay-add" data-tpayadd>+ Add a payment</button>' : ""}${
-        row("Amount paid", "paid")}${row("Amount due", "due", "is-due")}`
+        row("Amount paid", "paid")}${row("Amount due", "due", "is-due")}<span class="fe-tpst" data-tpst aria-live="polite"></span>`
     : "";
   return `<div class="fe-tinv">${main}${pay}</div>`;
 }
@@ -1092,6 +1125,7 @@ export function cleanField(f) {
       const inv = tableInvoice({ invoice: f.invoice, columns: out.columns });
       if (inv) {
         out.invoice = { col: inv.col.id, gst: inv.gst, disc: inv.disc, pay: inv.pay,
+          ...(inv.taxCol ? { taxCol: inv.taxCol.id } : {}),
           ...(inv.discDefault !== null ? { discDefault: inv.discDefault } : {}),
           ...(inv.pay ? { payMethods: inv.payMethods } : {}) };
       }
@@ -1805,7 +1839,7 @@ function typeSettings(f, ctx = {}) {
           return `<input class="fe-input fe-col-sub" data-col="${i}" data-colk="unit" maxlength="20" placeholder="Unit (optional), e.g. units or mL" value="${esc(c.unit)}" />` + numFmt(c, i);
         }
         if (c.type === "calc") {
-          const left = cols.slice(0, i).filter(isNumCol);
+          const left = cols.slice(0, i).filter((x) => isNumCol(x) || x.type === "check"); // a tick box counts as 1 when ticked
           return `<textarea class="fe-input fe-formula fe-col-sub" data-col="${i}" data-colk="formula" rows="2" maxlength="300" spellcheck="false"
               placeholder="e.g. Qty × Price: tap the columns below">${esc(c.formula)}</textarea>
             <div class="fe-chiprow">${left.map((x) =>
@@ -1845,6 +1879,13 @@ function typeSettings(f, ctx = {}) {
             `<option value="${esc(v)}"${(inv ? inv.col.id : "") === v ? " selected" : ""}>${esc(l)}</option>`).join("")}</select>
           ${inv ? `<select class="fb-select" data-inv="gst" data-rerender="">${TABLE_GST.map(([v, l]) =>
             `<option value="${v}"${inv.gst === v ? " selected" : ""}>${l}</option>`).join("")}</select>
+            ${inv.gst === "line" ? `<label class="fe-insp-sub"><small>Tick box column that marks lines with GST</small>
+              <select class="fb-select" data-inv="taxCol" data-rerender="">${[["", "Choose a column"],
+                ...cols.filter((c) => c.type === "check").map((c) => [c.id, c.label || "Tick box column"])].map(([v, l]) =>
+                `<option value="${esc(v)}"${(inv.taxCol ? inv.taxCol.id : "") === v ? " selected" : ""}>${esc(l)}</option>`).join("")}</select></label>
+              <small class="fe-note">${cols.some((c) => c.type === "check")
+                ? "“Includes GST of” adds up 1/11 of each ticked line. The column it adds up must include GST."
+                : '<span class="fe-bad">Add a Tick box column (e.g. GST) first.</span>'}</small>` : ""}
             <select class="fb-select" data-inv="disc" data-rerender="">${TABLE_DISC.map(([v, l]) =>
               `<option value="${v}"${inv.disc === v ? " selected" : ""}>${l}</option>`).join("")}</select>
             ${inv.disc !== "none" ? `<label class="fe-insp-sub"><small>Starting discount (optional, staff can change it)</small>

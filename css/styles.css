@@ -16030,3 +16030,26 @@ body:not(.scan-app) .dkx-doc { top: calc(var(--topbar-h) + var(--recbar-h, 0px) 
 
 /* Activity: a move dated another day shows when it was entered underneath */
 .inv-m-when .inv-m-entered{display:block;margin-top:2px;font-size:11.5px;color:#94a3b8}
+
+/* Invoice: payment status under Amount due */
+.fe-tinv > .fe-tpst { justify-self: end; margin: 6px 8px 0; padding: 3px 12px; border-radius: 999px;
+  font-size: .8rem; font-weight: 700; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+.fe-tinv > .fe-tpst:empty { display: none; }
+.fe-tpst.is-paid { background: #dcfce7; color: #166534; }
+.fe-tpst.is-part { background: #fef3c7; color: #92400e; }
+.fe-tpst.is-unpaid { background: #fee2e2; color: #b91c1c; }
+
+/* Invoice: payment status under Amount due */
+.fe-tinv > .fe-tpst { justify-self: end; margin: 6px 8px 0; padding: 3px 12px; border-radius: 999px;
+  font-size: .8rem; font-weight: 700; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+.fe-tinv > .fe-tpst:empty { display: none; }
+.fe-tpst.is-paid { background: #dcfce7; color: #166534; }
+.fe-tpst.is-part { background: #fef3c7; color: #92400e; }
+.fe-tpst.is-unpaid { background: #fee2e2; color: #b91c1c; }
+
+
+/* Invoice payments: method · date · amount */
+.fe-tpay-row { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.fe-tpay-row [data-pm] { flex: 1 1 9rem; min-width: 0; }
+.fe-tpay-row .fe-tpay-date { flex: 0 0 9.5rem; width: 9.5rem; }
+.fe-tpay-row .fe-tinv-din { flex: 0 1 8rem; }

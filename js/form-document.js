@@ -5,7 +5,7 @@
 import { formatCalc } from "./form-calc.js";
 import { visibleIds } from "./form-conditions.js";
 import { esc, normaliseField, patientParts, INLINE_TYPES, fieldStyle, imageSizing, textBlockHtml, clinicianParts, tableCols, tableHeadAlign,
-specialistParts, specialistBlockHtml, spanUnits, tableColWidths, tableSums, fmtCol, fmtInv, isNumCol, tableInvoice, buttonHref,
+specialistParts, specialistBlockHtml, spanUnits, tableColWidths, tableSums, fmtCol, fmtInv, isNumCol, tableInvoice, buttonHref, payStatus,
  } from "./form-fields.js";
 import { cleanRichHtml, richText } from "./rich-html.js";
 import { markSummary } from "./marking-sets.js";
@@ -172,19 +172,25 @@ function pdfInv(f, s) {
   const dl = `Discount${inv.disc === "percent" && s && s.discIn ? ` (${+s.discIn}%)` : ""}`;
   const top = hasD ? r("Subtotal", "base") + r(dl, "disc") : "";
   let rows = inv.gst === "add" ? (hasD ? top : r("Subtotal", "sub")) + r("GST (10%)", "gst") + r("Total", "total", true)
-    : inv.gst === "incl" ? top + r("Total", "total", true) + r("Includes GST of", "gst")
+    : inv.gst === "incl" || inv.gst === "line" ? top + r("Total", "total", true) + r("Includes GST of", "gst")
     : top + r("Total", "total", true);
   if (inv.pay) {
     const pays = s && Array.isArray(s.pays) ? s.pays : [];
     const dash = "border-top:1px dashed #dde3ea;";
     const lines = s
-      ? pays.map((p, i) => `<tr><td style="${L}${i ? "" : dash}">Paid${p.method ? ` · ${esc(p.method)}` : ""}</td>` +
+      ? pays.map((p, i) => `<tr><td style="${L}${i ? "" : dash}">${p.date ? `${esc(niceDate(p.date))} · ` : ""}${p.method ? esc(p.method) : "Paid"}</td>` +
           `<td style="${R}${i ? "" : dash}">${esc(fmtInv(inv.col, p.amount))}</td></tr>`).join("")
-      : `<tr><td style="${L}${dash}">Paid by <span class="bl-in" style="width:110px"></span></td>` +
+      : `<tr><td style="${L}${dash}">Date <span class="bl-in" style="width:70px"></span> by <span class="bl-in" style="width:80px"></span></td>` +
           `<td style="${R}${dash}"><span class="bl-in" style="width:90px"></span></td></tr>`;
     rows += lines + r("Amount paid", "paid", false, false, lines ? "" : dash) + r("Amount due", "due", true, true);
   }
-  return `<table style="width:320px;max-width:100%;margin:8px 0 0 auto;border-collapse:collapse;font-size:10.5pt;color:#0f172a;">${rows}</table>`;
+  const st = s && inv.pay ? payStatus(s) : null;
+  const PST = { paid: "background:#dcfce7;color:#166534;", part: "background:#fef3c7;color:#92400e;", unpaid: "background:#fee2e2;color:#b91c1c;" };
+  const badge = st && st.key
+    ? `<div style="text-align:right;margin:6px 0 0;"><span style="display:inline-block;padding:3px 12px;border-radius:999px;font-size:9.5pt;font-weight:bold;${
+        PST[st.key]}-webkit-print-color-adjust:exact;print-color-adjust:exact;">${esc(st.label)}</span></div>`
+    : "";
+  return `<table style="width:320px;max-width:100%;margin:8px 0 0 auto;border-collapse:collapse;font-size:10.5pt;color:#0f172a;">${rows}</table>${badge}`;
 }
 
 // Empty lines, tick-boxes and a signature box, for filling in by hand
@@ -294,8 +300,9 @@ function answer(f, v, sig, inline, x, blank = false) {
       const filled = (c) => c !== "" && c !== false && c !== null && c !== undefined;
       const rows = (Array.isArray(v) ? v : []).filter((r) => r && Array.isArray(r.cells) && r.cells.some(filled));
       if (!rows.length) return none;
+      const taxId = (tableInvoice(f) || {}).taxCol ? tableInvoice(f).taxCol.id : "";
       const cellText = (c, x) => {
-        if (c.type === "check") return x === true ? "Yes" : "";
+        if (c.type === "check") return c.id === taxId ? (x === true ? "GST" : "N/A") : (x === true ? "Yes" : "");
         if (x === null || x === undefined || x === false || x === "") return "";
         if (c.type === "date") return esc(niceDate(String(x)));
         if (c.type === "calc") return esc(fmtCol(c, x));
