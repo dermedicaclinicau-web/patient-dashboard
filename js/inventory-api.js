@@ -37,6 +37,7 @@ export const MOVE_TYPES = {
   return: "Returned by a patient",
   "supplier-return": "Returned to supplier",
   "place-move": "Moved between places",
+  "machine-fit": "Fitted to a machine",
 };
 export const EXPIRY_SOON_DAYS = 60;
 
@@ -231,6 +232,25 @@ export async function topUpPlace(product, placeId, qty, staff, placeLabel = "") 
     type: "place-move", ops, reason: `${MAIN_SHELF} → ${placeLabel || placeId}`.slice(0, 60), note: "Room top-up",
   }, staff);
 }
+
+// Room top-ups → Machines: each machine's fitted consumables, what's left, and whether a spare is ready.
+// open: listOpenContainers(). → [{ place, items: [{ p, fitted: [{ c, left }], left, treatments, low, out, spareHere, spareMain }] }]
+export function machinePlan({ products, lots, places, open = [] }) {
+  const spare = (p, pl) => lots.filter((l) => l.productId === p.id && l.loc === "shelf" && (l.place || "") === pl
+    && l.qty > 0 && expiryState(l.expiry) !== "expired").reduce((a, l) => a + l.qty, 0);
+  const live = products.filter((p) => p.active && isMachineProduct(p));
+  return orderedPlaces(places.filter((x) => x.active && x.kind === "machine")).map((pl) => {
+    const items = live.filter((p) => p.machine === pl.id).map((p) => {
+      const fitted = open.filter((c) => c.productId === p.id && c.kind === "machine" && c.place === pl.id)
+        .map((c) => ({ c, left: Math.max(0, (Number(c.size) || p.dosePer) - (Number(c.used) || 0)) }));
+      const m = machineLeft(p, fitted.reduce((a, x) => a + x.left, 0));
+      return { p, fitted, ...m, spareHere: spare(p, pl.id), spareMain: spare(p, "") };
+    }).sort((a, b) => a.p.name.localeCompare(b.p.name, "en-AU"));
+    return { place: pl, items };
+  }).filter((g) => g.items.length);
+}
+// Needs someone now: nothing fitted, used up, or running low with no spare kept with the machine
+export const machineAlert = (x) => !x.fitted.length || x.out || (x.low && !x.spareHere);
 
 export const catLabel = (k) => (INV_CATEGORIES.find((c) => c.key === k) || { label: "Other" }).label;
 export const locLabel = (k) => (k === "kit" ? "Kit" : (LOCATIONS.find((l) => l.key === k) || { label: k }).label);
@@ -428,8 +448,11 @@ export function cleanProduct(p = {}) {
     orderUnit: clip(p.orderUnit, 30) || "box",
     dosePer,
     doseUnit: dosePer ? (clip(p.doseUnit, 20) || "units") : "",
-    usage: ["kit", "shared"].includes(p.usage) ? p.usage : "storage",
-    perUse: p.usage === "shared" ? dosePerOf(p.perUse) : null,
+    usage: ["kit", "shared", "machine"].includes(p.usage) ? p.usage : "storage",
+    perUse: p.usage === "shared" || p.usage === "machine" ? dosePerOf(p.perUse) : null,
+    // Machine consumables (e.g. an Ulthera transducer): the machine it's fitted to, and when it's running low
+    machine: p.usage === "machine" && /^[a-z0-9-]{1,40}$/.test(p.machine || "") ? p.machine : "",
+    warnLeft: p.usage === "machine" ? intOrNull(p.warnLeft) : null,
     openDays: p.usage === "shared" && intOrNull(p.openDays) ? Math.min(3650, intOrNull(p.openDays)) : null,    
     packSize: Math.max(1, intOrNull(p.packSize) || 1),
     cost: moneyOrNull(p.cost),
@@ -478,6 +501,11 @@ export async function saveProduct(id, data, staff) {
   }
   if (clean.usage === "shared" && clean.perUse && clean.dosePer && clean.perUse > clean.dosePer) {
     throw new Error(`The amount per use is more than a whole ${clean.stockUnit} holds.`);
+  }
+  if (clean.usage === "machine") {
+    if (!clean.dosePer) throw new Error(`Fill in how many lines or shots are in each ${clean.stockUnit}, e.g. 2500.`);
+    if (!clean.machine) throw new Error("Choose which machine it's fitted to (Inventory → Places sets up the machines).");
+    if (clean.perUse && clean.perUse > clean.dosePer) throw new Error(`The typical amount per treatment is more than a whole ${clean.stockUnit} holds.`);
   }
     if (id) {
     await updateDoc(doc(db, "inv_products", id), { ...clean, ...stamp(staff) });
@@ -2112,7 +2140,7 @@ export async function consumeInTx(tx, { submissionId, lines, patientId, patientN
     for (const r of l.rows) {
       if (l.kind === "kit") await getOnce(kitSnaps, "inv_kits", r.ref);
       else if (l.kind === "shared") { if (r.ref) await getOnce(openSnaps, "inv_open", r.ref); else await getOnce(lotSnaps, "inv_lots", r.lot); }
-      else if (l.kind === "vial") {
+      else if (l.kind === "vial" || l.kind === "machine") {
         for (const id of r.openIds || []) await getOnce(openSnaps, "inv_open", id);
         for (const id of r.lots || []) await getOnce(lotSnaps, "inv_lots", id);
       }
@@ -2161,8 +2189,10 @@ export async function consumeInTx(tx, { submissionId, lines, patientId, patientN
         const take = round1(Math.min(left, size));
         const finish = take >= size - 0.05;
         const ref = doc(collection(db, "inv_open"));
-        newOpens.push({ ref, productId: l.productId, name: l.name, batch, expiry, loc: s.loc, dose: take, finish, kind: "vial" });
-        rows.push({ openId: ref.id, batch, expiry, amount: take, taken: take, from: s.loc, dose: take, waste: 0, opened: true, finished: finish });
+        const mc = l.kind === "machine";
+        newOpens.push({ ref, productId: l.productId, name: l.name, batch, expiry, loc: s.loc, dose: take, finish,
+          kind: mc ? "machine" : "vial", place: mc ? clip(l.machine || "", 40) : "" });
+        rows.push({ openId: ref.id, batch, expiry, amount: take, taken: take, from: s.loc, place: placeOfId(id), dose: take, waste: 0, opened: true, finished: finish });
         left = round1(left - take);
       }
       lots.set(id, s);
@@ -2209,7 +2239,7 @@ export async function consumeInTx(tx, { submissionId, lines, patientId, patientN
   }
 
   const out = lines.map((l) => {
-    const rows = l.kind === "vial" ? vialLine(l) : l.rows.map((r) => {
+    const rows = l.kind === "vial" || l.kind === "machine" ? vialLine(l) : l.rows.map((r) => {
       if (l.kind === "shared") return sharedRow(l, r);
       const want = l.kind === "kit" ? round1(r.amount) : Math.max(0, Math.round(Number(r.amount) || 0));
       let taken = 0, place = "", from = l.kind === "kit" ? "kit" : (l.loc === "jt" ? "jt" : "shelf");
@@ -2248,12 +2278,13 @@ export async function consumeInTx(tx, { submissionId, lines, patientId, patientN
     const wantPlace = l.kind === "storage" && l.loc !== "jt" ? clip(l.wantPlace || "", 40) : "";
     const fallback = !!wantPlace && rows.some((r) => r.taken > 0 && (r.place || "") !== wantPlace);
     return { fid: l.fid, productId: clip(l.productId, 60), name: clip(l.name, 150),
-      kind: ["kit", "shared", "vial"].includes(l.kind) ? l.kind : "storage",
+      kind: ["kit", "shared", "vial", "machine"].includes(l.kind) ? l.kind : "storage",
       stockUnit: clip(l.stockUnit || "", 30),
       unit: clip(l.unit, 30), batchLabel: clip(l.batchLabel || "", 20), doseUnit: clip(l.doseUnit || "", 20),
       doseTotal: r2(rows.reduce((a, r) => a + r.dose, 0)), waste: r2(rows.reduce((a, r) => a + r.waste, 0)),
       total, short, rows, block: l.block === true,
       ...(wantPlace ? { wantPlace, wantName: clip(l.wantName || "", 60), fallback } : {}),
+      ...(l.kind === "machine" ? { machine: clip(l.machine || "", 40), machineName: clip(l.machineName || "", 60) } : {}),
       kitUid: l.kind === "kit" ? clip(l.kitUid || "", 128) : "" };
   });
 
@@ -2271,7 +2302,7 @@ export async function consumeInTx(tx, { submissionId, lines, patientId, patientN
     const stock = { shelf: Number(st.shelf) || 0, jt: Number(st.jt) || 0 };
     let touched = false;
     out.filter((l) => l.kind !== "kit" && l.productId === pid).forEach((l) => l.rows.forEach((r) => {
-      const n = l.kind === "shared" || l.kind === "vial" ? (r.opened ? 1 : 0) : r.taken;   // only a newly opened one leaves stock
+      const n = l.kind === "shared" || l.kind === "vial" || l.kind === "machine" ? (r.opened ? 1 : 0) : r.taken;   // only a newly opened one leaves stock
       if (!n) return;
       stock[r.from] = Math.max(0, stock[r.from] - n);
       touched = true;
@@ -2285,20 +2316,22 @@ export async function consumeInTx(tx, { submissionId, lines, patientId, patientN
   newOpens.forEach((n) => {
     const snap = prodSnaps.get(n.productId);
     tx.set(n.ref, openDocData(n.productId, snap && snap.exists() ? snap.data() : { name: n.name }, n, staff, {
-      uses: 1, used: n.dose, lastUsedAt: serverTimestamp(), ...(n.kind ? { kind: n.kind } : {}),
+      uses: 1, used: n.dose, lastUsedAt: serverTimestamp(), ...(n.kind ? { kind: n.kind } : {}), ...(n.place ? { place: n.place } : {}),
       ...(n.finish ? finishedFields("Empty", staff) : {}),
     }));
   });
   out.forEach((l) => {
-    if (l.kind === "vial") {
+    if (l.kind === "vial" || l.kind === "machine") {
       const opened = l.rows.filter((r) => r.opened);
+      const mc = l.kind === "machine";
       logMove(tx, staff, {
         ...late,
         type: "use", productId: l.productId, productName: l.name, unit: l.stockUnit || "vial",
-        lines: opened.map((r) => ({ loc: r.from, batch: r.batch, expiry: r.expiry, delta: -1 })),
+        lines: opened.map((r) => ({ loc: r.from, place: r.place || "", batch: r.batch, expiry: r.expiry, delta: -1 })),
         reason: "Treatment",
-        note: [`${patientName} · ${formName}`, `${l.total} ${l.unit} from the opened ${l.stockUnit || "vial"}`,
-          opened.length ? `${opened.length} new ${l.stockUnit || "vial"} opened` : ""].filter(Boolean).join(" · ").slice(0, 500),
+        note: [`${patientName} · ${formName}`,
+          mc ? `${l.total} ${l.unit} on ${l.machineName || "the machine"}` : `${l.total} ${l.unit} from the opened ${l.stockUnit || "vial"}`,
+          opened.length ? `${opened.length} new ${l.stockUnit || "vial"} ${mc ? "fitted" : "opened"}` : ""].filter(Boolean).join(" · ").slice(0, 500),
       });
       return;
     }
@@ -3217,7 +3250,7 @@ export async function correctUsage(id, changes, reason, staff) {
       if (!r) throw new Error("This record has changed. Reload and try again.");
       if (l.kind === "shared") throw new Error(`${l.name} is shared across patients, so its uses can't be corrected here.`);
       const kit = l.kind === "kit";
-      const vial = l.kind === "vial";      // a kit product used from an opened vial in JT storage / on the Shelf
+      const vial = l.kind === "vial" || l.kind === "machine";      // a kit product used from an opened vial in JT storage / on the Shelf
       const dosey = kit || vial;           // amounts in dose units (e.g. units of Xeomin), one decimal
       const amount = dosey ? round1(Math.max(0, Number(c.amount) || 0)) : Math.max(0, Math.round(Number(c.amount) || 0));
       const dose = dosey ? amount : l.doseUnit ? Math.round(Math.max(0, Number(c.dose) || 0) * 100) / 100 : 0;
@@ -3464,13 +3497,13 @@ export async function changeUsageProduct(id, li, to, reason, staff) {
     const lines = (Array.isArray(u.lines) ? u.lines : []).map((l) => ({ ...l, rows: (l.rows || []).map((r) => ({ ...r })) }));
     const l = lines[li];
     if (!l) throw new Error("This record has changed. Reload and try again.");
-    if (l.kind === "shared" || l.kind === "vial") throw new Error(`${l.name} came from an opened container, so it can't be swapped here.`);
+    if (["shared", "vial", "machine"].includes(l.kind)) throw new Error(`${l.name} came from an opened container, so it can't be swapped here.`);
     if (l.productId === pid) throw new Error("That's the same product. Use Correct amount to change how much was used.");
     if (lines.some((x, i) => i !== li && x.productId === pid)) throw new Error("That product is already on this record. Correct its amount instead.");
     const pSnap = await tx.get(doc(db, "inv_products", pid));
     if (!pSnap.exists()) throw new Error("That product no longer exists.");
     const pd = pSnap.data();
-    if (pd.usage === "shared") throw new Error(`${pd.name} is shared across patients, so it's recorded on a treatment form, not here.`);
+    if (pd.usage === "shared" || pd.usage === "machine") throw new Error(`${pd.name} is used from an opened or fitted container, so it's recorded on a treatment form, not here.`);
     const kit = pd.usage === "kit" && Number(pd.dosePer) > 0;
     const amount = kit ? round1(Math.max(0, Number(to.amount) || 0)) : Math.max(0, Math.round(Number(to.amount) || 0));
     if (!(amount > 0)) throw new Error("Enter how much was used.");
@@ -3574,7 +3607,7 @@ export async function setUsageBatch(id, li, ri, to, reason, staff) {
     const kind = l.kind || (r.from === "kit" ? "kit" : "storage");
     if (kind === "shared") throw new Error(`${l.name} came from an opened container, so its batch can't be changed here.`);
     const kit = kind === "kit";
-    const vial = kind === "vial";       // a kit product used from an opened vial in JT storage / on the Shelf
+    const vial = kind === "vial" || kind === "machine";       // a kit product used from an opened vial in JT storage / on the Shelf
     const dosey = kit || vial;          // amounts in dose units, one decimal
     const pSnap = await tx.get(doc(db, "inv_products", l.productId));
     if (!pSnap.exists()) throw new Error("This product no longer exists.");
@@ -3602,7 +3635,7 @@ export async function setUsageBatch(id, li, ri, to, reason, staff) {
         throw new Error(kit ? "Choose which batch, in whose kit, it came from." : vial ? "Choose which opened vial it came from." : "Choose which batch it came from.");
       }
       const d = newSnap.data();
-      if (vial && (d.status !== "open" || d.kind !== "vial")) throw new Error("That vial has been marked finished. Choose another opened vial, or type the batch in.");
+      if (vial && (d.status !== "open" || d.kind !== kind)) throw new Error("That vial has been marked finished. Choose another opened vial, or type the batch in.");
       nb = String(d.batch || ""); ne = String(d.expiry || "");
       if (kit) { newOwner = String(d.staffUid || ""); newOwnerName = String(d.staffName || ""); }
       else nloc = (vial ? d.from : d.loc) === "jt" ? "jt" : "shelf";
@@ -4241,13 +4274,30 @@ export async function listUnrecordedTreatments({ fromKey, toKey, productId = "" 
 // Each treatment record logs a use against it until someone marks it finished.
 
 export const isSharedProduct = (p) => !!p && p.usage === "shared";
+// Machine consumables (e.g. an Ulthera transducer): fitted to one machine, used by the line or shot until it runs out
+export const isMachineProduct = (p) => !!p && p.usage === "machine" && !!p.dosePer;
+// Running low at the product's own setting, otherwise about 2 treatments' worth (10% of one with no typical amount)
+export function machineWarnAt(p) {
+  const w = p && p.warnLeft !== null && p.warnLeft !== undefined ? Number(p.warnLeft) : NaN;
+  if (Number.isFinite(w)) return w;
+  const per = Number(p && p.perUse) || 0;
+  return per ? per * 2 : Math.round((Number(p && p.dosePer) || 0) * 0.1);
+}
+// What's left, about how many treatments that is, and whether it's running low
+export function machineLeft(p, left) {
+  const per = Number(p && p.perUse) || 0;
+  const n = Math.max(0, Math.round((Number(left) || 0) * 10) / 10);
+  return { left: n, treatments: per ? Math.floor(n / per) : null, low: n <= machineWarnAt(p), out: n <= 0 };
+}
 export const FINISH_REASONS = ["Empty", "Past its use-by date", "Expired", "Contaminated or dropped", "Missing at the opening count", "Other"];
 
 function normaliseOpen(d) {
   const x = d.data() || {};
   return {
     id: d.id, productId: String(x.productId || ""), productName: String(x.productName || ""), unit: String(x.unit || "item"),
-    kind: x.kind === "vial" ? "vial" : "shared",   // "vial": a kit product's opened vial in JT storage / on the Shelf
+    // "vial": a kit product's opened vial in JT storage / on the Shelf · "machine": fitted to the machine in place
+    kind: ["vial", "machine"].includes(x.kind) ? x.kind : "shared",
+    place: String(x.place || ""),
     size: Number(x.size) || 0, doseUnit: String(x.doseUnit || ""), perUse: Number(x.perUse) || 0,
     batch: String(x.batch || ""), expiry: String(x.expiry || ""), from: x.from === "jt" ? "jt" : "shelf",
     status: x.status === "finished" ? "finished" : "open",
@@ -4312,8 +4362,12 @@ function finishedFields(reason, staff, note = "") {
 // Restock opens the next vial, and its units are used until it's empty.
 export async function openContainer(product, lot, staff) {
   const vialKind = isKitProduct(product);
-  if (!isSharedProduct(product) && !vialKind) throw new Error("This product isn't set up as shared across patients.");
+  const machineKind = isMachineProduct(product);
+  if (!isSharedProduct(product) && !vialKind && !machineKind) throw new Error("This product isn't set up as shared across patients.");
   if (!lot || !["shelf", "jt"].includes(lot.loc)) throw new Error("Choose which one to open.");
+  if (machineKind && (lot.loc !== "shelf" || (lot.place && lot.place !== product.machine))) {
+    throw new Error("Fit it from the machine's own spares or the Main shelf.");
+  }
   const pRef = doc(db, "inv_products", product.id);
   const lRef = doc(db, "inv_lots", lot.id);
   const oRef = doc(collection(db, "inv_open"));
@@ -4329,11 +4383,13 @@ export async function openContainer(product, lot, staff) {
     stock[lot.loc] = Math.max(0, stock[lot.loc] - 1);
     tx.update(lRef, { qty: have - 1, updatedAt: serverTimestamp() });
     tx.update(pRef, { stock, stockAt: serverTimestamp() });
-    tx.set(oRef, openDocData(product.id, pd, lot, staff, vialKind ? { kind: "vial" } : {}));
+    tx.set(oRef, openDocData(product.id, pd, lot, staff,
+      vialKind ? { kind: "vial" } : machineKind ? { kind: "machine", place: product.machine } : {}));
     logMove(tx, staff, {
-      type: vialKind ? "vial-open" : "shared-open", productId: product.id, productName: product.name, unit: product.stockUnit,
-      lines: [{ loc: lot.loc, batch: lot.batch || "", expiry: lot.expiry || "", delta: -1 }],
-      reason: vialKind ? "Vial opened (restock)" : "Opened for sharing", ref: oRef.id,
+      type: vialKind ? "vial-open" : machineKind ? "machine-fit" : "shared-open",
+      productId: product.id, productName: product.name, unit: product.stockUnit,
+      lines: [{ loc: lot.loc, place: lot.place || "", batch: lot.batch || "", expiry: lot.expiry || "", delta: -1 }],
+      reason: vialKind ? "Vial opened (restock)" : machineKind ? "Fitted to its machine" : "Opened for sharing", ref: oRef.id,
     });
   });
   return oRef.id;
@@ -5345,8 +5401,8 @@ export async function editWriteoff(product, move, { loc, batch = "", expiry = ""
 export async function recordPaperUse(product, {
   patientId, patientName, date, loc = "shelf", place = "", batch = "", expiry = "", qty = 1, dose = "", note = "", fromMove = null,
 }, staff) {
-  if (isKitProduct(product) || isSharedProduct(product)) {
-    throw new Error("Kit and shared products are recorded on a treatment record, so they can't be added this way yet.");
+  if (isKitProduct(product) || isSharedProduct(product) || isMachineProduct(product)) {
+    throw new Error("Kit, shared and machine products are recorded on a treatment record, so they can't be added this way yet.");
   }
   if (!KEY_RE.test(date || "") || date > dayKey()) throw new Error("Choose the date it was used. It can't be in the future.");
   const pid = clip(patientId, 150);
@@ -5628,7 +5684,7 @@ export const RETURN_STATUS = { awaiting: "Waiting for credit", credited: "Credit
 export async function recordPatientReturn(product, {
   date, qty, resell = true, loc = "shelf", batch = "", expiry = "", invoiceId = "", patientId = "", patientName = "", note = "",
 }, staff) {
-  if (isKitProduct(product) || isSharedProduct(product)) throw new Error("Kit and shared products can't be returned this way.");
+  if (isKitProduct(product) || isSharedProduct(product) || isMachineProduct(product)) throw new Error("Kit, shared and machine products can't be returned this way.");
   const today = dayKey();
   if (!KEY_RE.test(date || "") || date > today) throw new Error("Choose the date it was returned. It can't be in the future.");
   const n = parseInt(qty, 10);
@@ -5928,7 +5984,7 @@ export async function listKitDaysFor(staffUid) {
 // because the rebuild replaces them. Timely invoice lines since that day that haven't come off stock yet are taken off too.
 
 const REBUILD_SKIP = ["count", "baseline", "investigation", "tracking"];
-const REBUILD_USED = ["use", "use-correct", "shared-open", "vial-open", "kit-take", "kit-return"];
+const REBUILD_USED = ["use", "use-correct", "shared-open", "vial-open", "machine-fit", "kit-take", "kit-return"];
 
 // counted: Map(productId → { shelf: n | null, jt: n | null })   (null = leave that place as it is)
 // invoiceRows: [[invoiceId, date, customer, product]] from Apps Script (op "invoiceLines")

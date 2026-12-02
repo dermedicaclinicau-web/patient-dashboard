@@ -11,6 +11,7 @@ import {
   listProducts, listAllLots, listKits, listOpenContainers, isKitProduct, isSharedProduct, openState, kitUnits,
   plural, unitPlural, fefo, lotId, INV_CATEGORIES, batchName, batchText, createRequest, suggestOrder, openContainer,
   expiryState, listReleases, myUid, getPlaces, orderedPlaces, getMyLastPlace, setMyLastPlace,
+  isMachineProduct, machineLeft,
 } from "./inventory-api.js";
 import { takeFromShelfDialog, borrowDialog, jtReleaseDialog } from "./inventory-kits.js";
 import { isInjector, isAdmin, can } from "./perms.js";
@@ -32,7 +33,9 @@ const shared = (p) => isSharedProduct(p);
 const isKit = (p) => isKitProduct(p) && !p.fromStore;
 // A Shelf product measured by dose, e.g. a 1 mL syringe of filler
 // A kit product taken from JT storage / the Shelf: units come out of that place's opened vial
-const vial = (p) => !!p && isKitProduct(p) && !!p.fromStore;
+// A machine consumable (e.g. an Ulthera transducer): lines come out of the one fitted to its machine, like an opened vial
+const machine = (p) => isMachineProduct(p);
+const vial = (p) => !!p && ((isKitProduct(p) && !!p.fromStore) || machine(p));
 const dosed = (p) => !!p && !isKit(p) && !shared(p) && !vial(p) && !!p.dosePer;
 // What the clinician records: units (kit and opened vials), mL (dosed), or items
 const clinicalUnit = (p) => (isKit(p) || vial(p) || dosed(p) ? p.doseUnit : shared(p) ? (p.dosePer ? p.doseUnit : "use") : p.stockUnit);
@@ -70,7 +73,8 @@ function loadStock(force = false, kitUid = "") {
 
 // Restock: choose which batch the new vial comes from. Oldest expiry is chosen to start with; expired ones can't be.
 // lots: that place's batches with stock, oldest expiry first. Resolves the chosen lot, or null.
-export function chooseVialDialog(p, lots, { where, openLeft = 0 }) {
+export function chooseVialDialog(p, lots, { where, openLeft = 0, verb = "Open" }) {
+  const fit = verb === "Fit";
   return new Promise((resolve) => {
     let out = null;
     const total = lots.reduce((a, x) => a + x.qty, 0);
@@ -80,8 +84,8 @@ export function chooseVialDialog(p, lots, { where, openLeft = 0 }) {
     dlg.className = "lh-dialog cs-vdlg";
     dlg.innerHTML = `<form class="lh-form" novalidate>
       <div class="lh-dialog-head">
-        <h3>Open a new ${esc(p.stockUnit)} of ${esc(p.name)}</h3>
-        <p>Choose the ${esc(batchName(p).toLowerCase())} you're opening from ${esc(where)}. Check it matches the label on the ${esc(p.stockUnit)}.</p>
+        <h3>${esc(verb)} a new ${esc(p.stockUnit)} of ${esc(p.name)}</h3>
+        <p>Choose the ${esc(batchName(p).toLowerCase())} you're ${fit ? "fitting" : "opening"} from ${esc(where)}. Check it matches the label on the ${esc(p.stockUnit)}.</p>
       </div>
       <div class="cs-vpick" role="radiogroup" aria-label="${esc(batchName(p))}">
         ${lots.map((x, i) => {
@@ -91,10 +95,10 @@ export function chooseVialDialog(p, lots, { where, openLeft = 0 }) {
             <input type="radio" name="lot" value="${i}"${i === first ? " checked" : ""}${off ? " disabled" : ""} />
             <span class="cs-vopt-tick" aria-hidden="true"></span>
             <span class="cs-vopt-main">
-              <strong>${esc(batchText(p, x.batch) || "No batch number")}</strong>
+              <strong>${esc([x.where, batchText(p, x.batch) || (x.where ? "" : "No batch number")].filter(Boolean).join(" · "))}</strong>
               <small>Exp ${esc(niceDate(x.expiry))}</small>
               <span class="cs-vtags">
-                ${i === first ? '<em class="cs-vtag">Use first · oldest expiry</em>' : ""}
+                ${i === first ? `<em class="cs-vtag">Use first${fit ? "" : " · oldest expiry"}</em>` : ""}
                 ${st === "soon" ? '<em class="cs-vtag is-soon">Expires soon</em>' : ""}
                 ${off ? '<em class="cs-vtag is-bad">Expired · can\'t be used</em>' : ""}
               </span>
@@ -106,7 +110,7 @@ export function chooseVialDialog(p, lots, { where, openLeft = 0 }) {
       <p class="cs-vnote" data-role="note"></p>
       <div class="lh-actions">
         <button type="button" class="lh-btn is-quiet" data-act="cancel">Cancel</button>
-        <button type="submit" class="lh-btn is-primary"${first < 0 ? " disabled" : ""}>Open ${esc(p.stockUnit)}</button>
+        <button type="submit" class="lh-btn is-primary"${first < 0 ? " disabled" : ""}>${esc(verb)} ${esc(p.stockUnit)}</button>
       </div>
     </form>`;
     const note = dlg.querySelector('[data-role="note"]');
@@ -116,7 +120,7 @@ export function chooseVialDialog(p, lots, { where, openLeft = 0 }) {
         return;
       }
       note.textContent = `${plural(total - 1, p.stockUnit)} left in ${where} after this.`
-        + (openLeft > 0 ? ` The ${fmt(openLeft)} ${p.doseUnit} left in the opened one are used first.` : "");
+        + (openLeft > 0 ? ` The ${fmt(openLeft)} ${p.doseUnit} left in the ${fit ? "fitted" : "opened"} one are used first.` : "");
     };
     showNote();
     dlg.querySelector("form").addEventListener("submit", (e) => {
@@ -209,7 +213,7 @@ export function mountConsumablesField(w, f, { staff, kitFor = null, onChange = (
   // Admins: their kit if it has this product right now, otherwise JT storage (until they choose)
   function fixLoc(l) {
     const p = rawProduct(l);
-    if (!p || !isKitProduct(p)) { if (l.loc === "kit") l.loc = defLoc; return; }
+    if (!p || !isKitProduct(p)) { if (machine(p)) l.loc = "shelf"; else if (l.loc === "kit") l.loc = defLoc; return; }
     if (!adminStore) { l.loc = "kit"; return; }
     if (l.userLoc) return;
     const inKit = canKit && stock.kits.some((k) => k.productId === p.id && kitUnits(k) > 0);
@@ -246,7 +250,8 @@ export function mountConsumablesField(w, f, { staff, kitFor = null, onChange = (
     if (last && ok(last)) return [last, "remembered"];
     return ["", "main"];
   }
-  const nonKit = (l) => { const p = rawProduct(l); return !!p && !isKitProduct(p); };
+  // Machine consumables always come from their own machine, so they don't need the picker
+  const nonKit = (l) => { const p = rawProduct(l); return !!p && !isKitProduct(p) && !machine(p); };
   const showWhere = () => activePlaces().length > 0 && (lines.some(nonKit) || f.allowExtra !== false);
   function whereHtml() {
     if (!stock || !showWhere()) return "";
@@ -314,10 +319,18 @@ export function mountConsumablesField(w, f, { staff, kitFor = null, onChange = (
   }
   /* ---------- Opened vials in JT storage / on the Shelf ---------- */
   function vialStock(l, p) {
-    const open = (stock.open || []).filter((c) => c.productId === p.id && c.kind === "vial" && c.from === l.loc)
+    const mc = machine(p);
+    const open = (stock.open || []).filter((c) => c.productId === p.id
+        && (mc ? c.kind === "machine" && c.place === p.machine : c.kind === "vial" && c.from === l.loc))
       .map((c) => ({ id: c.id, batch: c.batch, expiry: c.expiry, openedAt: c.openedAt, left: r2(Math.max(0, (c.size || p.dosePer) - c.used)) }))
       .filter((c) => c.left > 0);
-    const lots = stock.lots.filter((x) => x.productId === p.id && x.loc === l.loc && x.qty > 0).sort(fefo);
+    // A machine: its own spares first, then the Main shelf (never expired ones)
+    const lots = mc
+      ? stock.lots.filter((x) => x.productId === p.id && x.loc === "shelf" && x.qty > 0 && (!x.place || x.place === p.machine)
+          && expiryState(x.expiry) !== "expired")
+        .map((x) => ({ ...x, where: x.place ? placeNameOf(x.place) : "Main shelf" }))
+        .sort((a, b) => Number(b.place === p.machine) - Number(a.place === p.machine) || fefo(a, b))
+      : stock.lots.filter((x) => x.productId === p.id && x.loc === l.loc && x.qty > 0).sort(fefo);
     const units = r2(open.reduce((a, c) => a + c.left, 0) + lots.reduce((a, x) => a + x.qty, 0) * p.dosePer);
     return { open, lots, units };
   }
@@ -559,10 +572,37 @@ export function mountConsumablesField(w, f, { staff, kitFor = null, onChange = (
       : ` <span class="cs-warn cs-placenote">None left in ${esc(name)}, so it's taken from ${esc(from)}. ${esc(name)} is flagged for a top-up.</span>`;
   }
   function msgHtml(l) { return baseMsg(l) + placeNote(l); }
+  // A machine consumable: what's left on the one fitted, about how many treatments, and when the next one is needed
+  function machineMsg(l, p) {
+    const u = p.doseUnit;
+    const mName = placeNameOf(p.machine);
+    const total = clinicalTotal(l, p);
+    const sp = vialSplit(l, p);
+    const fitted = r2(sp.stock.open.reduce((a, c) => a + c.left, 0));
+    const max = l.item && l.item.max;
+    if (max && total > max) return `<span class="cs-warn">${fmt(total)} ${esc(u)} is more than the ${esc(max)} allowed. Check the amount.</span>`;
+    if (sp.short > 0) {
+      return `<span class="cs-warn">Not enough: there's nothing left to fit on ${esc(mName)} for the last ${fmt(sp.short)} ${esc(u)}. ${
+        f.ifShort === "block" ? "Fit a new one before saving." : "It will be saved and flagged for the ordering team."}</span>`;
+    }
+    if (sp.rows.some((x) => x.isNew)) {
+      return `<span class="cs-warn">${fitted > 0 ? `Only ${fmt(fitted)} ${esc(u)} left on the ${esc(p.stockUnit)} fitted to ${esc(mName)}.`
+        : `Nothing is fitted to ${esc(mName)}.`} Press Fit new to choose the next one. (If you don't, it's fitted when you save.)</span>`;
+    }
+    const after = machineLeft(p, r2(fitted - total));
+    const tr = after.treatments !== null ? ` · about ${plural(after.treatments, "treatment")}` : "";
+    const low = after.low ? " · running low: have the next one ready" : "";
+    if (!(total > 0)) {
+      return fitted > 0 ? `<span class="cs-mleft${after.low ? " is-low" : ""}">${fmt(fitted)} ${esc(u)} left on ${esc(mName)}${tr}${low}</span>` : "";
+    }
+    return `<span class="cs-ok">✓ ${fmt(total)} ${esc(u)} on ${esc(mName)}</span> <span class="cs-mleft${after.low ? " is-low" : ""}">${
+      fmt(after.left)} ${esc(u)} left after this${tr}${low}</span>`;
+  }
   function baseMsg(l) {
     const p = productOf(l);
     if (!p) return "";
     if (shared(p)) return sharedMsg(l, p);
+    if (machine(p)) return machineMsg(l, p);
     const total = clinicalTotal(l, p);
     const short = shortOf(l);
     const max = l.item && l.item.max;
@@ -709,7 +749,7 @@ export function mountConsumablesField(w, f, { staff, kitFor = null, onChange = (
       const sp = vialSplit(l, p);
       before = sp.stock.units;
       after = r2(before - (clinicalTotal(l, p) - sp.short));
-      where = whereOf(l);
+      where = machine(p) ? `${placeNameOf(p.machine)} and its spares` : whereOf(l);
     } else {
       const plan = [...leftPlan(l).values()];
       before = r2(plan.reduce((a, x) => a + x.before, 0));
@@ -768,15 +808,22 @@ export function mountConsumablesField(w, f, { staff, kitFor = null, onChange = (
 
   function vialCardsHtml(l, p) {
     const v = vialStock(l, p);
+    const mc = machine(p);
+    const did = mc ? "fitted" : "opened";
     const lv = leftOn ? vialLeft(l, p) : null;
-    // A new vial this form would open
+    // Machines: about how many treatments are left, and the bar turns amber when it's running low
+    const about = (n) => { if (!mc) return ""; const m = machineLeft(p, n); return m.treatments !== null ? ` · about ${plural(m.treatments, "treatment")}` : ""; };
+    const lowBar = (n) => (mc && machineLeft(p, n).low ? " is-low" : "");
+    // A new one this form would open (or fit)
     const fresh = lv ? lv.fresh.map((x) => `<span class="cs-card cs-card-vial is-new">
         <span class="cs-card-top"><strong>${esc(x.batch || "No number")}</strong><em>New ${esc(p.stockUnit)}</em></span>
-        <small>Exp ${esc(expMY(x.expiry))} · opened when you save</small>
+        <small>Exp ${esc(expMY(x.expiry))} · ${did} when you save</small>
         ${leftCardHtml(p, x, p.dosePer)}</span>`).join("") : "";
     if (!v.open.length) {
-      return `<div class="cs-cards"><div class="cs-card cs-card-empty"><strong>No vial open</strong>
-        <small>${v.lots.length ? "Press Restock to open one." : `None left in ${esc(whereOf(l))}. Order more.`}</small></div>${fresh}</div>`;
+      return `<div class="cs-cards"><div class="cs-card cs-card-empty"><strong>${mc
+          ? `Nothing fitted to ${esc(placeNameOf(p.machine))}` : "No vial open"}</strong>
+        <small>${v.lots.length ? (mc ? "Press Fit new to fit one." : "Press Restock to open one.")
+          : mc ? "No spare to fit. Order more." : `None left in ${esc(whereOf(l))}. Order more.`}</small></div>${fresh}</div>`;
     }
     const chosen = new Set(l.rows.map((r) => r.openId).filter(Boolean));
     const using = new Set(vialSplit(l, p).rows.filter((x) => !x.isNew).map((x) => x.openId));
@@ -786,14 +833,32 @@ export function mountConsumablesField(w, f, { staff, kitFor = null, onChange = (
       const x = lv ? lv.open.find((o) => o.id === c.id) : null;
       return `<button type="button" class="cs-card cs-card-vial${on ? " is-on" : ""}" data-cs="vpick" data-open="${esc(c.id)}" aria-pressed="${on}">
         <span class="cs-card-top"><strong>${esc(c.batch || "No number")}</strong>${tag ? `<em>${tag}</em>` : ""}</span>
-        <small>Exp ${esc(expMY(c.expiry))}${c.openedAt ? ` · opened ${esc(shortDate(c.openedAt))}` : ""}</small>
+        <small>Exp ${esc(expMY(c.expiry))}${c.openedAt ? ` · ${did} ${esc(shortDate(c.openedAt))}` : ""}</small>
         ${x && x.used > 0 ? leftCardHtml(p, x, p.dosePer)
-          : `<span class="cs-vial-left"><b>${esc(fmt(c.left))}</b> ${esc(p.doseUnit)} remaining</span>
-        <span class="cs-bar"><i style="width:${Math.round(Math.min(1, c.left / p.dosePer) * 100)}%"></i></span>`}
+          : `<span class="cs-vial-left"><b>${esc(fmt(c.left))}</b> ${esc(p.doseUnit)} remaining${esc(about(c.left))}</span>
+        <span class="cs-bar${lowBar(c.left)}"><i style="width:${Math.round(Math.min(1, c.left / p.dosePer) * 100)}%"></i></span>`}
       </button>`;
     }).join("")}${fresh}${v.open.length > 1 && multiOf(l) && v.open.length > l.rows.length
-      ? '<button type="button" class="cs-card cs-card-add" data-cs="add-row">+ Use another vial</button>' : ""}</div>`;
+      ? `<button type="button" class="cs-card cs-card-add" data-cs="add-row">+ Use another ${esc(p.stockUnit)}</button>` : ""}</div>`;
   }
+
+  // A machine consumable (e.g. an Ulthera transducer): the one fitted to its machine, then the next one
+  function machineLineHtml(l, i, p, req) {
+    const nv = vialsLeft(vialStock(l, p));
+    return `<div class="cs-line cs-v2${shortOf(l) > 0 || needsVial(l, p) ? " is-short" : ""}" data-i="${i}">
+      <div class="cs-head">
+        <strong>${esc(p.name)}${req}</strong>${linkNoteHtml(l)}
+        <small class="cs-from">On ${esc(placeNameOf(p.machine))}</small>
+        <button type="button" class="cs-restock${nv ? "" : " is-out"}" data-cs="restock">${nv ? "Fit new" : "Order more"}${
+          seeStock ? ` · ${nv ? `${esc(plural(nv, p.stockUnit))} spare` : "no spares"}` : ""}</button>
+        ${l.extra ? '<button type="button" class="hx-x" data-cs="remove-line" aria-label="Remove">×</button>' : ""}
+      </div>
+      ${vialCardsHtml(l, p)}
+      ${vialTableHtml(l, p)}
+      <div class="cs-foot"><span data-role="msg">${msgHtml(l)}</span><span data-role="leftsum">${leftSumHtml(l, p)}</span></div>
+    </div>`;
+  }
+  
   function vialTableHtml(l, p) {
     const v = vialStock(l, p);
     const pick = v.open.length > 1;
@@ -804,8 +869,8 @@ export function mountConsumablesField(w, f, { staff, kitFor = null, onChange = (
       <tbody>${rows.map((r, j) => {
         const c = vialCells(l, p, j);
         const batchCell = pick
-          ? `<select class="fe-in" data-f="open" aria-label="Which vial">
-              <option value=""${!r.openId ? " selected" : ""}>Oldest opened first</option>
+          ? `<select class="fe-in" data-f="open" aria-label="Which ${esc(p.stockUnit)}">
+              <option value=""${!r.openId ? " selected" : ""}>Oldest ${machine(p) ? "fitted" : "opened"} first</option>
               ${v.open.map((o) => `<option value="${esc(o.id)}"${o.id === r.openId ? " selected" : ""}>${esc(o.batch || "No number")} · Exp ${
                 esc(expMY(o.expiry))} · ${esc(fmt(o.left))} ${esc(p.doseUnit)} left</option>`).join("")}
             </select><small class="cs-vrun" data-role="vrun">${c.multi || !r.openId ? `Uses ${c.batch}` : ""}</small>`
@@ -878,6 +943,7 @@ export function mountConsumablesField(w, f, { staff, kitFor = null, onChange = (
         <p class="fe-help">This product isn't on the inventory list any more. Ask an Admin to update the form.</p></div>`;
     }
     if (shared(p)) return sharedLineHtml(l, i, p, req);
+    if (machine(p)) return machineLineHtml(l, i, p, req);
     const kit = isKit(p);
     const rawKit = isKitProduct(p);
     if (kit && !canKit) {
@@ -1110,15 +1176,22 @@ export function mountConsumablesField(w, f, { staff, kitFor = null, onChange = (
   async function openVial(l) {
     const p = productOf(l);
     if (!p || !vial(p)) return;
+    const mc = machine(p);
+    const where = mc ? `${placeNameOf(p.machine)} or the Main shelf` : whereOf(l);
     const v = vialStock(l, p);
-    if (!v.lots.length) { showToast(`None left in ${whereOf(l)}.`); return; }
+    if (!v.lots.length) {
+      if (mc) { await orderMore(l, "shelf"); return; }
+      showToast(`None left in ${where}.`);
+      return;
+    }
     const left = r2(v.open.reduce((a, c) => a + c.left, 0));
-    const lot = await chooseVialDialog(p, v.lots, { where: whereOf(l), openLeft: left });
+    const lot = await chooseVialDialog(p, v.lots, { where, openLeft: left, verb: mc ? "Fit" : "Open" });
     if (!lot) return;
     try {
       await openContainer(p, lot, staff);
       await refresh(true);
-      showToast(`New ${p.stockUnit} opened (${batchText(p, lot.batch) || "no batch number"}): ${fmt(p.dosePer)} ${p.doseUnit} ready.`);
+      showToast(`New ${p.stockUnit} ${mc ? `fitted to ${placeNameOf(p.machine)}` : "opened"} (${
+        batchText(p, lot.batch) || "no batch number"}): ${fmt(p.dosePer)} ${p.doseUnit} ready.`);
     } catch (err) {
       console.error("Open vial failed:", err);
       showToast(err && err.message && !err.code ? err.message : "Couldn't open it. Try again.");
@@ -1211,6 +1284,7 @@ export function mountConsumablesField(w, f, { staff, kitFor = null, onChange = (
     const canKit = ownKit;
     const p0 = rawProduct(l);
     if (!p0) return;
+    if (machine(p0)) { await openVial(l); return; }   // Fit new (or Order more when there's no spare)
     if (!isKitProduct(p0)) { await orderMore(l); return; }
     const k = await restockDialog(p0, restockOptions(l));
     if (!k) return;
@@ -1336,10 +1410,11 @@ export function mountConsumablesField(w, f, { staff, kitFor = null, onChange = (
         lots: v.lots.map((x) => x.id),
       })).filter((r) => r.amount > 0);
       if (!rows.length) return null;
+      const mc = machine(p);
       return {
-        fid: f.id, productId: p.id, name: p.name, kind: "vial", unit: p.doseUnit, stockUnit: p.stockUnit,
-        doseUnit: p.doseUnit, dosePer: p.dosePer, batchLabel: batchName(p), loc: l.loc, block: f.ifShort === "block",
-        rows,
+        fid: f.id, productId: p.id, name: p.name, kind: mc ? "machine" : "vial", unit: p.doseUnit, stockUnit: p.stockUnit,
+        doseUnit: p.doseUnit, dosePer: p.dosePer, batchLabel: batchName(p), loc: mc ? "shelf" : l.loc, block: f.ifShort === "block",
+        rows, ...(mc ? { machine: p.machine, machineName: placeNameOf(p.machine) } : {}),
       };
     }
     const kit = isKit(p);
@@ -1428,7 +1503,9 @@ export function mountConsumablesField(w, f, { staff, kitFor = null, onChange = (
 // "0.8 mL (1 syringe, 0.2 mL discarded)" for dosed Shelf products, "2 mL (from an opened tube)" for shared ones,
 // otherwise "20 units" / "1 needle"
 export function consumableAmountText(l, r, withStock = true) {
-  if (l.kind === "vial") return `${fmt(r.amount)} ${l.unit}${withStock && r.opened ? ` (new ${l.stockUnit || "vial"} opened)` : ""}`;
+  if (l.kind === "vial" || l.kind === "machine") {
+    return `${fmt(r.amount)} ${l.unit}${withStock && r.opened ? ` (new ${l.stockUnit || "vial"} ${l.kind === "machine" ? "fitted" : "opened"})` : ""}`;
+  }
   if (l.kind === "shared") {
     const amt = r.dose ? `${fmt(r.dose)} ${l.doseUnit}` : "Used";
     const extra = !r.taken ? ["none in stock"]
@@ -1446,11 +1523,11 @@ export function consumableAmountText(l, r, withStock = true) {
 export function consumablesViewHtml(v) {
   const lines = v && Array.isArray(v.lines) ? v.lines : [];
   if (!lines.length) return '<p class="fe-help">Nothing recorded.</p>';
-  const from = (l, r) => (r.from === "kit" ? "Clinician's kit"
+  const from = (l, r) => (l.kind === "machine" ? l.machineName || "Machine" : r.from === "kit" ? "Clinician's kit"
     : r.from === "open" ? `Opened ${l.unit}`
     : `${r.from === "jt" ? "JT storage" : r.where || "Shelf"}${l.kind === "shared" && r.opened ? ` (new ${l.unit} opened)` : ""}`);
   const shortText = (l) => (l.kind === "shared" ? "None in stock"
-    : `Stock short by ${fmt(l.short)} ${l.kind === "kit" || l.kind === "vial" ? l.unit : unitPlural(l.unit)}`);
+    : `Stock short by ${fmt(l.short)} ${["kit", "vial", "machine"].includes(l.kind) ? l.unit : unitPlural(l.unit)}`);
   return `<table class="inv-table cs-view"><thead><tr><th>Product</th><th>Amount</th><th>Batch / Lot</th><th>Expiry</th><th>From</th></tr></thead><tbody>${
   lines.map((l) => (l.rows && l.rows.length ? l.rows : [{ amount: l.total }]).map((r, i) => `<tr>
       <td>${i ? "" : `<strong>${esc(l.name)}</strong>${l.short > 0 ? ` <span class="inv-flag is-warn">${esc(shortText(l))}</span>` : ""}${
@@ -1470,6 +1547,7 @@ export function openProductPicker(products, selectedIds = []) {
       return ps.length ? `<div class="cs-pick-group"><h4>${esc(c.label)}</h4>${ps.map((p) => `
         <label class="fe-check" data-find="${esc(p.name.toLowerCase())}"><input type="checkbox" value="${esc(p.id)}"${sel.has(p.id) ? " checked" : ""} />
           ${esc(p.name)} <small class="muted">${isKitProduct(p) ? `Kit · ${esc(p.doseUnit)}`
+            : machine(p) ? `Fitted to a machine · ${fmt(p.dosePer)} ${esc(p.doseUnit)} each`
             : shared(p) ? `Shared across patients${p.dosePer ? ` · ${fmt(p.dosePer)} ${esc(p.doseUnit)} per ${esc(p.stockUnit)}` : ""}`
             : dosed(p) ? `${esc(p.doseUnit)} · ${fmt(p.dosePer)} per ${esc(p.stockUnit)}` : esc(unitPlural(p.stockUnit))}</small></label>`).join("")}</div>` : "";
     }).join("");

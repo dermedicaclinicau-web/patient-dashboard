@@ -9,7 +9,7 @@ import {
   INV_CATEGORIES, unitPlural, batchName, batchText, isKitProduct, isSharedProduct, plural, catLabel, boxSplit,
   listProducts, listAllLots, listKits, countDue, countLocs, dayKey, listCountsOn, saveCount, myUid,
   listOpenContainers, finishContainer, getCountSettings, saveCountSettings, COUNT_DUE_DEFAULT,
-  getCountOrder, saveCountOrder, getCountDraft, saveCountDraft, deleteCountDraft, getPlaces, orderedPlaces,
+  getCountOrder, saveCountOrder, getCountDraft, saveCountDraft, deleteCountDraft, getPlaces, orderedPlaces, isMachineProduct,
 } from "./inventory-api.js";
 import { can, isInjector } from "./perms.js";
 import { showToast } from "./utils.js";
@@ -493,7 +493,8 @@ export async function mountStockCount(container, { param = "", staff = null } = 
       const pos = posOf(p, loc);
       const head = k === 0 ? `<div class="sc-pname">${pos && st.order === "position" ? `<span class="sc-pos">${esc(pos)}</span>` : ""}<strong>${esc(p.name)}</strong>${
         it.extra ? '<button type="button" class="hx-x" data-act="rm-item" aria-label="Remove from this count">×</button>' : ""}</div>
-        ${isSharedProduct(p) ? '<small>Only count the sealed ones, not the opened one</small>' : ""}` : "";
+        ${isSharedProduct(p) ? '<small>Only count the sealed ones, not the opened one</small>'
+          : isMachineProduct(p) ? '<small>Only count the spares, not the one fitted to the machine</small>' : ""}` : "";
       let lot = "";
       if (p.tracked && x.r) {
         lot = x.r.found

@@ -16,7 +16,9 @@ import {
   settleInvoiceFixes, countFixPlan, fixCountDifference, closeCountLines, fillRequestFromJt,
 } from "./inventory-api.js";
 import { getPlaces, savePlaces, orderedPlaces, placeName, placedQty, newPlaceId, PLACE_KINDS, MAIN_SHELF,
-  getTopUpLevels, saveTopUpLevels, topUpPlan, topUpFlags, topUpPlace } from "./inventory-api.js";
+  getTopUpLevels, saveTopUpLevels, topUpPlan, topUpFlags, topUpPlace,
+  isMachineProduct, machineLeft, machinePlan, machineAlert } from "./inventory-api.js";
+import { chooseVialDialog } from "./consumables-field.js";
 import { searchPatients } from "./task-runner.js";
 import { openSetKitDialog, openKitFromShelfDialog } from "./kit-admin.js";
 import { renderInvestigations, mountInvestigation } from "./investigations.js";
@@ -393,7 +395,7 @@ export async function openPaperUse({ productId, patientId, patientName, date, su
   const [products, lots] = await Promise.all([listProducts(), listAllLots()]);
   const p = products.find((x) => x.id === productId);
   if (!p) throw new Error("That product isn't on the product list any more.");
-  if (isKitProduct(p) || isSharedProduct(p)) throw new Error(`${p.name} is used from a kit or an opened container, so it's recorded there, not here.`);
+  if (isKitProduct(p) || isSharedProduct(p) || isMachineProduct(p)) throw new Error(`${p.name} is used from a kit, an opened container or a machine, so it's recorded there, not here.`);
   uiStaff = staff;
   return paperUseDialogFor(p, lots.filter((l) => l.productId === p.id).sort(fefo), staff, null,
     { patientId, patientName, date, submissionId, formName });
@@ -500,6 +502,13 @@ export function mountInventory(container, { param = "", staff = null } = {}) {
     const opened = st.open.filter((c) => c.productId === p.id);
     if (opened.some((c) => openState(c) === "overdue")) out.push(["bad", "Opened one past its use-by"]);
     else if (opened.some((c) => openState(c) === "soon")) out.push(["warn", "Opened one due to be discarded"]);
+    // Machine consumables: nothing fitted, or running low
+    if (isMachineProduct(p)) {
+      const fitted = opened.filter((c) => c.kind === "machine");
+      const m = machineLeft(p, fitted.reduce((a, c) => a + Math.max(0, (c.size || p.dosePer) - c.used), 0));
+      if (!fitted.length) out.push(["warn", "Nothing fitted"]);
+      else if (m.low) out.push([m.out ? "bad" : "warn", `${fmtN(m.left)} ${p.doseUnit} left on ${placeName(st.places, p.machine)}`]);
+    }
     return out;
   }
 
@@ -546,7 +555,11 @@ export function mountInventory(container, { param = "", staff = null } = {}) {
       const ib = root.querySelector('[data-role="ivxcount"]');
       if (ib) { ib.textContent = st.invs.length; ib.hidden = !st.invs.length; }
       const tb = root.querySelector('[data-role="tucount"]');
-      if (tb) { const n = topups().length; tb.textContent = n; tb.hidden = !n; }
+      if (tb) {
+        const n = topups().length + machines().reduce((a, g) => a + g.items.filter(machineAlert).length, 0);
+        tb.textContent = n;
+        tb.hidden = !n;
+      }
       render();
     } catch (err) {
       console.error("Inventory load failed:", err);
@@ -680,7 +693,8 @@ export function mountInventory(container, { param = "", staff = null } = {}) {
       <button type="button" class="inv-row has-qs" data-product="${esc(p.id)}">
         <span class="inv-name"><strong>${esc(p.name)}</strong>
           <small>${esc([p.brand, suppliersText(p), p.tracked ? "Batch & expiry" : "",
-            isSharedProduct(p) ? `${st.open.filter((x) => x.productId === p.id).length} open` : ""].filter(Boolean).join(" · "))}</small></span>
+            isSharedProduct(p) || isMachineProduct(p) ? `${st.open.filter((x) => x.productId === p.id).length} ${
+              isMachineProduct(p) ? "fitted" : "open"}` : ""].filter(Boolean).join(" · "))}</small></span>
         <span class="inv-flags">${flags(p).map(([t, l]) => `<span class="inv-flag is-${t}">${esc(l)}</span>`).join("")}</span>
         <span class="inv-qs">${st.view !== "jt" ? counted + digital("shelf", "Shelf digital") : ""}${
           st.view !== "shelf" ? digital("jt", "JT store") : ""}</span>
@@ -2011,8 +2025,9 @@ export function mountInventory(container, { param = "", staff = null } = {}) {
           ${g.items.map((x) => row(g, x)).join("")}
         </section>`;
       }).join("")
-      : `<div class="tm-empty">${anyLevels ? "Every room and machine has what it needs. 👍"
+      : `<div class="tm-empty">${anyLevels ? "Every room has what it needs. 👍"
         : `No top-up levels are set yet.${canManage ? " Open a product in Stock, then press <strong>Top-up levels</strong> under Where it is." : " Ask an Admin to set them."}`}</div>`}
+      ${machinesHtml()}
       ${anyLevels || groups.length ? `<p class="tu-note">A room found empty on a treatment record shows here until it's topped up.
         Levels are set on each product: Stock → the product → Top-up levels.</p>` : ""}`;
   }
@@ -2050,6 +2065,81 @@ export function mountInventory(container, { param = "", staff = null } = {}) {
     }
     showToast(failed.length ? `Moved ${done}. Not saved: ${failed.slice(0, 2).join(" · ")}` : `${plural(done, "product")} moved.`);
     await load();
+  }
+
+  /* ---------- Machines: what's fitted, how much is left, and whether the next one is ready ---------- */
+  const machines = () => machinePlan({ products: st.products, lots: st.lots, places: st.places, open: st.open });
+  const canFit = canMove || can("consult.record");
+  function machinesHtml() {
+    const groups = machines();
+    if (!groups.length) return "";
+    const row = (pl, x) => {
+      const p = x.p;
+      const size = x.fitted.reduce((a, f) => a + (Number(f.c.size) || p.dosePer), 0);
+      const pct = size ? Math.round((x.left / size) * 100) : 0;
+      const [tone, flag] = !x.fitted.length ? ["bad", "Nothing fitted"] : x.out ? ["bad", "Used up"] : x.low ? ["warn", "Running low"] : ["ok", "OK"];
+      const spare = x.spareHere ? `${plural(x.spareHere, p.stockUnit)} spare in ${pl.name}`
+        : x.spareMain ? `No spare in ${pl.name} · ${x.spareMain} on the ${MAIN_SHELF}` : "No spare anywhere";
+      const acts = [
+        (!x.fitted.length || x.out) && x.spareHere + x.spareMain && canFit
+          ? `<button type="button" class="lh-btn is-primary" data-mcfit="${esc(p.id)}">Fit a new one</button>` : "",
+        x.low && !x.spareHere && x.spareMain && canPlaceMove
+          ? `<button type="button" class="lh-btn" data-mcmove="${esc(p.id)}" data-mcpl="${esc(pl.id)}">Move 1 spare in</button>` : "",
+        !(x.spareHere + x.spareMain) && canRequest
+          ? `<a class="lh-btn" href="#/tasks/order/${encodeURIComponent(p.id)}">Order more</a>` : "",
+      ].join("");
+      return `<div class="mc-row is-${tone}">
+        <span class="tu-name"><strong>${esc(p.name)}</strong>
+          <small>${esc([x.fitted.length ? `${fmtN(x.left)} ${p.doseUnit} left${x.treatments !== null ? ` · about ${plural(x.treatments, "treatment")}` : ""}`
+            : `No ${p.stockUnit} fitted`, spare].join(" · "))}</small>
+          ${x.fitted.length ? `<span class="mc-bar"><i style="width:${pct}%"></i></span>` : ""}</span>
+        <span class="inv-flag is-${tone === "ok" ? "info" : tone}">${esc(flag)}</span>
+        <span class="mc-acts">${acts}</span>
+      </div>`;
+    };
+    return `<section class="mc-sec"><h3>Machines</h3>
+      <p class="muted">What's fitted to each machine and how much is left. Running low shows at about two treatments' worth,
+        or the product's own setting (Products → Edit → Warn when this many are left).</p>
+      ${groups.map((g) => `<section class="tu-card"><div class="tu-card-h"><strong>${esc(g.place.name)}</strong>${
+        g.place.room ? `<small>${esc(placeName(st.places, g.place.room))}</small>` : ""}</div>
+        ${g.items.map((x) => row(g.place, x)).join("")}</section>`).join("")}</section>`;
+  }
+  // Fit the next one to its machine: the machine's own spares first, then the Main shelf
+  async function fitMachine(p) {
+    const mName = placeName(st.places, p.machine);
+    const lots = lotsOf(p.id).filter((l) => l.loc === "shelf" && (!l.place || l.place === p.machine))
+      .map((l) => ({ ...l, where: l.place ? mName : MAIN_SHELF }))
+      .sort((a, b) => Number(b.place === p.machine) - Number(a.place === p.machine) || fefo(a, b));
+    if (!lots.length) { showToast(`There's no spare ${p.stockUnit} in ${mName} or on the ${MAIN_SHELF}. Order more.`); return false; }
+    const openLeft = st.open.filter((c) => c.productId === p.id && c.kind === "machine")
+      .reduce((a, c) => a + Math.max(0, (c.size || p.dosePer) - c.used), 0);
+    const lot = await chooseVialDialog(p, lots, { where: `${mName} or the ${MAIN_SHELF}`, openLeft, verb: "Fit" });
+    if (!lot) return false;
+    try {
+      await openContainer(p, lot, staff);
+      showToast(`New ${p.stockUnit} fitted to ${mName}: ${fmtN(p.dosePer)} ${p.doseUnit}. It's logged in Activity.`);
+      return true;
+    } catch (err) {
+      console.error("Fit failed:", err);
+      showToast(errText(err, "Couldn't save. Try again."));
+      return false;
+    }
+  }
+  async function moveSpare(btn) {
+    const p = st.products.find((x) => x.id === btn.dataset.mcmove);
+    const pl = st.places.find((x) => x.id === btn.dataset.mcpl);
+    if (!p || !pl) return;
+    btn.disabled = true;
+    btn.textContent = "Moving…";
+    try {
+      await topUpPlace(p, pl.id, 1, staff, pl.name);
+      showToast(`1 ${p.stockUnit} moved to ${pl.name}. It's logged in Activity.`);
+      await load();
+    } catch (err) {
+      console.error("Spare not moved:", err);
+      showToast(errText(err, "Couldn't save. Try again."));
+      if (btn.isConnected) { btn.disabled = false; btn.textContent = "Move 1 spare in"; }
+    }
   }
 
   /* ---------- Suppliers ---------- */
@@ -2144,17 +2234,28 @@ export function mountInventory(container, { param = "", staff = null } = {}) {
 
            <label class="lh-field inv-span"><span class="lh-label">How it's used in treatments</span>
             <select class="fb-select" name="usage">
-              <option value="storage"${!["kit", "shared"].includes(x.usage) ? " selected" : ""}>From the Shelf, one per patient (e.g. Belotero, needles)</option>
+              <option value="storage"${!["kit", "shared", "machine"].includes(x.usage) ? " selected" : ""}>From the Shelf, one per patient (e.g. Belotero, needles)</option>
+              <option value="machine"${x.usage === "machine" ? " selected" : ""}>Fitted to a machine, used by the line or shot (e.g. Ulthera transducer)</option>
               <option value="shared"${x.usage === "shared" ? " selected" : ""}>From the Shelf, opened and shared across patients (e.g. numbing cream)</option>
               <option value="kit"${x.usage === "kit" ? " selected" : ""}>Carried in injectors' kits, shared across patients (e.g. Xeomin)</option>
             </select>
             <small class="fe-note" data-role="usagenote"></small></label>
-          <label class="lh-field" data-role="shrow"><span class="lh-label">Typical amount per use (optional)</span>
+          <label class="lh-field" data-role="perrow"><span class="lh-label" data-role="perlbl">Typical amount per use (optional)</span>
             <div class="fe-num"><input name="perUse" type="number" min="0" step="any" placeholder="e.g. 2" value="${val(x.perUse)}" /><span data-role="perunit">mL</span></div>
-            <small class="fe-note">Filled in on treatment records, and used to spot a container that runs out early.</small></label>
+            <small class="fe-note" data-role="pernote">Filled in on treatment records, and used to spot a container that runs out early.</small></label>
           <label class="lh-field" data-role="shrow"><span class="lh-label">Discard after opening (optional)</span>
             <div class="fe-num"><input name="openDays" type="number" min="1" step="1" placeholder="No limit" value="${val(x.openDays)}" /><span>days</span></div>
             <small class="fe-note">From the packaging's "use within" symbol. Never later than the expiry date.</small></label>
+          <label class="lh-field" data-role="mcrow"><span class="lh-label">Fitted to</span>
+            <select class="fb-select" name="machine"><option value="">Choose the machine…</option>${
+              orderedPlaces(st.places.filter((pl) => pl.kind === "machine" && (pl.active || pl.id === x.machine))).map((pl) =>
+                `<option value="${esc(pl.id)}"${pl.id === x.machine ? " selected" : ""}>${esc(pl.room
+                  ? `${pl.name} (${placeName(st.places, pl.room)})` : pl.name)}</option>`).join("")}</select>
+            <small class="fe-note">Machines are set up in Inventory → Places. Spares kept with the machine are fitted first, then the Main shelf.</small></label>
+          <label class="lh-field" data-role="mcrow"><span class="lh-label">Warn when this many are left (optional)</span>
+            <div class="fe-num"><input name="warnLeft" type="number" min="0" step="1" placeholder="2 treatments' worth" value="${val(x.warnLeft)}" />
+              <span data-role="warnunit">lines</span></div>
+            <small class="fe-note">Shows Running low on treatment records, the Stock list and Room top-ups.</small></label>
 
           <label class="lh-field"><span class="lh-label" data-role="costlbl">Cost per vial, $ (optional)</span><input name="cost" type="number" min="0" step="0.01" value="${val(x.cost)}" /></label>
           <label class="lh-field"><span class="lh-label">Retail price, $ (optional)</span><input name="price" type="number" min="0" step="0.01" value="${val(x.price)}" /></label>
@@ -2229,23 +2330,36 @@ export function mountInventory(container, { param = "", staff = null } = {}) {
       const du = f.doseUnit.value.trim() || "units";
       const kit = f.usage.value === "kit";
       const sh = f.usage.value === "shared";
+      const mc = f.usage.value === "machine";
       dlg.querySelectorAll('[data-role="shrow"]').forEach((el) => { el.style.display = sh ? "" : "none"; });
-      dlg.querySelector('[data-role="perunit"]').textContent = f.doseUnit.value.trim() || "mL";
-      dlg.querySelector('[data-role="usagenote"]').textContent = sh
+      dlg.querySelectorAll('[data-role="perrow"]').forEach((el) => { el.style.display = sh || mc ? "" : "none"; });
+      dlg.querySelectorAll('[data-role="mcrow"]').forEach((el) => { el.style.display = mc ? "" : "none"; });
+      dlg.querySelector('[data-role="perunit"]').textContent = f.doseUnit.value.trim() || (mc ? "lines" : "mL");
+      dlg.querySelector('[data-role="warnunit"]').textContent = f.doseUnit.value.trim() || "lines";
+      dlg.querySelector('[data-role="perlbl"]').textContent = mc ? "Typical amount per treatment (optional)" : "Typical amount per use (optional)";
+      dlg.querySelector('[data-role="pernote"]').textContent = mc
+        ? "Used to show about how many treatments are left, and when it's running low."
+        : "Filled in on treatment records, and used to spot a container that runs out early.";
+      dlg.querySelector('[data-role="usagenote"]').textContent = mc
+        ? `Fitting one to its machine takes 1 ${unit} off stock (the machine's spares first, then the Main shelf). Each treatment record takes its ${
+            f.doseUnit.value.trim() || "lines"} off the one fitted, and the next one is fitted when it runs out. Stock counts only include the spares.`
+        : sh
         ? `Opening one takes 1 ${unit} off stock. Each treatment record logs a use against the opened ${unit} (staff choose which, if more than one is open) until someone marks it finished. Stock counts only include sealed ones.`
         : kit ? "The clinician takes the vial into their own kit and uses it across patients until it's empty."
         : "The dose given is recorded and any leftover is logged as discarded.";
       dlg.querySelector('[data-role="packlbl"]').textContent = `How many ${unitPlural(unit)} in each ${ou}`;
-      dlg.querySelector('[data-role="doselbl"]').textContent = sh ? `Amount in each ${unit} (optional)` : `Amount in each ${unit} (injectables)`;
+      dlg.querySelector('[data-role="doselbl"]').textContent = mc ? `Lines or shots in each ${unit}`
+        : sh ? `Amount in each ${unit} (optional)` : `Amount in each ${unit} (injectables)`;
       dlg.querySelector('[data-role="costlbl"]').textContent = `Cost per ${ou}, $ (optional)`;
       const each = dp > 0 ? ` (${+dp.toFixed(2)} ${du})` : "";
       const per = Number(f.perUse.value);
-      const uses = sh && dp > 0 && per > 0 ? ` (about ${Math.max(1, Math.round(dp / per))} uses)` : "";
+      const uses = (sh || mc) && dp > 0 && per > 0 ? ` (about ${Math.max(1, Math.round(dp / per))} ${mc ? "treatments" : "uses"})` : "";
       dlg.querySelector('[data-role="pack"]').textContent =
-        (sh ? `Staff open 1 ${unit}${each} and share it across patients until it's empty${uses}. `
+        (mc ? `1 ${unit}${each} is fitted to the machine and used treatment by treatment until it runs out${uses}. `
+          : sh ? `Staff open 1 ${unit}${each} and share it across patients until it's empty${uses}. `
           : `Staff take 1 ${unit}${each} off the Shelf${kit ? " into their own kit, and use it across patients until it's empty" : ""}. `) +
         (same ? `Each ${ou} received adds 1 ${unit} to stock.` : `Each ${ou} received adds ${plural(n, unit)} to stock.`) +
-        (kit && !(dp > 0) ? ` Fill in the amount in each ${unit} (e.g. 100 units).` : "");
+        ((kit || mc) && !(dp > 0) ? ` Fill in the amount in each ${unit} (e.g. ${mc ? "2500 lines" : "100 units"}).` : "");
     };
     
     packHint();
@@ -2329,6 +2443,7 @@ export function mountInventory(container, { param = "", staff = null } = {}) {
           dosePer: f.dosePer.value, doseUnit: f.doseUnit.value,
           usage: f.usage.value,
           perUse: f.perUse.value, openDays: f.openDays.value,
+          machine: f.machine ? f.machine.value : "", warnLeft: f.warnLeft ? f.warnLeft.value : "",
           batchLabel: f.batchLabel.value,
           countFreq: f.countFreq.value, countDay: f.countDay.value, countWhere: f.countWhere.value,
           shelfPos: f.shelfPos.value, jtPos: f.jtPos.value,
@@ -2730,6 +2845,24 @@ export function mountInventory(container, { param = "", staff = null } = {}) {
     ];
     const unit = p.stockUnit;
     const lotLabel = (l) => `${lotWhere(l)} · ${batchText(p, l.batch)} · Exp ${niceDate(l.expiry)} · ${plural(l.qty, unit)}`;
+    // Boxed products (e.g. 50 vials in a box): counted as full boxes + loose, and the total is what's saved
+    const per = Math.max(1, parseInt(p.packSize, 10) || 1);
+    const boxed = per > 1;
+    const ou = p.orderUnit || "box";
+    const countCell = (attr, qty, label) => (!boxed
+      ? `<input class="fe-input inv-num" type="number" min="0" step="1" ${attr} value="${qty}" aria-label="${esc(label)}" />`
+      : `<span class="inv-bx" ${attr}>
+          <input class="fe-input inv-num" type="number" min="0" step="1" data-bxb value="${Math.floor(qty / per)}" aria-label="${esc(`${label}: full ${unitPlural(ou)}`)}" />
+          <small>${esc(unitPlural(ou))} +</small>
+          <input class="fe-input inv-num" type="number" min="0" step="1" data-bxl value="${qty % per}" aria-label="${esc(`${label}: loose ${unitPlural(unit)}`)}" />
+          <small>${esc(unitPlural(unit))}</small><em data-bxeq>= ${qty}</em></span>`);
+    const readCount = (el) => {
+      if (!el) return NaN;
+      if (!boxed) return parseInt(el.value, 10);
+      const b = el.querySelector("[data-bxb]").value, l = el.querySelector("[data-bxl]").value;
+      return b === "" && l === "" ? NaN : (parseInt(b, 10) || 0) * per + (parseInt(l, 10) || 0);
+    };
+    const sysText = (n) => `${n}${boxed && boxText(p, n) ? ` <small class="muted">(${esc(boxText(p, n))})</small>` : ""}`;
     const qtyField = (label) => `<label class="lh-field"><span class="lh-label">${label}</span>
       <div class="fe-num"><input class="fe-input" name="qty" type="number" min="1" step="1" /><span>${esc(unitPlural(unit))}</span></div></label>`;
     let inner = "";
@@ -2756,13 +2889,13 @@ export function mountInventory(container, { param = "", staff = null } = {}) {
       sub = "Enter what's physically there. Any difference is logged.";
       inner = p.tracked
             ? (lots.length ? `<table class="inv-table"><thead><tr><th>Storage</th><th>${esc(batchName(p))}</th><th>Expiry</th><th>System</th><th>Counted</th></tr></thead><tbody>${
-            lots.map((l, i) => `<tr><td>${esc(lotWhere(l))}</td><td>${esc(l.batch)}</td><td>${esc(niceDate(l.expiry))}</td><td>${l.qty}</td>
-              <td><input class="fe-input inv-num" type="number" min="0" step="1" data-count="${i}" value="${l.qty}" aria-label="Counted" /></td></tr>`).join("")}</tbody></table>
+            lots.map((l, i) => `<tr><td>${esc(lotWhere(l))}</td><td>${esc(l.batch)}</td><td>${esc(niceDate(l.expiry))}</td><td>${sysText(l.qty)}</td>
+              <td>${countCell(`data-count="${i}"`, l.qty, `Counted: ${lotWhere(l)} ${l.batch}`)}</td></tr>`).join("")}</tbody></table>
             <small class="fe-note">A batch that isn't listed? Close this and use Add stock.</small>`
           : '<p class="tb-none">Nothing in stock yet. Use Add stock to enter what you have, with its batch and expiry.</p>')
         : `<table class="inv-table"><thead><tr><th>Where</th><th>System</th><th>Counted</th></tr></thead><tbody>${
-            spots.map((s, i) => `<tr><td>${esc(s.label)}</td><td>${s.qty}</td>
-              <td><input class="fe-input inv-num" type="number" min="0" step="1" data-countspot="${i}" value="${s.qty}" aria-label="${esc(`Counted: ${s.label}`)}" /></td></tr>`).join("")}</tbody></table>`;
+            spots.map((s, i) => `<tr><td>${esc(s.label)}</td><td>${sysText(s.qty)}</td>
+              <td>${countCell(`data-countspot="${i}"`, s.qty, `Counted: ${s.label}`)}</td></tr>`).join("")}</tbody></table>`;
     } else if (mode === "move") {
       title = "Move stock";
       sub = "Between the Shelf and JT storage. Both sides are logged together.";
@@ -2806,6 +2939,14 @@ export function mountInventory(container, { param = "", staff = null } = {}) {
       const form = dlg.querySelector("form");
       const err = dlg.querySelector(".lh-error");
       const f = form.elements;
+
+      // Boxed count: the total under the boxes + loose follows what's typed
+      form.addEventListener("input", (e) => {
+        const w = e.target.closest(".inv-bx");
+        if (!w) return;
+        const n = readCount(w);
+        w.querySelector("[data-bxeq]").textContent = Number.isFinite(n) ? `= ${n}` : "";
+      });
 
       // Move: the batches (oldest expiry first) and how many are available
       const moveLots = () => lots.filter((l) => l.loc === f.from.value && !l.place);   // rooms: Move to a place
@@ -2866,13 +3007,13 @@ export function mountInventory(container, { param = "", staff = null } = {}) {
           } else if (mode === "count") {
             if (p.tracked) {
               ops = lots.map((l, i) => {
-                const n = parseInt(form.querySelector(`[data-count="${i}"]`).value, 10);
+                const n = readCount(form.querySelector(`[data-count="${i}"]`));
                 if (!(n >= 0)) throw new Error("Enter a count of 0 or more for every batch.");
                 return { loc: l.loc, place: l.place, batch: l.batch, expiry: l.expiry, delta: n - l.qty };
               });
             } else {
               ops = spots.map((s, i) => {
-                const n = parseInt(form.querySelector(`[data-countspot="${i}"]`).value, 10);
+                const n = readCount(form.querySelector(`[data-countspot="${i}"]`));
                 if (!(n >= 0)) throw new Error("Enter a count of 0 or more.");
                 return { loc: s.loc, place: s.place, delta: n - s.qty };
               });
@@ -3210,7 +3351,7 @@ export function mountInventory(container, { param = "", staff = null } = {}) {
       const p = st.products.find((x) => x.id === id);
       if (!p) { dlg.close(); return; }
       const lots = lotsOf(id);
-      const storage = !isKitProduct(p) && !isSharedProduct(p);
+      const storage = !isKitProduct(p) && !isSharedProduct(p) && !isMachineProduct(p);
       const tabs = [["ov", "Overview"], ...(canView ? [["ck", "Check stock"]] : []), ["ac", "Activity"]];
       if (!tabs.some(([k]) => k === pdTab)) pdTab = "ov";
 
@@ -3289,7 +3430,7 @@ export function mountInventory(container, { param = "", staff = null } = {}) {
 
       const panel = pdTab === "ck" ? `${baseHtml}${canView ? '<div data-role="sales"></div>' : ""}${ledgerHtml}`
         : pdTab === "ac" ? '<div class="inv-pd-sec"><div data-role="moves"><p class="tb-none">Loading…</p></div></div>'
-        : `${whereHtml(p)}${isSharedProduct(p) ? sharedSecHtml(p) : ""}${lotNote}${batchesHtml}${suppliersHtml}
+        : `${whereHtml(p)}${isSharedProduct(p) ? sharedSecHtml(p) : isMachineProduct(p) ? machineSecHtml(p) : ""}${lotNote}${batchesHtml}${suppliersHtml}
           <p class="inv-pd-line"><span>Opening count</span><strong>${esc(countText(p) || "Not in the opening count")}</strong></p>
           <div data-role="returns"></div>
           <div class="inv-pd-sec"><h4>Latest <button type="button" class="rc-link" data-tab="ac">See all activity</button></h4>
@@ -3560,6 +3701,24 @@ export function mountInventory(container, { param = "", staff = null } = {}) {
         });
         d2.addEventListener("close", () => resolve(saved));
       });
+    }
+
+    // A machine consumable: what's fitted to its machine now, what's left on it, the spares, and fitting the next one
+    function machineSecHtml(p) {
+      const list = st.open.filter((c) => c.productId === p.id && c.kind === "machine");
+      const mName = placeName(st.places, p.machine);
+      const spareHere = st.lots.filter((l) => l.productId === p.id && l.loc === "shelf" && l.place === p.machine).reduce((a, l) => a + l.qty, 0);
+      return `<div class="inv-pd-sec"><h4>Fitted to ${esc(mName)} <small>(not counted in stock)</small></h4>${list.length ? `<ul class="inv-open">${list.map((c) => {
+        const size = c.size || p.dosePer;
+        const m = machineLeft(p, Math.max(0, size - c.used));
+        return `<li><span><strong>${esc(batchText(p, c.batch) || "No number")}</strong>${c.expiry ? ` · Exp ${esc(niceDate(c.expiry))}` : ""}
+            <small>${esc(fmtN(m.left))} of ${esc(fmtN(size))} ${esc(p.doseUnit)} left${m.treatments !== null ? ` · about ${esc(plural(m.treatments, "treatment"))}` : ""}
+              · fitted ${esc(when(c.openedAt))}${c.openedBy ? ` by ${esc(c.openedBy)}` : ""} · ${esc(plural(c.uses, "treatment"))} so far</small></span>
+          ${m.low ? `<span class="inv-flag is-${m.out ? "bad" : "warn"}">${m.out ? "Used up" : "Running low"}</span>` : "<span></span>"}
+          ${canOpen ? `<button type="button" class="lh-btn" data-finish="${esc(c.id)}">Finished</button>` : "<span></span>"}</li>`;
+      }).join("")}</ul>` : `<p class="tb-none">Nothing fitted to ${esc(mName)}.</p>`}
+        <p class="muted">Spares: ${esc(plural(spareHere, p.stockUnit))} in ${esc(mName)} · ${esc(plural(mainQty(p), p.stockUnit))} on the ${esc(MAIN_SHELF)}.</p>
+        ${canOpen ? `<button type="button" class="hx-add" data-act="open-new">+ Fit a new ${esc(p.stockUnit)}</button>` : ""}</div>`;
     }
 
     function sharedSecHtml(p) {
@@ -4231,7 +4390,7 @@ export function mountInventory(container, { param = "", staff = null } = {}) {
         return;
       }
       if (e.target.closest('[data-act="open-new"]')) {
-        if (await openSharedDialog(p)) { await load(); if (dlg.open) draw(); }
+        if (await (isMachineProduct(p) ? fitMachine(p) : openSharedDialog(p))) { await load(); if (dlg.open) draw(); }
         return;
       }
       const fin = e.target.closest("[data-finish]");
@@ -5263,6 +5422,10 @@ export function mountInventory(container, { param = "", staff = null } = {}) {
     if (tm) { topUpRow(tm.closest("[data-tup]"), tm); return; }
     const ta = e.target.closest("[data-tuall]");
     if (ta) { topUpAll(ta.dataset.tuall, ta); return; }
+    const mf = e.target.closest("[data-mcfit]");
+    if (mf) { const p = st.products.find((x) => x.id === mf.dataset.mcfit); if (p) fitMachine(p).then((ok) => { if (ok) load(); }); return; }
+    const mm = e.target.closest("[data-mcmove]");
+    if (mm) { moveSpare(mm); return; }
     const pa = e.target.closest("[data-pladd]");
     if (pa) { addPlace(pa.dataset.pladd); return; }
     const pm = e.target.closest("[data-plmv]");
