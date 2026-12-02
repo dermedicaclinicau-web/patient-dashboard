@@ -16080,3 +16080,48 @@ body:not(.scan-app) .dkx-doc { top: calc(var(--topbar-h) + var(--recbar-h, 0px) 
 .sc-cell.sc-boxes .sc-bx { width: 4.2rem; text-align: center; }
 .sc-cell.sc-boxes .sc-eq { flex-basis: 100%; font-size: 12px; color: #64748b; }
 .inv-q em { display: block; font-style: normal; font-size: 11px; color: #64748b; }
+
+
+/* Inventory → Places */
+.pl-intro{display:flex;flex-wrap:wrap;align-items:flex-end;justify-content:space-between;gap:12px;margin:0 0 16px}
+.pl-intro h3{margin:0}
+.pl-intro p{margin:4px 0 0;max-width:680px}
+.pl-add{display:flex;flex-wrap:wrap;gap:8px}
+.pl-group{margin:0 0 20px}
+.pl-group h4{display:flex;align-items:center;gap:8px;margin:0 0 8px;font-size:14px;color:#334155}
+.pl-group h4 em{font-style:normal;font-size:12px;background:#f1f5f9;color:#475569;border-radius:999px;padding:1px 8px}
+.pl-room{border:1px solid #e5e7eb;border-radius:14px;background:#fff;margin:0 0 8px;overflow:hidden}
+.pl-row{display:flex;flex-wrap:wrap;align-items:center;gap:10px 16px;padding:10px 14px;background:#fff;border-bottom:1px solid #eef0f3}
+.pl-group > .pl-row{border:1px solid #e5e7eb;border-radius:12px;margin:0 0 8px}
+.pl-room .pl-row:last-child{border-bottom:0}
+.pl-row.is-machine{padding-left:44px;background:#fafbff}
+.pl-row.is-off{opacity:.55}
+.pl-ic{width:34px;height:34px;flex:none;padding:7px;border-radius:10px;background:#f0fdfa;color:#0f766e;box-sizing:border-box}
+.pl-row.is-machine .pl-ic{background:#eef2ff;color:#4338ca}
+.pl-row.is-facility .pl-ic{background:#f1f5f9;color:#475569}
+.pl-row.is-retail .pl-ic{background:#fff7ed;color:#c2410c}
+.pl-main{flex:1 1 220px;min-width:0;display:flex;flex-direction:column;gap:2px}
+.pl-main small{color:#64748b;font-size:12px}
+.pl-name{font-weight:600;max-width:320px}
+.pl-opt{display:flex;align-items:center;gap:6px;font-size:13px;color:#475569}
+.pl-opt select{min-width:160px}
+.pl-mv{display:flex;gap:2px}
+.pl-bar{position:sticky;bottom:12px}
+
+/* Product window: Where it is */
+.inv-wh-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(130px,1fr));gap:8px}
+.inv-wh{display:flex;flex-direction:column;gap:2px;padding:10px 12px;border:1px solid #e5e7eb;border-radius:12px;background:#fff}
+.inv-wh span{font-size:12.5px;color:#475569}
+.inv-wh b{font-size:20px;color:#0f172a;line-height:1.2}
+.inv-wh small{font-size:12px;color:#64748b}
+.inv-wh em{font-style:normal;font-size:11.5px;color:#4338ca}
+.inv-wh.is-main{background:#f0fdfa;border-color:#99f6e4}
+.inv-wh.is-machine{border-color:#c7d2fe}
+.inv-pd-sec h4 .rc-link{margin-left:8px;font-size:13px}
+
+/* Receive delivery: where the Shelf part goes */
+.rcv-pa-row .rcv-place{grid-column:1/-1;flex-basis:100%;display:flex;align-items:center;gap:8px;font-size:12.5px;color:#475569}
+.rcv-pa-row .rcv-place select{max-width:240px}
+
+/* Opening count: many places wrap onto a second line */
+.sc-places{flex-wrap:wrap}

@@ -2,7 +2,7 @@
 // Uses the same "due" and "done" rules as stock-count.js and My dashboard, so all three always agree.
 import {
   listProducts, listKits, listCountsOn, getCountSettings, listInvestigations,
-  countDue, countLocs, isKitProduct, dayKey, myUid, COUNT_DUE_DEFAULT,
+  countDue, countLocs, isKitProduct, dayKey, myUid, COUNT_DUE_DEFAULT, listAllLots, getPlaces,
 } from "./inventory-api.js";
 import { can, isInjector } from "./perms.js";
 
@@ -17,14 +17,16 @@ export async function renderCountCard(host, { staff = null } = {}) {
   if (!canCount && !canKit) { host.innerHTML = ""; return; }
   host.innerHTML = '<section class="tb-card cc"><div class="skeleton" style="height:110px;border-radius:10px"></div></section>';
 
-  let products, kits, todays, cfg, invs;
+  let products, kits, todays, cfg, invs, lots, places;
   try {
-    [products, kits, todays, cfg, invs] = await Promise.all([
+    [products, kits, todays, cfg, invs, lots, places] = await Promise.all([
       listProducts(),
       listKits().catch(() => []),
       listCountsOn(dayKey()),
       getCountSettings().catch(() => ({ dueBy: COUNT_DUE_DEFAULT })),
       canCount ? listInvestigations({ open: true }).catch(() => []) : [],
+      listAllLots().catch(() => []),
+      getPlaces().catch(() => []),
     ]);
   } catch (err) {
     console.warn("Opening count card failed:", err);
@@ -37,10 +39,11 @@ export async function renderCountCard(host, { staff = null } = {}) {
   const me = myUid();
   // Counted today by anyone: Shelf / JT per product, kits per lot
   const done = new Set(todays.flatMap((c) => c.lines.map((l) =>
-    l.loc === "kit" ? `kit|${l.ref}` : c.kind === "opening" ? `${l.productId}|${l.loc}` : "")).filter(Boolean));
+    l.loc === "kit" ? `kit|${l.ref}` : c.kind === "opening" ? `${l.productId}|${l.place ? `@${l.place}` : l.loc}` : "")).filter(Boolean));
 
   // Due today, by where it's counted. JT storage is optional for products also counted on the Shelf.
-  const groups = { shelf: [], jt: [], kit: [] };
+  const groups = { shelf: [], room: [], jt: [], kit: [] };
+  const countedPlaces = new Set(places.filter((x) => x.active && x.count).map((x) => x.id));
   const optJt = [];
   products.filter((p) => countDue(p)).forEach((p) => {
     const locs = countLocs(p);
@@ -48,10 +51,14 @@ export async function renderCountCard(host, { staff = null } = {}) {
       const key = `${p.id}|${loc}`;
       if (loc === "jt" && locs.includes("shelf")) optJt.push(key); else groups[loc].push(key);
     });
+    if (locs.includes("shelf")) {
+      new Set(lots.filter((l) => l.productId === p.id && l.loc === "shelf" && l.place && l.qty > 0 && countedPlaces.has(l.place))
+        .map((l) => l.place)).forEach((id) => groups.room.push(`${p.id}|@${id}`));
+    }
     if (isKitProduct(p)) kits.filter((k) => k.productId === p.id).forEach((k) => groups.kit.push(`kit|${k.id}`));
   });
   const left = (keys) => keys.filter((k) => !done.has(k)).length;
-  const all = [...groups.shelf, ...groups.jt, ...groups.kit];
+  const all = [...groups.shelf, ...groups.room, ...groups.jt, ...groups.kit];
   const total = all.length;
   const remaining = left(all);
   const counted = total - remaining;
@@ -75,7 +82,7 @@ export async function renderCountCard(host, { staff = null } = {}) {
   const recounts = invs.filter((v) => v.status === "recount" && (v.openedByUid !== me || v.aloneApproved === true));
   const setUp = products.some((p) => p.active && p.countFreq && p.countFreq !== "never");
   const pct = total ? Math.round((counted / total) * 100) : 0;
-  const locs = [["shelf", "Shelf"], ["jt", "JT storage"], ["kit", "Kits"]].filter(([k]) => groups[k].length).map(([k, l]) => {
+  const locs = [["shelf", countedPlaces.size ? "Main shelf" : "Shelf"], ["room", "Rooms and machines"], ["jt", "JT storage"], ["kit", "Kits"]].filter(([k]) => groups[k].length).map(([k, l]) => {
     const n = left(groups[k]);
     return `<span class="cc-loc${n ? "" : " is-done"}">${l}: ${n ? `${n} left` : "done ✓"}</span>`;
   }).join("") + (optJt.length

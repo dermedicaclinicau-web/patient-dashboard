@@ -306,7 +306,8 @@ service cloud.firestore {
     // Batches on the Shelf and in JT storage
     match /inv_lots/{id} {
       allow read: if isStaff();
-      allow create, update: if (invSell() || invReport() || invRefund()) && request.resource.data.qty is int && request.resource.data.qty >= 0;
+      allow create, update: if (invSell() || invReport() || invRefund()) && request.resource.data.qty is int && request.resource.data.qty >= 0
+        && request.resource.data.get('place', '') is string && request.resource.data.get('place', '').size() <= 40;
       allow delete: if false;
     }
 
@@ -317,6 +318,8 @@ service cloud.firestore {
         && (invManage()
           || (invReport() && request.resource.data.type in ['count', 'kit-count', 'use-correct', 'kit-correct'])
           || (invOrder() && request.resource.data.type in ['move', 'return', 'supplier-return'])
+          // Moving stock between places on the Shelf (Main shelf, rooms, machines). The Shelf total doesn't change.
+          || ((invStock() || can('inventory.count')) && request.resource.data.type == 'place-move')
           || (invReceive() && request.resource.data.type == 'receive')
           || (invKit() && request.resource.data.type in ['kit-take', 'kit-open', 'kit-return', 'kit-discard', 'kit-use', 'kit-borrow'])
           || (invJt() && request.resource.data.type == 'release')

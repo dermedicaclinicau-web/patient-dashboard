@@ -9,7 +9,7 @@ import {
   INV_CATEGORIES, unitPlural, batchName, batchText, isKitProduct, isSharedProduct, plural, catLabel, boxSplit,
   listProducts, listAllLots, listKits, countDue, countLocs, dayKey, listCountsOn, saveCount, myUid,
   listOpenContainers, finishContainer, getCountSettings, saveCountSettings, COUNT_DUE_DEFAULT,
-  getCountOrder, saveCountOrder, getCountDraft, saveCountDraft, deleteCountDraft,
+  getCountOrder, saveCountOrder, getCountDraft, saveCountDraft, deleteCountDraft, getPlaces, orderedPlaces,
 } from "./inventory-api.js";
 import { can, isInjector } from "./perms.js";
 import { showToast } from "./utils.js";
@@ -53,13 +53,14 @@ export async function mountStockCount(container, { param = "", staff = null } = 
     return;
   }
 
-  let products, lots, todays, allKits, openNow, countCfg, countOrder, serverDraft;
+  let products, lots, todays, allKits, openNow, countCfg, countOrder, serverDraft, placeList;
   try {
-    [products, lots, todays, allKits, openNow, countCfg, countOrder, serverDraft] = await Promise.all([
+    [products, lots, todays, allKits, openNow, countCfg, countOrder, serverDraft, placeList] = await Promise.all([
       listProducts(), listAllLots(), listCountsOn(dayKey()), listKits().catch(() => []),
       listOpenContainers().catch(() => []), getCountSettings().catch(() => ({ dueBy: COUNT_DUE_DEFAULT })),
       mode === "opening" ? getCountOrder().catch(() => ({ shelf: [], jt: [] })) : null,
       mode === "opening" ? getCountDraft().catch(() => null) : null,
+      getPlaces().catch(() => []),
     ]);
   } catch (err) {
     console.error("Count load failed:", err);
@@ -69,6 +70,8 @@ export async function mountStockCount(container, { param = "", staff = null } = 
   }
   if (!root.isConnected) return;
   let dueBy = countCfg.dueBy;
+  const placeNameOf = (id) => (placeList.find((pl) => pl.id === id) || { name: "Another place" }).name;
+  const whereOf = (l) => (l.loc === "kit" ? `${l.staffName || "Injector"}'s kit` : l.place ? placeNameOf(l.place) : LOC[l.loc] || l.loc);
 
   const me = myUid();
   const byId = new Map(products.map((p) => [p.id, p]));
@@ -77,7 +80,7 @@ export async function mountStockCount(container, { param = "", staff = null } = 
   // Already counted today (by anyone): Shelf/JT per product, kits per lot
   const done = new Map();
   todays.forEach((c) => c.lines.forEach((l) => {
-    const key = l.loc === "kit" ? `kit|${l.ref}` : c.kind === "opening" ? `${l.productId}|${l.loc}` : "";
+    const key = l.loc === "kit" ? `kit|${l.ref}` : c.kind === "opening" ? `${l.productId}|${l.place ? `@${l.place}` : l.loc}` : "";
     if (key) done.set(key, { by: c.by, at: c.at, name: l.productName, where: whereOf(l) });
   }));
 
@@ -176,30 +179,43 @@ export async function mountStockCount(container, { param = "", staff = null } = 
 
   /* ===================== Opening count: one place at a time ===================== */
   if (mode === "opening") {
+    // The walk: the Main shelf, each room and machine switched on for counting (Inventory → Places), then JT storage.
+    // A place's key is "@" + its id; its count lines are saved as loc "shelf" + place.
+    const countPlaces = orderedPlaces(placeList.filter((pl) => pl.active && pl.count));
+    const LOCS = ["shelf", ...countPlaces.map((pl) => `@${pl.id}`), "jt"];
+    const LOC = { shelf: countPlaces.length ? "Main shelf" : "Shelf", jt: "JT storage",
+      ...Object.fromEntries(countPlaces.map((pl) => [`@${pl.id}`, pl.name])) };
+    const keyOf = (l) => (l.loc === "shelf" && l.place ? `@${l.place}` : l.loc);
+    const spotOf = (k) => (k.startsWith("@") ? { loc: "shelf", place: k.slice(1) } : { loc: k, place: "" });
+    const each = (v) => Object.fromEntries(LOCS.map((k) => [k, v]));
     const newRow = (batch, expiry, found, both = false) => ({
-      batch, expiry, found, at: { shelf: both, jt: both }, counted: { shelf: "", jt: "" }, countedAt: { shelf: 0, jt: 0 },
+      batch, expiry, found, at: each(both), counted: each(""), countedAt: each(0),
     });
     // One item per product: untracked = one line; tracked = a line per batch held on the Shelf or in JT storage
     function makeItem(p, locs, extra = false) {
       let rows;
       if (p.tracked) {
         const m = new Map();
-        lots.filter((l) => l.productId === p.id && l.qty > 0 && LOCS.includes(l.loc)).forEach((l) => {
+        lots.filter((l) => l.productId === p.id && l.qty > 0 && LOCS.includes(keyOf(l))).forEach((l) => {
           const k = `${l.batch}|${l.expiry}`;
           const r = m.get(k) || newRow(l.batch, l.expiry, false);
-          r.at[l.loc] = true;
+          r.at[keyOf(l)] = true;
           m.set(k, r);
         });
         rows = [...m.values()].sort((a, b) => (a.expiry || "9999").localeCompare(b.expiry || "9999"));
       } else {
         rows = [newRow("", "", false, true)];
       }
-      return { p, locs, extra, rows, none: { shelf: "", jt: "" }, noneAt: { shelf: 0, jt: 0 }, note: "" };
+      return { p, locs, extra, rows, none: each(""), noneAt: each(0), note: "" };
     }
 
     const items = [];
     products.filter((p) => countDue(p)).forEach((p) => {
-      const locs = countLocs(p).filter((loc) => !done.has(`${p.id}|${loc}`));
+      // Counted on the Shelf: also in each room or machine that has some of it (so the whole Shelf is counted together)
+      const base = countLocs(p);
+      const held = base.includes("shelf")
+        ? new Set(lots.filter((l) => l.productId === p.id && l.qty > 0 && l.loc === "shelf" && l.place).map(keyOf)) : new Set();
+      const locs = LOCS.filter((k) => (base.includes(k) || held.has(k)) && !done.has(`${p.id}|${k}`));
       if (locs.length) items.push(makeItem(p, locs));
     });
     const kitRows = allKits.filter((k) => dueKitIds.has(k.productId) && !done.has(`kit|${k.id}`))
@@ -208,11 +224,12 @@ export async function mountStockCount(container, { param = "", staff = null } = 
     const openChecks = new Map();   // opened container id → "there" | "missing"
 
     // The clinic's walking order, per storage place
-    const order = { shelf: countOrder.shelf || [], jt: countOrder.jt || [], cats: countOrder.cats || {} };
+    const order = { shelf: countOrder.shelf || [], jt: countOrder.jt || [], cats: countOrder.cats || {},
+      ...Object.fromEntries(LOCS.filter((k) => k.startsWith("@")).map((k) => [k, countOrder[k] || []])) };
     const catKey = (loc, cat) => `${loc}__${cat}`;
     const ownCatOrder = (loc, cat) => !!cat && (order.cats[catKey(loc, cat)] || []).some((e) => e.p);
     // The walking order to use: the category's own (once arranged), otherwise the place's
-    const orderFor = (loc, cat) => (ownCatOrder(loc, cat) ? order.cats[catKey(loc, cat)] : order[loc]);
+    const orderFor = (loc, cat) => (ownCatOrder(loc, cat) ? order.cats[catKey(loc, cat)] : order[loc] || []);
     const hasOrder = (loc, cat = "") => orderFor(loc, cat).some((e) => e.p);
     const anyCatOrder = Object.values(order.cats).some((l) => l.some((e) => e.p));
     const st = {
@@ -236,7 +253,12 @@ export async function mountStockCount(container, { param = "", staff = null } = 
 
     /* ---------- The places: Shelf → JT storage → Injectors' kits ---------- */
     const PLACES = [
-      ["shelf", "Shelf", "Go to the Shelf and count each product. Type the number you see, then press Enter."],
+      ["shelf", LOC.shelf, countPlaces.length
+        ? "Start at the Main shelf. Only count what's on it: each room and machine has its own step."
+        : "Go to the Shelf and count each product. Type the number you see, then press Enter."],
+      ...countPlaces.map((pl) => [`@${pl.id}`, pl.name, pl.kind === "machine"
+        ? `Count the consumables kept with the ${pl.name}. Type the number you see, then press Enter.`
+        : `Go to ${pl.name} and count only what's kept there. Type the number you see, then press Enter.`]),
       ["jt", "JT storage", "Go to JT storage and count each product. For products that are also on the Shelf this is optional: leave the box empty to skip it."],
       ["kits", "Injectors' kits", "For each injector's kit: count the unopened ones, and check how much is left in the opened one."],
     ];
@@ -1174,10 +1196,10 @@ export async function mountStockCount(container, { param = "", staff = null } = 
       items.forEach((it) => it.locs.filter((loc) => locFilled(it, loc)).forEach((loc) => {
         // A batch typed in with "+ A batch that isn't listed" replaces the "none here" box
         if (noneAt(it, loc) && it.none[loc] !== "" && !foundAt(it, loc).length) {
-          lines.push({ productId: it.p.id, loc, batch: "", expiry: "", counted: it.none[loc], countedAt: it.noneAt[loc] || 0, note: it.note });
+          lines.push({ productId: it.p.id, ...spotOf(loc), batch: "", expiry: "", counted: it.none[loc], countedAt: it.noneAt[loc] || 0, note: it.note });
         }
         it.rows.filter((r) => (r.found || r.at[loc]) && r.counted[loc] !== "").forEach((r) => lines.push({
-          productId: it.p.id, loc, batch: r.batch, expiry: r.expiry, counted: r.counted[loc], countedAt: r.countedAt[loc] || 0, note: it.note,
+          productId: it.p.id, ...spotOf(loc), batch: r.batch, expiry: r.expiry, counted: r.counted[loc], countedAt: r.countedAt[loc] || 0, note: it.note,
         }));
       }));
       const readyKits = kitRows.filter(kitFilled);

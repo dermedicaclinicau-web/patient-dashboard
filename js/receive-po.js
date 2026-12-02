@@ -3,7 +3,7 @@
 //   #/inventory/receive/<poId> → docket photo, what arrived, where it went (Shelf | JT storage, batch, expiry)
 import {
   LOCATIONS, PO_STATUS, getPo, listPos, listProducts, listReceipts, receivePo, uploadDocket,
-  syncReceivedRequests, plural, unitPlural, locLabel, expiryState, batchName, PO_MAX_QTY,
+  syncReceivedRequests, plural, unitPlural, locLabel, expiryState, batchName, PO_MAX_QTY, getPlaces, orderedPlaces,
 } from "./inventory-api.js";
 import { can } from "./perms.js";
 import {
@@ -67,7 +67,8 @@ function zoomDocket(url) {
 // Each line's "where it went" is a list of rows: { batch, expiry, q: { shelf: n, jt: n } }
 const rowQty = (r) => LOCATIONS.reduce((a, o) => a + int(r.q[o.key]), 0);
 const sumOf = (s) => s.rows.reduce((a, r) => a + rowQty(r), 0);
-const newRow = (loc, n) => ({ batch: "", expiry: "", q: Object.fromEntries(LOCATIONS.map((o) => [o.key, o.key === loc ? n : 0])) });
+// place: where the Shelf part goes ("" = the Main shelf, or a room or machine)
+const newRow = (loc, n, place = "") => ({ batch: "", expiry: "", place, q: Object.fromEntries(LOCATIONS.map((o) => [o.key, o.key === loc ? n : 0])) });
 // One row: the storage it was ordered for takes whatever the others don't
 function balance(r, keep, need) {
   const others = LOCATIONS.filter((o) => o.key !== keep).reduce((a, o) => a + int(r.q[o.key]), 0);
@@ -76,7 +77,7 @@ function balance(r, keep, need) {
 }
 // The rows as the splits receivePo expects (empty boxes left out)
 const toSplits = (s) => s.rows.flatMap((r) => LOCATIONS.filter((o) => int(r.q[o.key]) > 0)
-  .map((o) => ({ loc: o.key, batch: r.batch, expiry: r.expiry, qty: int(r.q[o.key]) })));
+  .map((o) => ({ loc: o.key, place: o.key === "shelf" ? r.place || "" : "", batch: r.batch, expiry: r.expiry, qty: int(r.q[o.key]) })));
 
 // The ordering team goes back to the purchase order; everyone else back to the list of deliveries
 const canOrders = () => can("inventory.order") || can("inventory.manage");
@@ -114,6 +115,12 @@ export async function mountReceivePo(root, poId, staff, opts = {}) {
   const back = canOrders() ? `#/inventory/po/${encodeURIComponent(po.id)}` : "#/inventory/receive";
   const open = ["sent", "part"].includes(po.status);
   const prod = new Map(products.map((p) => [p.id, p]));
+  // Rooms and machines: Shelf stock can be put straight there (Inventory → Places)
+  const places = orderedPlaces((await getPlaces().catch(() => [])).filter((x) => x.active));
+  const placeHome = (l) => { const h = (prod.get(l.productId) || {}).homePlace || ""; return places.some((x) => x.id === h) ? h : ""; };
+  const placeSel = (r) => `<label class="rcv-place"><span>Shelf stock goes to</span>
+    <select data-f="place" aria-label="Where on the Shelf"><option value="">Main shelf</option>${places.map((x) =>
+      `<option value="${esc(x.id)}"${x.id === r.place ? " selected" : ""}>${esc(x.name)}</option>`).join("")}</select></label>`;
   const tracked = (l) => !!(prod.get(l.productId) || {}).tracked;
   const home = (l) => (LOCATIONS.some((o) => o.key === l.loc) ? l.loc : LOCATIONS[0].key);
   const state = new Map(po.lines.map((l) => [l.key, { arrived: 0, rows: [] }]));
@@ -299,6 +306,7 @@ export async function mountReceivePo(root, poId, staff, opts = {}) {
             min="0" step="1" inputmode="numeric" value="${int(r.q[o.key])}" aria-label="${esc(o.label)}" />`).join("")}
         ${s.rows.length > 1 ? `<button type="button" class="rcv-x" data-act="rm" aria-label="Remove this row" title="Remove">×</button>` : "<span></span>"}
         <span class="rcv-exp" data-role="exp"></span>
+        ${places.length && l.productId ? placeSel(r) : ""}
       </div>`).join("")}
       ${tr ? `<button type="button" class="rcv-link" data-act="add">+ Another ${esc(bn.toLowerCase())}</button>` : ""}
     </div>`;
@@ -413,7 +421,7 @@ export async function mountReceivePo(root, poId, staff, opts = {}) {
     s.arrived = Math.max(0, Math.min(PO_MAX_QTY, n));   // the same limit as ordering
     const need = s.arrived * l.packSize;
     if (!s.arrived) s.rows = [];
-    else if (!s.rows.length) s.rows = [newRow(home(l), need)];
+    else if (!s.rows.length) s.rows = [newRow(home(l), need, placeHome(l))];
     else if (s.rows.length === 1) balance(s.rows[0], home(l), need);
     const inp = cardOf(l).querySelector('[data-f="arrived"]');
     // Typed over the limit: the box shows the number actually used, so it never disagrees with the check
@@ -493,7 +501,7 @@ export async function mountReceivePo(root, poId, staff, opts = {}) {
     else if (act === "plus") setArrived(l, s.arrived + 1);
     else if (act === "minus") setArrived(l, s.arrived - 1);
     else if (act === "add") {
-      s.rows.push(newRow(home(l), Math.max(0, s.arrived * l.packSize - sumOf(s))));
+      s.rows.push(newRow(home(l), Math.max(0, s.arrived * l.packSize - sumOf(s)), placeHome(l)));
       drawSplits(l);
       const rows = cardOf(l).querySelectorAll('[data-f="batch"]');
       if (rows.length) rows[rows.length - 1].focus();

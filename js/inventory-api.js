@@ -36,8 +36,70 @@ export const MOVE_TYPES = {
   undo: "Undone",
   return: "Returned by a patient",
   "supplier-return": "Returned to supplier",
+  "place-move": "Moved between places",
 };
 export const EXPIRY_SOON_DAYS = 60;
+
+/* ===================== Places on the Shelf: rooms and machines ===================== */
+// The Shelf total is everything in the clinic: the Main shelf plus every room and machine. A batch kept in a place has the
+// place on the end of its id (…__@room-3), so code that reads batches by id always finds the right one.
+export const MAIN_SHELF = "Main shelf";
+export const PLACE_KINDS = { room: "Treatment room", machine: "Machine", facility: "Facility", retail: "Retail display" };
+const PLACE_ID_RE = /^[a-z0-9-]{1,40}$/;
+const placeSlug = (s) => String(s || "").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 34);
+const DEFAULT_PLACES = [
+  ...Array.from({ length: 8 }, (_, i) => ({ id: `room-${i + 1}`, name: `Room ${i + 1}`, kind: "room" })),
+  { id: "wc-patient", name: "Toilet (Patient)", kind: "facility", count: false },
+  { id: "wc-staff", name: "Toilet (Staff)", kind: "facility", count: false },
+  { id: "waiting", name: "Waiting Room", kind: "facility", count: false },
+  { id: "frontdesk", name: "Frontdesk", kind: "retail", count: false },
+  ...["Clear complexion laser Spectra", "Cryo Machine", "DermaGlow/OPL Icon", "Dr Pen Machine (MesoGlow)", "eSkin tight Machine",
+    "Firming Device", "Laser Facial- Byonik", "Refresh Microneedling Machine", "Ulthera"]
+    .map((name) => ({ id: `m-${placeSlug(name)}`, name, kind: "machine" })),
+];
+function cleanPlace(x = {}) {
+  const kind = PLACE_KINDS[x.kind] ? x.kind : "room";
+  return {
+    id: String(x.id || ""), name: String(x.name ?? "").trim().slice(0, 60) || "Place", kind,
+    room: kind === "machine" && PLACE_ID_RE.test(x.room || "") ? x.room : "",
+    active: x.active !== false, count: x.count !== false, sales: kind === "retail" && x.sales === true,
+  };
+}
+// Inventory → Places. Never saved yet: the starting list.
+export async function getPlaces() {
+  const s = await getDoc(doc(db, "inv_settings", "places"));
+  const list = s.exists() && Array.isArray(s.data().list) ? s.data().list : DEFAULT_PLACES;
+  return list.map(cleanPlace).filter((p) => PLACE_ID_RE.test(p.id));
+}
+export async function savePlaces(list, staff) {
+  const seen = new Set();
+  const clean = (Array.isArray(list) ? list : []).map(cleanPlace)
+    .filter((p) => PLACE_ID_RE.test(p.id) && !seen.has(p.id) && seen.add(p.id)).slice(0, 60);
+  await setDoc(doc(db, "inv_settings", "places"), { list: clean, ...stamp(staff) });
+}
+// A new place's id: from its name, never the same as another. Renaming later never changes it.
+export function newPlaceId(name, list = []) {
+  const base = placeSlug(name) || "place";
+  let id = base;
+  for (let n = 2; list.some((p) => p.id === id); n++) id = `${base}-${n}`;
+  return id;
+}
+// Rooms and other places in their order, each room followed by its machines
+export function orderedPlaces(places) {
+  const machines = places.filter((p) => p.kind === "machine");
+  const out = [];
+  places.filter((p) => p.kind !== "machine").forEach((p) => {
+    out.push(p);
+    machines.filter((m) => m.room === p.id).forEach((m) => out.push(m));
+  });
+  return out.concat(machines.filter((m) => !out.includes(m)));
+}
+export const placeName = (places, id) => (!id ? MAIN_SHELF : ((places || []).find((p) => p.id === id) || { name: "Another place" }).name);
+// The place on the end of a batch id, or ""
+export const placeOfId = (id) => { const m = /__@([a-z0-9-]{1,40})$/.exec(String(id || "")); return m ? m[1] : ""; };
+// How much of a product is kept in places. An untracked product's Main shelf is the Shelf total less this.
+export const placedQty = (lots, productId) => (lots || [])
+  .filter((l) => l.productId === productId && l.loc === "shelf" && l.place).reduce((a, l) => a + (Number(l.qty) || 0), 0);
 
 export const catLabel = (k) => (INV_CATEGORIES.find((c) => c.key === k) || { label: "Other" }).label;
 export const locLabel = (k) => (k === "kit" ? "Kit" : (LOCATIONS.find((l) => l.key === k) || { label: k }).label);
@@ -254,6 +316,7 @@ export function cleanProduct(p = {}) {
     notes: clip(p.notes, 1000),
     shelfPos: clip(p.shelfPos, 30),
     jtPos: clip(p.jtPos, 30),
+    homePlace: /^[a-z0-9-]{1,40}$/.test(p.homePlace || "") ? p.homePlace : "",
     active: p.active !== false,
   };
 }
@@ -303,6 +366,9 @@ export async function setTracking(product, on, splits, staff) {
   const pRef = doc(db, "inv_products", product.id);
   const plainId = (loc) => lotId(product.id, loc, "", "");
   const label = batchName(product).toLowerCase();
+  if (on && placedQty(await listLotsForProduct(product.id), product.id) > 0) {
+    throw new Error("Some of it is kept in rooms or machines. Move it back to the Main shelf first, then turn this on.");
+  }
 
   const want = new Map();
   let ids;
@@ -402,11 +468,12 @@ export async function correctLot(product, lot, { batch, expiry, both = true }, s
   const by = who(staff);
   const byUid = uid();
   const pRef = doc(db, "inv_products", product.id);
-  const pairs = (both ? ["shelf", "jt"] : [lot.loc]).map((loc) => ({
-    loc,
-    fromRef: doc(db, "inv_lots", lotId(product.id, loc, lot.batch, lot.expiry)),
-    toRef: doc(db, "inv_lots", lotId(product.id, loc, nb, ne)),
-  }));
+  // A batch in a room or machine is corrected there (the same batch in the other storage, on its Main shelf / JT storage)
+  const pairs = (both ? ["shelf", "jt"] : [lot.loc]).map((loc) => {
+    const pl = loc === lot.loc ? lot.place || "" : "";
+    return { loc, fromRef: doc(db, "inv_lots", lotId(product.id, loc, lot.batch, lot.expiry, pl)),
+      toRef: doc(db, "inv_lots", lotId(product.id, loc, nb, ne, pl)) };
+  });
 
   await runTransaction(db, async (tx) => {
     // ---- Reads ----
@@ -452,14 +519,18 @@ export async function correctLot(product, lot, { batch, expiry, both = true }, s
 const slug = (s) => String(s || "").trim().toUpperCase().replace(/[^A-Z0-9-]+/g, "_").slice(0, 40);
 
 // One document per product + storage + batch + expiry (untracked products: one per storage)
-export function lotId(productId, loc, batch, expiry) {
-  return [productId, loc, slug(batch) || "-", KEY_RE.test(expiry || "") ? expiry : "-"].join("__");
+// place (Shelf only): a room or machine. The Main shelf keeps the ids it always had.
+export function lotId(productId, loc, batch, expiry, place = "") {
+  const id = [productId, loc, slug(batch) || "-", KEY_RE.test(expiry || "") ? expiry : "-"].join("__");
+  return loc === "shelf" && PLACE_ID_RE.test(place || "") ? `${id}__@${place}` : id;
 }
 
 function normaliseLot(d) {
   const x = d.data() || {};
+  const loc = String(x.loc || "shelf");
   return {
-    id: d.id, productId: String(x.productId || ""), loc: String(x.loc || "shelf"),
+    id: d.id, productId: String(x.productId || ""), loc,
+    place: loc === "shelf" ? String(x.place || placeOfId(d.id)) : "",
     batch: String(x.batch || ""), expiry: String(x.expiry || ""), qty: Number(x.qty) || 0,
   };
 }
@@ -528,6 +599,7 @@ export async function applyStock(product, { type, ops, reason = "", note = "", d
   const lines = (ops || [])
     .map((o) => ({
       loc: LOCATIONS.some((l) => l.key === o.loc) ? o.loc : "shelf",
+      place: o.loc !== "jt" && PLACE_ID_RE.test(o.place || "") ? o.place : "",
       batch: product.tracked ? clip(o.batch, 40) : "",
       expiry: product.tracked && KEY_RE.test(o.expiry || "") ? o.expiry : "",
       delta: Math.round(Number(o.delta)) || 0,
@@ -539,7 +611,7 @@ export async function applyStock(product, { type, ops, reason = "", note = "", d
   }
 
   const pRef = doc(db, "inv_products", product.id);
-  const refs = lines.map((l) => doc(db, "inv_lots", lotId(product.id, l.loc, l.batch, l.expiry)));
+  const refs = lines.map((l) => doc(db, "inv_lots", lotId(product.id, l.loc, l.batch, l.expiry, l.place)));
   const mRef = doc(collection(db, "inv_moves"));
 
   await runTransaction(db, async (tx) => {
@@ -568,7 +640,7 @@ export async function applyStock(product, { type, ops, reason = "", note = "", d
       }
       stock[line.loc] = Math.max(0, stock[line.loc] + delta);
       tx.set(ref, {
-        productId: product.id, loc: line.loc, batch: line.batch, expiry: line.expiry, qty: next,
+        productId: product.id, loc: line.loc, place: line.place, batch: line.batch, expiry: line.expiry, qty: next,
         updatedAt: serverTimestamp(), ...(snap.exists() ? {} : { createdAt: serverTimestamp() }),
       }, { merge: true });
     });
@@ -1247,6 +1319,7 @@ export async function receivePo(poId, receipt, staff) {
   const cleanSplits = (list, fallback) => (Array.isArray(list) ? list : [])
     .map((s) => ({
       loc: LOCATIONS.some((x) => x.key === s.loc) ? s.loc : fallback,
+      place: s.loc === "shelf" && PLACE_ID_RE.test(s.place || "") ? s.place : "",
       batch: clip(s.batch, 40),
       expiry: KEY_RE.test(s.expiry || "") ? s.expiry : "",
       qty: Math.max(0, parseInt(s.qty, 10) || 0),
@@ -1343,13 +1416,13 @@ export async function receivePo(poId, receipt, staff) {
     const lots = new Map();
     for (const w of puts) {
       for (const s of w.splits) {
-        const id = lotId(w.productId, s.loc, s.batch, s.expiry);
+        const id = lotId(w.productId, s.loc, s.batch, s.expiry, s.place);
         if (!lots.has(id)) {
           const ref = doc(db, "inv_lots", id);
           const snap = await tx.get(ref);
           lots.set(id, {
             ref, exists: snap.exists(), have: snap.exists() ? Number(snap.data().qty) || 0 : 0,
-            productId: w.productId, loc: s.loc, batch: s.batch, expiry: s.expiry, delta: 0,
+            productId: w.productId, loc: s.loc, place: s.place || "", batch: s.batch, expiry: s.expiry, delta: 0,
           });
         }
         lots.get(id).delta += s.qty;
@@ -1358,7 +1431,7 @@ export async function receivePo(poId, receipt, staff) {
 
     // ---- Writes ----
     lots.forEach((l) => tx.set(l.ref, {
-      productId: l.productId, loc: l.loc, batch: l.batch, expiry: l.expiry, qty: l.have + l.delta,
+      productId: l.productId, loc: l.loc, place: l.place, batch: l.batch, expiry: l.expiry, qty: l.have + l.delta,
       updatedAt: serverTimestamp(), ...(l.exists ? {} : { createdAt: serverTimestamp() }),
     }, { merge: true }));
 
@@ -1373,7 +1446,7 @@ export async function receivePo(poId, receipt, staff) {
       if (!p || !w.splits.length) return;
       tx.set(doc(collection(db, "inv_moves")), {
         type: "receive", productId: p.id, productName: p.name, unit: p.stockUnit,
-        lines: w.splits.map((s) => ({ loc: s.loc, batch: s.batch, expiry: s.expiry, delta: s.qty })),
+        lines: w.splits.map((s) => ({ loc: s.loc, place: s.place || "", batch: s.batch, expiry: s.expiry, delta: s.qty })),
         reason: "Delivery", note: docketNo ? `Docket ${docketNo}` : "", ref: po.number, poId,
         by, byUid, at: serverTimestamp(),
       });
@@ -1381,7 +1454,7 @@ export async function receivePo(poId, receipt, staff) {
     extraWork.forEach((x) => {
       tx.set(doc(collection(db, "inv_moves")), {
         type: "receive", productId: x.productId, productName: x.name, unit: x.unit,
-        lines: x.splits.map((s) => ({ loc: s.loc, batch: s.batch, expiry: s.expiry, delta: s.qty })),
+        lines: x.splits.map((s) => ({ loc: s.loc, place: s.place || "", batch: s.batch, expiry: s.expiry, delta: s.qty })),
         reason: "Delivery: extra, not ordered",
         note: [docketNo && `Docket ${docketNo}`, x.text && `Docket line: ${x.text}`].filter(Boolean).join(" · ").slice(0, 500),
         ref: po.number, poId, extra: true, by, byUid, at: serverTimestamp(),
@@ -2008,7 +2081,7 @@ export async function consumeInTx(tx, { submissionId, lines, patientId, patientN
     const rows = l.kind === "vial" ? vialLine(l) : l.rows.map((r) => {
       if (l.kind === "shared") return sharedRow(l, r);
       const want = l.kind === "kit" ? round1(r.amount) : Math.max(0, Math.round(Number(r.amount) || 0));
-      let taken = 0, from = l.kind === "kit" ? "kit" : (l.loc === "jt" ? "jt" : "shelf");
+      let taken = 0, place = "", from = l.kind === "kit" ? "kit" : (l.loc === "jt" ? "jt" : "shelf");
       if (l.kind === "kit") {
         const snap = r.ref ? kitSnaps.get(r.ref) : null;
         if (snap && snap.exists() && snap.data().staffUid === (l.kitUid || me)) {
@@ -2027,6 +2100,7 @@ export async function consumeInTx(tx, { submissionId, lines, patientId, patientN
           taken = Math.min(want, s.qty);
           s.qty -= taken;
           from = s.loc;
+          place = placeOfId(r.ref);
           lots.set(r.ref, s);
         }
       }
@@ -2034,7 +2108,7 @@ export async function consumeInTx(tx, { submissionId, lines, patientId, patientN
       // One syringe per patient: whatever is left in the syringes opened is wastage
       const per = Number(l.dosePer) || 0;
       const waste = l.kind !== "kit" && per && dose ? Math.max(0, r2(want * per - dose)) : 0;
-      return { ref: r.ref || "", batch: clip(r.batch, 40), expiry: KEY_RE.test(r.expiry || "") ? r.expiry : "", amount: want, taken, from, dose, waste };
+      return { ref: r.ref || "", batch: clip(r.batch, 40), expiry: KEY_RE.test(r.expiry || "") ? r.expiry : "", amount: want, taken, from, place, dose, waste };
     });
     const total = round1(rows.reduce((a, r) => a + r.amount, 0));
     const short = round1(rows.reduce((a, r) => a + (r.amount - r.taken), 0));
@@ -2110,7 +2184,7 @@ export async function consumeInTx(tx, { submissionId, lines, patientId, patientN
       ...late,
       ...(l.kitUid && l.kitUid !== me ? { staffUid: l.kitUid } : {}),
       type: l.kind === "kit" ? "kit-use" : "use", productId: l.productId, productName: l.name, unit: l.unit,
-      lines: moved.map((r) => ({ loc: r.from, batch: r.batch, expiry: r.expiry, delta: -r.taken })),
+      lines: moved.map((r) => ({ loc: r.from, place: r.place || "", batch: r.batch, expiry: r.expiry, delta: -r.taken })),
       reason: "Treatment", note: [`${patientName} · ${formName}`,
         l.doseUnit && l.kind !== "kit" ? `${l.doseTotal} ${l.doseUnit} given` : "",
         l.waste ? `${l.waste} ${l.doseUnit} discarded` : ""].filter(Boolean).join(" · ").slice(0, 500),
@@ -2208,7 +2282,7 @@ function cleanOrderList(list) {
 }
 
 // Category orders: cats["shelf__retail"] = [...] (used when that category is picked at the count)
-const ORDER_CAT_RE = /^(shelf|jt)__[a-z]+$/;
+const ORDER_CAT_RE = /^(shelf|jt|@[a-z0-9-]{1,40})__[a-z]+$/;
 
 export async function getCountOrder() {
   const s = await getDoc(doc(db, "inv_settings", "count_order"));
@@ -2217,12 +2291,15 @@ export async function getCountOrder() {
   Object.entries(d.cats && typeof d.cats === "object" ? d.cats : {}).forEach(([k, v]) => {
     if (ORDER_CAT_RE.test(k)) cats[k] = cleanOrderList(v);
   });
-  return { shelf: cleanOrderList(d.shelf), jt: cleanOrderList(d.jt), cats, by: String(d.updatedBy || ""), at: toDate(d.updatedAt) };
+  // Rooms and machines: "@room-3": [...]
+  const places = {};
+  Object.entries(d).forEach(([k, v]) => { if (/^@[a-z0-9-]{1,40}$/.test(k)) places[k] = cleanOrderList(v); });
+  return { shelf: cleanOrderList(d.shelf), jt: cleanOrderList(d.jt), ...places, cats, by: String(d.updatedBy || ""), at: toDate(d.updatedAt) };
 }
 
 // cat: save it as that category's own order (an empty list goes back to the place's order)
 export async function saveCountOrder(loc, list, staff, cat = "") {
-  if (!["shelf", "jt"].includes(loc)) throw new Error("Choose the Shelf or JT storage.");
+  if (!/^(shelf|jt|@[a-z0-9-]{1,40})$/.test(loc)) throw new Error("Choose where this order is for.");
   if (cat && !INV_CATEGORIES.some((c) => c.key === cat)) throw new Error("Unknown category.");
   const data = cat ? { cats: { [`${loc}__${cat}`]: cleanOrderList(list) } } : { [loc]: cleanOrderList(list) };
   await setDoc(doc(db, "inv_settings", "count_order"), { ...data, ...stamp(staff) }, { merge: true });
@@ -2301,11 +2378,12 @@ export async function saveCount({ kind, lines, note = "" }, staff) {
       const p = products.get(l.productId);
       if (!p) return;
       const loc = l.loc === "jt" ? "jt" : "shelf";
+      const place = loc === "shelf" && PLACE_ID_RE.test(l.place || "") ? l.place : "";
       const batch = p.tracked ? clip(l.batch, 40) : "";
       const expiry = p.tracked && KEY_RE.test(l.expiry || "") ? l.expiry : "";
-      const ref = lotId(p.id, loc, batch, expiry);
+      const ref = lotId(p.id, loc, batch, expiry, place);
       const t = Number(l.countedAt) || 0;
-      const a = agg.get(ref) || { p, loc, batch, expiry, counted: 0, countedAt: 0, note: "" };
+      const a = agg.get(ref) || { p, loc, place, batch, expiry, counted: 0, countedAt: 0, note: "" };
       a.counted += Math.max(0, parseInt(l.counted, 10) || 0);
       a.countedAt = Math.max(a.countedAt, t > 0 && t <= latest ? t : 0);
       if (!a.note && l.note) a.note = clip(l.note, 300);
@@ -2323,16 +2401,19 @@ export async function saveCount({ kind, lines, note = "" }, staff) {
       .filter((m) => m.productId === a.p.id && m.at && m.at.getTime() > a.countedAt
         && !(m.effectiveDate && m.effectiveDate < dayKey()))
       .reduce((s, m) => s + (m.lines || [])
-        .filter((x) => x.loc === a.loc && (!a.p.tracked || ((x.batch || "") === a.batch && (x.expiry || "") === a.expiry)))
+        .filter((x) => x.loc === a.loc && (x.place || "") === a.place
+          && (!a.p.tracked || ((x.batch || "") === a.batch && (x.expiry || "") === a.expiry)))
         .reduce((t, x) => t + (Number(x.delta) || 0), 0), 0));
 
     agg.forEach((a, ref) => {
-      const now = a.p.tracked ? ((lotById.get(ref) || {}).qty || 0) : (a.p.stock[a.loc] || 0);
+      // A batch, or a place: its own number. An untracked Main shelf: the Shelf total less what's in the places.
+      const now = a.p.tracked || a.place ? ((lotById.get(ref) || {}).qty || 0)
+        : Math.max(0, (a.p.stock[a.loc] || 0) - (a.loc === "shelf" ? placedQty(lots, a.p.id) : 0));
       const moved = movedSince(a);
       const system = Math.max(0, now - moved);
       const variance = a.counted - system;
       out.push({
-        productId: a.p.id, productName: a.p.name, loc: a.loc, ref, batch: a.batch, expiry: a.expiry,
+        productId: a.p.id, productName: a.p.name, loc: a.loc, place: a.place, ref, batch: a.batch, expiry: a.expiry,
         batchLabel: a.p.batchLabel || "Batch", unit: a.p.stockUnit, system, counted: a.counted, variance,
         systemNow: now, movedSince: moved, countedAt: a.countedAt ? new Date(a.countedAt).toISOString() : "",
         status: !variance ? "ok" : needsInvestigation(a.p, variance) ? "investigating" : "open", note: "", countNote: a.note,
@@ -2353,7 +2434,7 @@ export async function saveCount({ kind, lines, note = "" }, staff) {
     l.investigationId = iRef.id;
     opened.push(iRef.id);
     batch.set(iRef, {
-      countId: cRef.id, line: i, productId: l.productId, productName: l.productName, loc: l.loc, ref: l.ref,
+      countId: cRef.id, line: i, productId: l.productId, productName: l.productName, loc: l.loc, place: l.place || "", ref: l.ref,
       batch: l.batch, expiry: l.expiry, batchLabel: l.batchLabel || "Batch", unit: l.unit,
       digital: l.system, counted: l.counted, variance: l.variance, countNote: l.countNote || "", dateKey: dayKey(),
       status: "recount", aloneApproved: false,
@@ -2440,7 +2521,7 @@ export async function resolveCountLine(countId, index, { action, note = "" }, st
         const s = p.stock || {};
         const stock = { shelf: Number(s.shelf) || 0, jt: Number(s.jt) || 0 };
         const lotHave = lSnap.exists() ? Number(lSnap.data().qty) || 0 : 0;
-        const have = p.tracked === true ? lotHave : stock[loc];
+        const have = p.tracked === true || l.place ? lotHave : stock[loc];
         if (have + diff < 0) {
           throw new Error(`Stock has been used since this count: only ${have} left in ${locLabel(loc)}, so ${-diff} can't be removed. Do a fresh count instead.`);
         }
@@ -2452,7 +2533,7 @@ export async function resolveCountLine(countId, index, { action, note = "" }, st
         tx.update(pRef, { stock, stockAt: serverTimestamp() });
         logMove(tx, staff, {
           type: "count", productId: l.productId, productName: l.productName, unit: l.unit,
-          lines: [{ loc, batch: l.batch || "", expiry: l.expiry || "", delta: diff }],
+          lines: [{ loc, place: l.place || "", batch: l.batch || "", expiry: l.expiry || "", delta: diff }],
           reason: "Count difference accepted", note: text, ref: countId,
         });
       }
@@ -2492,7 +2573,8 @@ export async function countFixPlan(productId, countId, loc) {
     .filter(({ l }) => l.productId === productId && l.loc === place);
   if (!base.length) throw new Error("That count doesn't include this product any more.");
 
-  const sameLot = (x, l) => !product.tracked || ((x.batch || "") === (l.batch || "") && (x.expiry || "") === (l.expiry || ""));
+  const sameLot = (x, l) => (x.place || "") === (l.place || "")
+    && (!product.tracked || ((x.batch || "") === (l.batch || "") && (x.expiry || "") === (l.expiry || "")));
   const onPlace = (m, test) => (m.lines || []).filter((x) => x.loc === place && test(x))
     .reduce((a, x) => a + (Number(x.delta) || 0), 0);
   const after = moves.filter((m) => countAt && m.at && m.at > countAt).sort((a, b) => a.at - b.at);
@@ -2505,10 +2587,11 @@ export async function countFixPlan(productId, countId, loc) {
     const counted = Number(l.counted) || 0;
     const lot = lots.find((x) => x.id === l.ref);
     return {
-      index, ref: String(l.ref || ""), batch: String(l.batch || ""), expiry: String(l.expiry || ""),
+      index, ref: String(l.ref || ""), place: String(l.place || ""), batch: String(l.batch || ""), expiry: String(l.expiry || ""),
       status: String(l.status || ""), investigationId: String(l.investigationId || ""),
       counted, system: Number(l.system) || 0, since, should: Math.max(0, counted + since),
-      digital: product.tracked ? (lot ? lot.qty : 0) : product.stock[place],
+      digital: product.tracked || l.place ? (lot ? lot.qty : 0)
+        : Math.max(0, product.stock[place] - (place === "shelf" ? placedQty(lots, productId) : 0)),
     };
   });
   const anyLot = (x) => lines.some((l) => sameLot(x, l));
@@ -2563,7 +2646,7 @@ export async function fixCountDifference(plan, { action, note = "" }, staff) {
   let changed = 0;
   if (action === "set") {
     const targets = plan.lines.filter((l) => l.should !== l.digital)
-      .map((l) => ({ loc: plan.loc, batch: l.batch, expiry: l.expiry, qty: l.should }));
+      .map((l) => ({ loc: plan.loc, place: l.place || "", batch: l.batch, expiry: l.expiry, qty: l.should }));
     if (targets.length) {
       changed = await setStartingStock(plan.product, targets, staff, {
         type: "count", reason: "Count difference fixed",
@@ -2667,7 +2750,7 @@ async function baselineProduct(list, key, staff, applied) {
       const k = `${x.countId}:${x.index}`;
       if (m.exists()) { applied.set(k, Number(m.data().applied) || 0); return; } // done on an earlier run
       const lotHave = l.exists() ? Number(l.data().qty) || 0 : 0;
-      const have = pd.tracked === true ? lotHave : stock[x.loc];
+      const have = pd.tracked === true || x.line.place ? lotHave : stock[x.loc];
       const delta = Math.max(-have, x.diff); // never below zero
       stock[x.loc] = Math.max(0, stock[x.loc] + delta);
       tx.set(lRef, {
@@ -2676,7 +2759,7 @@ async function baselineProduct(list, key, staff, applied) {
       }, { merge: true });
       tx.set(mRef, {
         type: "baseline", productId: p.id, productName: String(pd.name || p.name), unit: String(pd.stockUnit || p.stockUnit),
-        lines: [{ loc: x.loc, batch: x.line.batch || "", expiry: x.line.expiry || "", delta }],
+        lines: [{ loc: x.loc, place: x.line.place || "", batch: x.line.batch || "", expiry: x.line.expiry || "", delta }],
         reason: "Starting stock set", ref: x.countId, applied: delta,
         note: [`Counted ${x.line.counted} on ${key}`, delta !== x.diff ? `only ${-delta} could be taken off` : ""].filter(Boolean).join(" · "),
         by, byUid: me, at: serverTimestamp(),
@@ -2830,9 +2913,13 @@ export async function setStartingStock(product, targets, staff, { type = "baseli
     if (product.tracked && (!batch || !expiry)) {
       throw new Error(`${product.name}: each ${batchName(product).toLowerCase()} needs its number and expiry date.`);
     }
-    want.set(lotId(product.id, loc, batch, expiry), { loc, batch, expiry, qty });
+    // place given (even ""): that exact spot. Not given: the storage's whole total, with any difference on the Main shelf.
+    const exact = t.place !== undefined && t.place !== null;
+    const place = exact && loc === "shelf" && PLACE_ID_RE.test(t.place || "") ? t.place : "";
+    want.set(lotId(product.id, loc, batch, expiry, place), { loc, batch, expiry, qty, place, exact });
   });
   if (!want.size) return 0;
+  const placed = product.tracked ? 0 : placedQty(await listLotsForProduct(product.id), product.id);
 
   const pRef = doc(db, "inv_products", product.id);
   let changed = 0;
@@ -2852,15 +2939,20 @@ export async function setStartingStock(product, targets, staff, { type = "baseli
     want.forEach((w, id) => {
       const snap = snaps.get(id);
       const lotHave = snap.exists() ? Number(snap.data().qty) || 0 : 0;
-      const have = tracked ? lotHave : stock[w.loc];
+      const have = tracked || w.place ? lotHave
+        : w.exact ? Math.max(0, stock[w.loc] - (w.loc === "shelf" ? placed : 0)) : stock[w.loc];
       const delta = w.qty - have;
       if (!delta) return;
+      if (!tracked && !w.place && lotHave + delta < 0) {
+        throw new Error(`${product.name}: some of it is kept in rooms or machines. Count it by place instead.`);
+      }
       stock[w.loc] = Math.max(0, stock[w.loc] + delta);
       tx.set(snap.ref, {
-        productId: product.id, loc: w.loc, batch: w.batch, expiry: w.expiry, qty: w.qty,
+        productId: product.id, loc: w.loc, place: w.place, batch: w.batch, expiry: w.expiry,
+        qty: tracked || w.place ? w.qty : lotHave + delta,
         updatedAt: serverTimestamp(), ...(snap.exists() ? {} : { createdAt: serverTimestamp() }),
       }, { merge: true });
-      lines.push({ loc: w.loc, batch: w.batch, expiry: w.expiry, delta });
+      lines.push({ loc: w.loc, place: w.place, batch: w.batch, expiry: w.expiry, delta });
     });
     changed = lines.length;
     if (!lines.length) return;
@@ -3012,7 +3104,7 @@ export async function correctUsage(id, changes, reason, staff) {
         if (!kitSnaps.has(w.ref)) kitSnaps.set(w.ref, await tx.get(doc(db, "inv_kits", w.ref)));
       } else {
         w.loc = w.r.from === "jt" ? "jt" : "shelf";
-        w.ref = lotId(pid, w.loc, w.r.batch, w.r.expiry);
+        w.ref = lotId(pid, w.loc, w.r.batch, w.r.expiry, w.r.place || "");
         if (!lotSnaps.has(w.ref)) lotSnaps.set(w.ref, await tx.get(doc(db, "inv_lots", w.ref)));
       }
     }
@@ -3158,7 +3250,7 @@ async function giveBackReads(tx, u, lines) {
         items.push({ l, r, n, ref, snap: await tx.get(ref), kitOwner });
       } else if (l.kind === "storage") {
         const loc = r.from === "jt" ? "jt" : "shelf";
-        const ref = doc(db, "inv_lots", lotId(l.productId, loc, r.batch, r.expiry));
+        const ref = doc(db, "inv_lots", lotId(l.productId, loc, r.batch, r.expiry, r.place || ""));
         items.push({ l, r, n, ref, snap: await tx.get(ref), loc });
         if (!prods.has(l.productId)) prods.set(l.productId, await tx.get(doc(db, "inv_products", l.productId)));
       }
@@ -3388,7 +3480,7 @@ export async function setUsageBatch(id, li, ri, to, reason, staff) {
     const oldRef = !giveBack ? null
       : kit ? doc(db, "inv_kits", kitId(oldOwner, l.productId, oldBatch, oldExp))
       : vial ? doc(db, "inv_open", oldOpen)
-      : doc(db, "inv_lots", lotId(l.productId, oldLoc, oldBatch, oldExp));
+      : doc(db, "inv_lots", lotId(l.productId, oldLoc, oldBatch, oldExp, r.place || ""));
     const oldSnap = !oldRef ? null : (newRef && oldRef.id === newRef.id) ? newSnap : await tx.get(oldRef);
 
     // ---- Work it out ----
@@ -3493,7 +3585,8 @@ export async function setUsageBatch(id, li, ri, to, reason, staff) {
         note: `${who2}${vial ? ` · ${took} ${unit} from the opened vial ${nb} in ${locLabel(nloc)}` : ""} · ${why}`.slice(0, 500),
       });
     }
-    Object.assign(r, { batch: nb, expiry: ne, from: nloc, taken: newTaken, ...(vial && !typed ? { openId: newRef.id } : {}) });
+    Object.assign(r, { batch: nb, expiry: ne, from: nloc, taken: newTaken,
+      place: !typed && !kit && !vial ? placeOfId(newRef.id) : r.place || "", ...(vial && !typed ? { openId: newRef.id } : {}) });
     if (kit) { if (newOwner && newOwner !== String(u.byUid || "")) l.kitUid = newOwner; else delete l.kitUid; }
     l.short = num(l.rows.reduce((a, x) => a + Math.max(0, (Number(x.amount) || 0) - (Number(x.taken) || 0)), 0));
     const stillShort = num(amount - newTaken);
@@ -3707,6 +3800,10 @@ export async function saveRecount(id, counted, staff) {
   const iRef = doc(db, "inv_investigations", id);
   let result = null;
   let inv = null;
+  // An untracked Main shelf: the Shelf total less what's in the places
+  const pre = await getDoc(iRef);
+  const prePid = pre.exists() ? String(pre.data().productId || "") : "";
+  const placed = prePid ? placedQty(await listLotsForProduct(prePid), prePid) : 0;
   await runTransaction(db, async (tx) => {
     const s = await tx.get(iRef);
     if (!s.exists()) throw new Error("This investigation no longer exists.");
@@ -3723,9 +3820,9 @@ export async function saveRecount(id, counted, staff) {
     const lSnap = await tx.get(doc(db, "inv_lots", String(x.ref || "")));
     if (!pSnap.exists()) throw new Error("This product no longer exists.");
     const p = pSnap.data();
-    const digital = p.tracked === true
+    const digital = p.tracked === true || x.place
       ? (lSnap.exists() ? Number(lSnap.data().qty) || 0 : 0)
-      : Number((p.stock || {})[x.loc]) || 0;
+      : Math.max(0, (Number((p.stock || {})[x.loc]) || 0) - (x.loc === "shelf" ? placed : 0));
     const diff = n - digital;
     const at = new Date().toISOString();
     const matched = diff === 0;
@@ -3800,7 +3897,7 @@ export async function closeInvestigation(id, { outcome, note = "", cctvChecked =
       const st = p.stock || {};
       const stock = { shelf: Number(st.shelf) || 0, jt: Number(st.jt) || 0 };
       const lotHave = lSnap.exists() ? Number(lSnap.data().qty) || 0 : 0;
-      const have = p.tracked === true ? lotHave : stock[loc];
+            const have = p.tracked === true || x.place ? lotHave : stock[loc];
       if (have + diff < 0) {
         throw new Error(`Only ${have} left in ${locLabel(loc)} now, so ${-diff} can't be removed. Do a fresh count, then close this as found or a count error.`);
       }
@@ -3812,7 +3909,7 @@ export async function closeInvestigation(id, { outcome, note = "", cctvChecked =
       tx.update(pSnap.ref, { stock, stockAt: serverTimestamp() });
       logMove(tx, staff, {
         type: "investigation", productId: x.productId, productName: x.productName, unit: x.unit,
-        lines: [{ loc, batch: x.batch || "", expiry: x.expiry || "", delta: diff }],
+        lines: [{ loc, place: x.place || "", batch: x.batch || "", expiry: x.expiry || "", delta: diff }],
         reason: o.label.slice(0, 60), note: text, ref: id,
       });
       applied = diff;
@@ -3858,9 +3955,9 @@ export async function closeMatchedInvestigations(staff) {
     const counted = rc !== null && Number.isFinite(rc) ? rc : Number(x.counted);
     if (!Number.isFinite(counted)) continue;
     // The same digital number a recount is compared with: that batch for tracked products, otherwise the place's total
-    const digital = p.tracked === true
+    const digital = p.tracked === true || x.place
       ? ((lots.get(x.productId) || []).find((l) => l.id === String(x.ref || "")) || { qty: 0 }).qty
-      : Number((p.stock || {})[x.loc]) || 0;
+      : Math.max(0, (Number((p.stock || {})[x.loc]) || 0) - (x.loc === "shelf" ? placedQty(lots.get(x.productId) || [], x.productId) : 0));
     if (digital !== counted) continue;
     try {
       await closeInvestigation(x.id, {
@@ -4537,12 +4634,16 @@ export async function recordSale(sale, staff, { also = null, saleId = "", deduct
   const items = [...want.values()].slice(0, 40);
   if (!items.length) throw new Error("Nothing to take off the Shelf.");
 
-  // Each product's Shelf batches, oldest expiry first. Their quantities are read again inside the transaction.
+  // The batches it can be sold from: a display set to "Sales come from here" first, then the Main shelf, oldest expiry first.
+  // Rooms and machines are never sold from. Quantities are read again inside the transaction.
   const lotIds = new Map();
   if (deduct) {
+    const salePlaces = new Set((await getPlaces().catch(() => [])).filter((p) => p.active && p.sales).map((p) => p.id));
     await Promise.all(items.map(async (it) => {
       const snap = await getDocs(query(collection(db, "inv_lots"), where("productId", "==", it.productId)));
-      lotIds.set(it.productId, snap.docs.map(normaliseLot).filter((l) => l.loc === "shelf" && l.qty > 0).sort(fefo).map((l) => l.id));
+      lotIds.set(it.productId, snap.docs.map(normaliseLot)
+        .filter((l) => l.loc === "shelf" && l.qty > 0 && (!l.place || salePlaces.has(l.place)))
+        .sort((a, b) => (b.place ? 1 : 0) - (a.place ? 1 : 0) || fefo(a, b)).map((l) => l.id));
     }));
   }
 
@@ -4585,7 +4686,7 @@ export async function recordSale(sale, staff, { also = null, saleId = "", deduct
           if (have <= 0) continue;
           const n = Math.min(have, left);
           tx.update(s.ref, { qty: have - n, updatedAt: serverTimestamp() });
-          rows.push({ batch: String(d.batch || ""), expiry: String(d.expiry || ""), taken: n });
+          rows.push({ batch: String(d.batch || ""), expiry: String(d.expiry || ""), place: placeOfId(s.id), taken: n });
           left -= n;
         }
       }
@@ -4595,7 +4696,7 @@ export async function recordSale(sale, staff, { also = null, saleId = "", deduct
         tx.update(ps.ref, { stock: { shelf: Math.max(0, (Number(st.shelf) || 0) - taken), jt: Number(st.jt) || 0 }, stockAt: serverTimestamp() });
         logMove(tx, staff, {
           type: "sale", productId: it.productId, productName: String(pd.name || ""), unit: String(pd.stockUnit || "item"),
-          lines: rows.map((r) => ({ loc: "shelf", batch: r.batch, expiry: r.expiry, delta: -r.taken })),
+          lines: rows.map((r) => ({ loc: "shelf", place: r.place || "", batch: r.batch, expiry: r.expiry, delta: -r.taken })),
           reason, note: [effective && `Sold ${effective}`, who2].filter(Boolean).join(" · ").slice(0, 500), ref: saleRef.id,
           effectiveDate: effective,
         });
@@ -4833,7 +4934,8 @@ export async function backdateCounts(applied, staff, { kind = "sale", before = n
         if (a.productId !== l.productId || (a.loc || "shelf") !== l.loc) return;
         if (a.date >= c.dateKey) return;                                   // on or after the count day: not affected
         if ((l.lateSaleIds || []).includes(a.saleId)) return;              // already corrected
-        const t = a.rows.filter((r) => (r.batch || "") === (l.batch || "") && (r.expiry || "") === (l.expiry || ""))
+        const t = a.rows.filter((r) => (r.place || a.place || "") === (l.place || "")
+          && (r.batch || "") === (l.batch || "") && (r.expiry || "") === (l.expiry || ""))
           .reduce((s, r) => s + (Number(r.taken) || 0), 0);
         if (t) { n += t; ids.push(a.saleId); }
       });
@@ -4944,13 +5046,13 @@ export async function undoMove(move, reason, staff) {
   const why = clip(reason, 300);
   if (!why) throw new Error(paper ? "Add a reason, e.g. Recorded on the wrong patient." : "Add a reason, e.g. Written off by mistake.");
   const lines = (move.lines || [])
-    .map((l) => ({ loc: l.loc === "jt" ? "jt" : "shelf", batch: String(l.batch || ""), expiry: String(l.expiry || ""), delta: -(Number(l.delta) || 0) }))
+    .map((l) => ({ loc: l.loc === "jt" ? "jt" : "shelf", place: String(l.place || ""), batch: String(l.batch || ""), expiry: String(l.expiry || ""), delta: -(Number(l.delta) || 0) }))
     .filter((l) => l.delta > 0);
   if (!lines.length) throw new Error("There's nothing to put back.");
   const me = uid();
   const by = who(staff);
   const pRef = doc(db, "inv_products", move.productId);
-  const refs = lines.map((l) => doc(db, "inv_lots", lotId(move.productId, l.loc, l.batch, l.expiry)));
+  const refs = lines.map((l) => doc(db, "inv_lots", lotId(move.productId, l.loc, l.batch, l.expiry, l.place)));
   const undoRef = doc(db, "inv_moves", `undo__${move.id}`);
   const uRef = paper ? doc(db, "inv_usage", String(move.ref)) : null;
 
@@ -5014,6 +5116,7 @@ export async function editWriteoff(product, move, { loc, batch = "", expiry = ""
   if (!move || move.type !== "writeoff" || move.undone) throw new Error("This write-off can't be changed. Reload and try again.");
   const olds = (move.lines || []).filter((l) => Number(l.delta) < 0);
   if (olds.length !== 1) throw new Error("This write-off can't be edited here. Undo it, then write it off again.");
+  if (olds[0].place) throw new Error("This write-off was from a room or machine. Undo it, then write it off again.");
   const o = { loc: olds[0].loc === "jt" ? "jt" : "shelf", batch: String(olds[0].batch || ""), expiry: String(olds[0].expiry || ""),
     n: -Number(olds[0].delta) };
   const n = parseInt(qty, 10);
@@ -5103,7 +5206,7 @@ export async function editWriteoff(product, move, { loc, batch = "", expiry = ""
 // "booked but nothing recorded", and opening counts done since are corrected.
 // fromMove: an accidental write-off of that same stock. It's undone instead, so stock doesn't change twice.
 export async function recordPaperUse(product, {
-  patientId, patientName, date, loc = "shelf", batch = "", expiry = "", qty = 1, dose = "", note = "", fromMove = null,
+  patientId, patientName, date, loc = "shelf", place = "", batch = "", expiry = "", qty = 1, dose = "", note = "", fromMove = null,
 }, staff) {
   if (isKitProduct(product) || isSharedProduct(product)) {
     throw new Error("Kit and shared products are recorded on a treatment record, so they can't be added this way yet.");
@@ -5120,13 +5223,14 @@ export async function recordPaperUse(product, {
   if (fromMove) {
     if (fromMove.type !== "writeoff" || fromMove.productId !== product.id) throw new Error("That isn't a write-off of this product.");
     lines = (fromMove.lines || []).filter((l) => Number(l.delta) < 0).map((l) => ({
-      loc: l.loc === "jt" ? "jt" : "shelf", batch: String(l.batch || ""), expiry: String(l.expiry || ""), n: -Number(l.delta),
+      loc: l.loc === "jt" ? "jt" : "shelf", place: String(l.place || ""), batch: String(l.batch || ""), expiry: String(l.expiry || ""), n: -Number(l.delta),
     }));
   } else {
     const n = parseInt(qty, 10);
     if (!(n >= 1 && n <= 99)) throw new Error("Enter how many (1 to 99).");
     if (product.tracked && (!clip(batch, 40) || !KEY_RE.test(expiry || ""))) throw new Error("Choose which batch it came from.");
-    lines = [{ loc: loc === "jt" ? "jt" : "shelf", batch: product.tracked ? clip(batch, 40) : "", expiry: product.tracked ? expiry : "", n }];
+    lines = [{ loc: loc === "jt" ? "jt" : "shelf", place: loc !== "jt" && PLACE_ID_RE.test(place || "") ? place : "",
+      batch: product.tracked ? clip(batch, 40) : "", expiry: product.tracked ? expiry : "", n }];
   }
   if (!lines.length) throw new Error("There's nothing to record.");
 
@@ -5136,7 +5240,7 @@ export async function recordPaperUse(product, {
   const r2 = (n) => Math.round(n * 100) / 100;
 
   const pRef = doc(db, "inv_products", product.id);
-  const refs = lines.map((l) => doc(db, "inv_lots", lotId(product.id, l.loc, l.batch, l.expiry)));
+  const refs = lines.map((l) => doc(db, "inv_lots", lotId(product.id, l.loc, l.batch, l.expiry, l.place)));
   const undoRef = fromMove ? doc(db, "inv_moves", `undo__${fromMove.id}`) : null;
   const uRef = doc(collection(db, "inv_usage"));
 
@@ -5174,7 +5278,7 @@ export async function recordPaperUse(product, {
     }
     tx.set(doc(collection(db, "inv_moves")), {
       type: "use", productId: product.id, productName: String(pd.name || product.name), unit,
-      lines: lines.map((l) => ({ loc: l.loc, batch: l.batch, expiry: l.expiry, delta: -l.n })),
+      lines: lines.map((l) => ({ loc: l.loc, place: l.place || "", batch: l.batch, expiry: l.expiry, delta: -l.n })),
       reason: "Treatment (paper record)",
       note: [`${pname} · used ${date}`, given ? `${given} ${product.doseUnit} given` : "", why].filter(Boolean).join(" · ").slice(0, 500),
       ref: uRef.id, effectiveDate: date, paper: true, by, byUid: me, at: serverTimestamp(),
@@ -5183,7 +5287,7 @@ export async function recordPaperUse(product, {
     // The usage record, dated when it was used (like a treatment record saved that day)
     const rows = lines.map((l) => {
       const d = given ? r2(given * (l.n / total)) : 0;
-      return { batch: l.batch, expiry: l.expiry, amount: l.n, taken: l.n, from: l.loc, dose: d,
+      return { batch: l.batch, expiry: l.expiry, amount: l.n, taken: l.n, from: l.loc, place: l.place || "", dose: d,
         waste: per && d ? Math.max(0, r2(l.n * per - d)) : 0 };
     });
     tx.set(uRef, {
@@ -5497,7 +5601,7 @@ export async function recordSupplierReturn(product, {
   const by = who(staff);
 
   const pRef = doc(db, "inv_products", product.id);
-  const lRef = doc(db, "inv_lots", lotId(product.id, place, b, e));
+  const lRef = doc(db, "inv_lots", lotId(product.id, place, b, e, place === "shelf" ? lot.place || "" : ""));
   const rRef = doc(collection(db, "inv_returns"));
   const poRef = poId ? doc(db, "inv_pos", clip(poId, 60)) : null;
 
@@ -5523,7 +5627,7 @@ export async function recordSupplierReturn(product, {
     tx.update(pRef, { stock, stockAt: serverTimestamp() });
     logMove(tx, staff, {
       type: "supplier-return", productId: product.id, productName: String(pd.name || product.name), unit,
-      lines: [{ loc: place, batch: b, expiry: e, delta: -n }],
+      lines: [{ loc: place, place: place === "shelf" ? lot.place || "" : "", batch: b, expiry: e, delta: -n }],
       reason: why,
       note: [sname && `To ${sname}`, poNumber, ra && `Return no. ${ra}`,
         amount !== null ? `Credit $${amount.toFixed(2)} expected` : noCredit ? "No credit expected" : "", text]
@@ -6160,7 +6264,7 @@ export async function settleShortSales(product, ids, { deduct = true } = {}, sta
       // The Shelf batches, oldest expiry first (their quantities are read again inside the transaction)
       const lotIds = deduct
         ? (await getDocs(query(collection(db, "inv_lots"), where("productId", "==", product.id)))).docs
-          .map(normaliseLot).filter((l) => l.loc === "shelf" && l.qty > 0).sort(fefo).map((l) => l.id)
+          .map(normaliseLot).filter((l) => l.loc === "shelf" && !l.place && l.qty > 0).sort(fefo).map((l) => l.id)
         : [];
       const r = await runTransaction(db, async (tx) => {
         // ---- Reads ----
@@ -6251,7 +6355,7 @@ export async function settleInvoiceFixes(product, items, { stock = true } = {}, 
       const want = Math.max(0, Math.floor(Number(it.sheetQty) || 0));
       const shelfIds = stock
         ? (await getDocs(query(collection(db, "inv_lots"), where("productId", "==", product.id)))).docs
-          .map(normaliseLot).filter((l) => l.loc === "shelf" && l.qty > 0).sort(fefo).map((l) => l.id)
+          .map(normaliseLot).filter((l) => l.loc === "shelf" && !l.place && l.qty > 0).sort(fefo).map((l) => l.id)
         : [];
       const r = await runTransaction(db, async (tx) => {
         // ---- Reads ----
@@ -6272,7 +6376,7 @@ export async function settleInvoiceFixes(product, items, { stock = true } = {}, 
         const pSnap = stock ? await tx.get(pRef) : null;
         const lots = new Map();
         const readLot = async (id) => { if (!lots.has(id)) lots.set(id, await tx.get(doc(db, "inv_lots", id))); return lots.get(id); };
-        const rowLot = (q) => lotId(product.id, "shelf", q.batch || "", q.expiry || "");
+        const rowLot = (q) => lotId(product.id, "shelf", q.batch || "", q.expiry || "", q.place || "");
         if (stock && d > 0) for (const id of shelfIds) await readLot(id);
         if (stock && d < 0) for (const q of l.rows) await readLot(rowLot(q));
 
@@ -6420,12 +6524,12 @@ export async function undoCorrection(move, reason, staff) {
   const why = clip(reason, 300);
   if (!why) throw new Error("Add a reason, e.g. Wrong base count date.");
   const lines = (move.lines || []).filter((l) => l.loc === "shelf" || l.loc === "jt")
-    .map((l) => ({ loc: l.loc, batch: String(l.batch || ""), expiry: String(l.expiry || ""), delta: -(Number(l.delta) || 0) }))
+    .map((l) => ({ loc: l.loc, place: String(l.place || ""), batch: String(l.batch || ""), expiry: String(l.expiry || ""), delta: -(Number(l.delta) || 0) }))
     .filter((l) => l.delta);
   const me = uid();
   const by = who(staff);
   const pRef = doc(db, "inv_products", move.productId);
-  const refs = lines.map((l) => doc(db, "inv_lots", lotId(move.productId, l.loc, l.batch, l.expiry)));
+  const refs = lines.map((l) => doc(db, "inv_lots", lotId(move.productId, l.loc, l.batch, l.expiry, l.place)));
   const undoRef = doc(db, "inv_moves", `undo__${move.id}`);
 
   await runTransaction(db, async (tx) => {

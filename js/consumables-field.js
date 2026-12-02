@@ -10,7 +10,7 @@
 import {
   listProducts, listAllLots, listKits, listOpenContainers, isKitProduct, isSharedProduct, openState, kitUnits,
   plural, unitPlural, fefo, lotId, INV_CATEGORIES, batchName, batchText, createRequest, suggestOrder, openContainer,
-  expiryState, listReleases, myUid,
+  expiryState, listReleases, myUid, getPlaces,
 } from "./inventory-api.js";
 import { takeFromShelfDialog, borrowDialog, jtReleaseDialog } from "./inventory-kits.js";
 import { isInjector, isAdmin, can } from "./perms.js";
@@ -60,8 +60,8 @@ function loadStock(force = false, kitUid = "") {
       ? listKits().then((ks) => ks.filter((k) => k.staffUid === kitUid))
       : listKits({ mine: true });
     stockJob = Promise.all([listProducts(), listAllLots(), kitsJob.catch(() => []),
-      listOpenContainers().catch(() => []), listReleases().catch(() => [])])
-      .then(([products, lots, kits, open, rels]) => ({ products, lots, kits, open, rels }));
+      listOpenContainers().catch(() => []), listReleases().catch(() => []), getPlaces().catch(() => [])])
+      .then(([products, lots, kits, open, rels, places]) => ({ products, lots, kits, open, rels, places }));
     stockJob.catch(() => { stockJob = null; });
   }
   return stockJob;
@@ -219,6 +219,10 @@ export function mountConsumablesField(w, f, { staff, kitFor = null, onChange = (
   // The amount the clinician gave (units / mL / items)
   const clinicalTotal = (l, p = productOf(l)) => l.rows.reduce((a, r) => a + num(dosed(p) ? r.dose : r.amount), 0);
 
+  const placeNameOf = (id) => ((stock && stock.places) || []).find((x) => x.id === id)?.name || "Another place";
+  // An untracked product's stock in rooms and machines (the Shelf only)
+  const placeLots = (p, l) => (l.loc === "shelf"
+    ? stock.lots.filter((x) => x.productId === p.id && x.loc === "shelf" && x.place && x.qty > 0) : []);
   // Where each row can come from. label: with what's left (Manage inventory). plain: batch and expiry only.
   function sources(l) {
     const p = productOf(l);
@@ -231,16 +235,25 @@ export function mountConsumablesField(w, f, { staff, kitFor = null, onChange = (
       }));
     }
     if (!p.tracked) {
+      // The Main shelf (or JT storage), then each room or machine holding it. Ones with stock come first.
       const id = lotId(p.id, l.loc, "", "");
       const lot = stock.lots.find((x) => x.id === id);
-      return [{ ref: id, batch: "", expiry: "", avail: lot ? lot.qty : 0, plain: whereOf(l),
-        label: `${whereOf(l)} · ${plural(lot ? lot.qty : 0, p.stockUnit)}` }];
+      const inPlaces = placeLots(p, l);
+      const mainName = inPlaces.length ? "Main shelf" : whereOf(l);
+      const list = [{ ref: id, batch: "", expiry: "", avail: lot ? lot.qty : 0, where: "", plain: mainName,
+          label: `${mainName} · ${plural(lot ? lot.qty : 0, p.stockUnit)}` },
+        ...inPlaces.map((x) => ({ ref: x.id, batch: "", expiry: "", avail: x.qty, where: placeNameOf(x.place),
+          plain: placeNameOf(x.place), label: `${placeNameOf(x.place)} · ${plural(x.qty, p.stockUnit)}` }))];
+      return list.filter((s) => s.avail > 0).concat(list.filter((s) => !(s.avail > 0)));
     }
-    return stock.lots.filter((x) => x.productId === p.id && x.loc === l.loc && x.qty > 0).sort(fefo).map((x) => ({
-      ref: x.id, batch: x.batch, expiry: x.expiry, avail: x.qty,
-      plain: `${batchText(p, x.batch)} · Exp ${niceDate(x.expiry)}`,
-      label: `${batchText(p, x.batch)} · Exp ${niceDate(x.expiry)} · ${plural(x.qty, p.stockUnit)}`,
-    }));
+    return stock.lots.filter((x) => x.productId === p.id && x.loc === l.loc && x.qty > 0).sort(fefo).map((x) => {
+      const at = x.place ? `${placeNameOf(x.place)} · ` : "";
+      return {
+        ref: x.id, batch: x.batch, expiry: x.expiry, avail: x.qty, where: x.place ? placeNameOf(x.place) : "",
+        plain: `${at}${batchText(p, x.batch)} · Exp ${niceDate(x.expiry)}`,
+        label: `${at}${batchText(p, x.batch)} · Exp ${niceDate(x.expiry)} · ${plural(x.qty, p.stockUnit)}`,
+      };
+    });
   }
   /* ---------- Opened vials in JT storage / on the Shelf ---------- */
   function vialStock(l, p) {
@@ -526,7 +539,7 @@ export function mountConsumablesField(w, f, { staff, kitFor = null, onChange = (
 
   function rowHtml(l, p, src, r, j) {
     const kit = isKit(p);
-    const pick = kit || p.tracked
+    const pick = kit || p.tracked || src.length > 1
       ? `<select class="fe-in" data-f="ref" aria-label="Batch">${src.length
           ? src.map((s) => `<option value="${esc(s.ref)}"${s.ref === r.ref ? " selected" : ""}>${esc(seeStock ? s.label : s.plain)}</option>`).join("")
           : `<option value="">${kit ? `Nothing in ${esc(yourKit)}` : "None in stock here"}</option>`}</select>`
@@ -754,7 +767,7 @@ export function mountConsumablesField(w, f, { staff, kitFor = null, onChange = (
       const x = plan && plan.get(s.ref);
       return `<button type="button" class="cs-card${on ? " is-on" : ""}" data-cs="pick" data-ref="${esc(s.ref)}" aria-pressed="${on}">
         <span class="cs-card-top"><strong>${esc(s.batch || "No number")}</strong>${on ? "<em>Selected</em>" : ""}</span>
-        <small>Exp ${esc(expMY(s.expiry))}</small>
+        <small>${s.where ? `${esc(s.where)} · ` : ""}Exp ${esc(expMY(s.expiry))}</small>
         ${x && x.used > 0 ? leftCardHtml(p, x, max) : showNums ? `<span class="cs-card-left">${esc(availText(p, s))}</span>
           <span class="cs-bar"><i style="width:${Math.round((s.avail / max) * 100)}%"></i></span>` : ""}
       </button>`;

@@ -15,6 +15,7 @@ import {
   removeBaseCount, canUndoCorrection, undoCorrection, productSales, settlePendingSales, settleShortSales,
   settleInvoiceFixes, countFixPlan, fixCountDifference, closeCountLines, fillRequestFromJt,
 } from "./inventory-api.js";
+import { getPlaces, savePlaces, orderedPlaces, placeName, placedQty, newPlaceId, PLACE_KINDS, MAIN_SHELF } from "./inventory-api.js";
 import { searchPatients } from "./task-runner.js";
 import { openSetKitDialog, openKitFromShelfDialog } from "./kit-admin.js";
 import { renderInvestigations, mountInvestigation } from "./investigations.js";
@@ -57,11 +58,21 @@ const TAB_ICONS = {
   notifications: '<path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9"/><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"/>',
 };
 TAB_ICONS.dockets = '<path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6"/><path d="m9 15 2 2 4-4"/>';
+TAB_ICONS.places = '<path d="M20 10c0 6-8 12-8 12s-8-6-8-12a8 8 0 0 1 16 0z"/><circle cx="12" cy="10" r="3"/>';
+// Inventory → Places: one icon per kind of place
+const PL_SVG = {
+  room: '<path d="M3 21h18"/><path d="M6 21V4a1 1 0 0 1 1-1h10a1 1 0 0 1 1 1v17"/><path d="M14 12h.01"/>',
+  machine: '<rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8"/><path d="M12 16v4"/><path d="M7 8h4"/>',
+  facility: '<rect x="4" y="3" width="16" height="18" rx="2"/><path d="M9 21v-5h6v5"/><path d="M9 8h6"/>',
+  retail: '<path d="M6 2 3 6v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V6l-3-4z"/><path d="M3 6h18"/><path d="M16 10a4 4 0 0 1-8 0"/>',
+};
+// Place names for Activity (filled in when Inventory loads)
+let PLACE_NAMES = new Map();
 const tabIcon = (k) => (TAB_ICONS[k]
   ? `<svg class="inv-tab-ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${TAB_ICONS[k]}</svg>`
   : "");
 const TABS = [["stock", "Stock"], ["kits", "Kits"], ["investigations", "Investigations"], ["billing", "Billing check"], ["requests", "Requests"],
-  ["receive", "Pending delivery"], ["dockets", "Dockets"], ["orders", "Purchase orders"], ["products", "Products"], ["services", "Service links"],
+  ["receive", "Pending delivery"], ["dockets", "Dockets"], ["orders", "Purchase orders"], ["products", "Products"], ["places", "Places"], ["services", "Service links"],
   ["suppliers", "Suppliers"], ["activity", "Activity"], ["notifications", "Notifications"]];
 const niceDate = (key) => {
 const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(key || "");
@@ -208,7 +219,7 @@ function moveWhen(m) {
 const niceNote = (t) => String(t || "").replace(/\b\d{4}-\d{2}-\d{2}\b/g, (k) => niceDate(k) || k);
 
 function linesText(m, label = "Batch") {
-  return (m.lines || []).map((l) => `${locLabel(l.loc)} ${l.delta > 0 ? "+" : "−"}${Math.abs(l.delta)}${
+  return (m.lines || []).map((l) => `${l.place ? PLACE_NAMES.get(l.place) || "Another place" : locLabel(l.loc)} ${l.delta > 0 ? "+" : "−"}${Math.abs(l.delta)}${
     l.batch ? ` (${label} ${l.batch})` : ""}`).join(" · ");
 }
 // acts: Edit, Undo and "Used on a patient…" on write-offs; Undo on paper records and hand corrections (Manage inventory).
@@ -262,7 +273,7 @@ function paperUseDialogFor(p, lots, staff, from = null, prefill = null) {
             so stock doesn't change: the write-off is undone and it becomes this patient's usage instead.</p>`
         : p.tracked
           ? (avail.length ? `<label class="lh-field"><span class="lh-label">Which one</span><select class="fb-select" name="lot">${avail.map((l, i) =>
-              `<option value="${i}">${esc(`${locLabel(l.loc)} · ${batchText(p, l.batch)} · Exp ${niceDate(l.expiry)} · ${plural(l.qty, unit)}`)}</option>`).join("")}</select></label>`
+              `<option value="${i}">${esc(`${l.place ? PLACE_NAMES.get(l.place) || "Another place" : locLabel(l.loc)} · ${batchText(p, l.batch)} · Exp ${niceDate(l.expiry)} · ${plural(l.qty, unit)}`)}</option>`).join("")}</select></label>`
             : '<p class="tb-none">There is no stock to take it from.</p>')
           : `<div class="lh-field"><span class="lh-label">Taken from</span>${seg("loc", LOCATIONS.map((l) => [l.key, `${l.label} (${p.stock[l.key]})`]),
               p.stock.shelf > 0 ? "shelf" : "jt")}</div>`;
@@ -349,7 +360,8 @@ function paperUseDialogFor(p, lots, staff, from = null, prefill = null) {
           try {
             const r = await recordPaperUse(p, {
               patientId: chosen.id, patientName: chosen.name, date: f.date.value,
-              loc: lot ? lot.loc : (f.loc ? f.loc.value : "shelf"), batch: lot ? lot.batch : "", expiry: lot ? lot.expiry : "",
+              loc: lot ? lot.loc : (f.loc ? f.loc.value : "shelf"), place: lot ? lot.place || "" : "",
+              batch: lot ? lot.batch : "", expiry: lot ? lot.expiry : "",
               qty: f.qty ? f.qty.value : 1, dose: f.dose ? f.dose.value : "", note: f.note.value, fromMove: from,
               submissionId: prefill ? prefill.submissionId || "" : "", formName: prefill ? prefill.formName || "" : "",
             }, staff);
@@ -395,6 +407,7 @@ export function mountInventory(container, { param = "", staff = null } = {}) {
   const canMove = canManage || can("inventory.order");
   const canReceive = canMove || can("inventory.receive");
   const canView = canMove || can("inventory.view") || can("inventory.count");
+  const canPlaceMove = canMove || can("inventory.count");   // e.g. Reception topping up rooms
   const canRequest = can("inventory.request");
   const canKit = isInjector();
   const canJt = can("inventory.jt");
@@ -402,7 +415,7 @@ export function mountInventory(container, { param = "", staff = null } = {}) {
   const showInv = canMove || can("inventory.count") || can("menu.reports");
   const TAB_OK = {
     stock: canView, kits: showKits, investigations: showInv, billing: showInv, requests: canRequest || canMove, receive: canReceive,
-    orders: canMove, dockets: canView || canReceive, products: canView, services: canManage, suppliers: canView, activity: canView, notifications: canManage,
+    orders: canMove, dockets: canView || canReceive, products: canView, places: canView, services: canManage, suppliers: canView, activity: canView, notifications: canManage,
   };
   const tabs = TABS.filter(([k]) => TAB_OK[k]);
   const noAccess = () => {
@@ -461,12 +474,17 @@ export function mountInventory(container, { param = "", staff = null } = {}) {
     counts: [], invs: [], lastCounts: new Map(), open: [], bases: new Map(),
     quick: false, qv: new Map(),   // Stock → Update digital count: on/off, and what's been typed ("productId|loc" → "12")
     dockets: null,   // Purchase orders: scanned dockets not yet received (loaded when the tab opens)
+    places: [], placesDraft: null,   // Inventory → Places: saved, and being changed
   };
   const supplierOf = (id) => st.suppliers.find((s) => s.id === id) || null;
   // "Merz Aesthetics / Medical Supplies Co" (main first)
   const suppliersText = (p) => productSuppliers(p).map((t) => (supplierOf(t.supplierId) || {}).name).filter(Boolean).join(" / ");
   const lotsOf = (pid) => st.lots.filter((l) => l.productId === pid).sort(fefo);
   const labelOf = (pid) => batchName(st.products.find((p) => p.id === pid));
+  // A batch's place: a room or machine, otherwise the Shelf or JT storage
+  const lotWhere = (l) => (l.loc === "shelf" && l.place ? placeName(st.places, l.place) : locLabel(l.loc));
+  // An untracked product's Main shelf: the Shelf total less what's in rooms and machines
+  const mainQty = (p) => Math.max(0, p.stock.shelf - placedQty(st.lots, p.id));
   function flags(p) {
     const out = [];
     if (st.invs.some((v) => v.productId === p.id)) out.push(["bad", "Investigating"]);
@@ -503,14 +521,16 @@ export function mountInventory(container, { param = "", staff = null } = {}) {
 
   async function load() {
     try {
-      [st.products, st.suppliers, st.lots, st.requests, st.pos, st.counts, st.invs, st.open, st.bases, st.reqCfg] = await Promise.all([
+      [st.products, st.suppliers, st.lots, st.requests, st.pos, st.counts, st.invs, st.open, st.bases, st.reqCfg, st.places] = await Promise.all([
         listProducts(), listSuppliers(), listAllLots(), listRequests({ max: 300 }).catch(() => []), listPos().catch(() => []),
         listCounts({ from: dayKey(new Date(Date.now() - 120 * 864e5)) }).catch(() => []),
         listInvestigations({ open: true }).catch(() => []),
         listOpenContainers().catch(() => []),
         listBaseCounts().catch((err) => { console.warn("Base counts not loaded:", err); return new Map(); }),
         getRequestSettings().catch(() => st.reqCfg),
+        getPlaces().catch(() => []),
       ]);
+      PLACE_NAMES = new Map(st.places.map((x) => [x.id, x.name]));
       if (!root.isConnected) return;
       st.lastCounts = lastCountsOf(st.counts);
       const open = st.requests.filter((r) => r.status === "open").length;
@@ -541,6 +561,7 @@ export function mountInventory(container, { param = "", staff = null } = {}) {
     else if (tab === "requests") renderRequests();
     else if (tab === "orders") renderOrders();
     else if (tab === "products") renderProducts();
+    else if (tab === "places") renderPlaces();
     else if (tab === "suppliers") renderSuppliers();
     else if (tab === "notifications") {
       if (canManage) renderNotifications(body, { staff });
@@ -1837,6 +1858,116 @@ export function mountInventory(container, { param = "", staff = null } = {}) {
     });
     run();
   }
+  /* ---------- Places: rooms, machines and other spots stock is kept (all part of the Shelf) ---------- */
+  const plGroup = (x) => (x.kind === "room" ? "room" : x.kind === "machine" ? `m:${x.room}` : "other");
+  const syncPlBar = () => {
+    const bar = body.querySelector('[data-role="plbar"]');
+    if (bar) bar.hidden = JSON.stringify(st.placesDraft) === JSON.stringify(st.places);
+  };
+  function renderPlaces() {
+    if (!st.placesDraft) st.placesDraft = st.places.map((x) => ({ ...x }));
+    const list = st.placesDraft;
+    const edit = canManage;
+    const held = new Map();   // place id → { products, units }
+    st.lots.forEach((l) => {
+      if (l.loc !== "shelf" || !l.place) return;
+      const h = held.get(l.place) || { products: new Set(), units: 0 };
+      h.products.add(l.productId);
+      h.units += l.qty;
+      held.set(l.place, h);
+    });
+    const rooms = list.filter((x) => x.kind === "room");
+    const chk = (x, k, label) => `<label class="fe-check pl-opt"><input type="checkbox" data-plf="${k}"${x[k] ? " checked" : ""}${
+      edit ? "" : " disabled"} /> ${label}</label>`;
+    const row = (x) => {
+      const i = list.indexOf(x);
+      const h = held.get(x.id);
+      const what = h ? `${plural(h.products.size, "product")} · ${plural(h.units, "item")} here` : "Nothing kept here yet";
+      return `<div class="pl-row is-${x.kind}${x.active ? "" : " is-off"}" data-pl="${i}">
+        <svg class="pl-ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${PL_SVG[x.kind]}</svg>
+        <div class="pl-main">${edit ? `<input class="fe-input pl-name" data-plf="name" maxlength="60" value="${esc(x.name)}" aria-label="Name" />`
+          : `<strong>${esc(x.name)}</strong>`}<small>${esc(`${PLACE_KINDS[x.kind]} · ${what}`)}</small></div>
+        ${x.kind === "machine" ? `<label class="pl-opt"><span>In</span>${edit
+          ? `<select class="fb-select" data-plf="room"><option value="">Choose a room…</option>${rooms.map((r) =>
+              `<option value="${esc(r.id)}"${r.id === x.room ? " selected" : ""}>${esc(r.name)}</option>`).join("")}</select>`
+          : `<strong>${esc(x.room ? placeName(list, x.room) : "No room yet")}</strong>`}</label>` : ""}
+        ${chk(x, "count", "Counted")}
+        ${x.kind === "retail" ? chk(x, "sales", "Sales come from here") : ""}
+        ${chk(x, "active", "In use")}
+        ${edit ? `<span class="pl-mv"><button type="button" class="ib-tool" data-plmv="-1" aria-label="Move up" title="Move up">▲</button>
+          <button type="button" class="ib-tool" data-plmv="1" aria-label="Move down" title="Move down">▼</button></span>` : ""}
+      </div>`;
+    };
+    const loose = list.filter((m) => m.kind === "machine" && !rooms.some((r) => r.id === m.room));
+    const others = list.filter((x) => x.kind === "facility" || x.kind === "retail");
+    body.innerHTML = `
+      <div class="pl-intro">
+        <div><h3>Places</h3><p class="muted">The rooms, machines and other spots stock is kept in around the clinic. Everything in a
+          place is still part of the Shelf total. <strong>Counted</strong> puts a place in the opening count. <strong>Sales come from here</strong>
+          lets Timely sales take stock from that display before the Main shelf.</p></div>
+        ${edit ? `<div class="pl-add"><button type="button" class="lh-btn" data-pladd="room">+ Room</button>
+          <button type="button" class="lh-btn" data-pladd="machine">+ Machine</button>
+          <button type="button" class="lh-btn" data-pladd="facility">+ Other place</button></div>` : ""}
+      </div>
+      <section class="pl-group"><h4>Treatment rooms <em>${rooms.length}</em></h4>
+        ${rooms.map((r) => `<div class="pl-room">${row(r)}${list.filter((m) => m.kind === "machine" && m.room === r.id).map(row).join("")}</div>`).join("")
+          || '<p class="tb-none">No rooms yet.</p>'}</section>
+      ${loose.length ? `<section class="pl-group"><h4>Machines without a room <em>${loose.length}</em></h4>
+        <p class="inv-hint">Choose the room each machine is in. It moves under that room, and its consumables are counted with it.</p>
+        ${loose.map(row).join("")}</section>` : ""}
+      <section class="pl-group"><h4>Other places <em>${others.length}</em></h4>
+        ${others.map(row).join("") || '<p class="tb-none">None yet.</p>'}</section>
+      ${edit ? `<div class="inv-quickbar pl-bar" data-role="plbar" hidden><span>Changes not saved yet</span><span class="inv-spacer"></span>
+        <button type="button" class="lh-btn is-quiet" data-act="pl-discard">Discard</button>
+        <button type="button" class="lh-btn is-primary" data-act="pl-save">Save places</button></div>` : ""}`;
+    syncPlBar();
+  }
+  function addPlace(kind) {
+    const list = st.placesDraft;
+    const name = kind === "room" ? `Room ${list.filter((x) => x.kind === "room").length + 1}` : kind === "machine" ? "New machine" : "New place";
+    list.push({ id: newPlaceId(name, list), name, kind, room: "", active: true, count: kind !== "facility", sales: false });
+    renderPlaces();
+    const el = body.querySelector(`[data-pl="${list.length - 1}"] [data-plf="name"]`);
+    if (el) { el.focus(); el.select(); }
+  }
+  // ▲ ▼ swap with the next place in the same group (rooms, one room's machines, or the other places)
+  function movePlace(i, dir) {
+    const list = st.placesDraft;
+    const g = plGroup(list[i]);
+    let j = i + dir;
+    while (j >= 0 && j < list.length && plGroup(list[j]) !== g) j += dir;
+    if (j < 0 || j >= list.length) return;
+    [list[i], list[j]] = [list[j], list[i]];
+    renderPlaces();
+  }
+  async function savePlacesNow(btn) {
+    const list = st.placesDraft;
+    const held = new Set(st.lots.filter((l) => l.loc === "shelf" && l.place && l.qty > 0).map((l) => l.place));
+    const busy = list.find((x) => !x.active && held.has(x.id));
+    if (busy) { showToast(`${busy.name} still has stock. Move it to another place first, then switch it off.`); return; }
+    const blind = list.filter((x) => x.active && !x.count && held.has(x.id));
+    if (blind.length && !(await confirmDialog({
+      title: "Holding stock, but not counted",
+      message: `${blind.map((x) => x.name).join(", ")} won't be in the opening count, so the stock kept there isn't checked.`,
+      confirmLabel: "Save anyway", tone: "warning",
+    }))) return;
+    btn.disabled = true;
+    btn.textContent = "Saving…";
+    try {
+      await savePlaces(list, staff);
+      st.places = list.map((x) => ({ ...x }));
+      st.placesDraft = null;
+      PLACE_NAMES = new Map(st.places.map((x) => [x.id, x.name]));
+      showToast("Places saved");
+      renderPlaces();
+    } catch (err) {
+      console.error("Save places failed:", err);
+      showToast(errText(err, "Couldn't save. Try again."));
+      btn.disabled = false;
+      btn.textContent = "Save places";
+    }
+  }
+
   /* ---------- Suppliers ---------- */
   function renderSuppliers() {
     if (!st.suppliers.length) {
@@ -1964,6 +2095,11 @@ export function mountInventory(container, { param = "", staff = null } = {}) {
             <small class="fe-note">The opening count can list products in this order, so staff walk the shelf once.</small></label>
           <label class="lh-field"><span class="lh-label">Where it's kept in JT storage (optional)</span>
             <input name="jtPos" maxlength="30" placeholder="e.g. Cabinet 2" value="${val(x.jtPos)}" /></label>
+          ${st.places.length ? `<label class="lh-field"><span class="lh-label">Usually kept in</span>
+            <select class="fb-select" name="homePlace"><option value="">${esc(MAIN_SHELF)}</option>${
+              orderedPlaces(st.places.filter((pl) => pl.active || pl.id === x.homePlace)).map((pl) =>
+                `<option value="${esc(pl.id)}"${pl.id === x.homePlace ? " selected" : ""}>${esc(pl.name)}</option>`).join("")}</select>
+            <small class="fe-note">Deliveries are put away here to start with, and Move to a place suggests it.</small></label>` : ""}
           <label class="lh-field"><span class="lh-label">When a count doesn't match digital</span>
             <select class="fb-select" name="investigate">
               ${[["", "Default for the category"], ["always", "Always investigate (recount + admin review)"],
@@ -2112,6 +2248,7 @@ export function mountInventory(container, { param = "", staff = null } = {}) {
           batchLabel: f.batchLabel.value,
           countFreq: f.countFreq.value, countDay: f.countDay.value, countWhere: f.countWhere.value,
           shelfPos: f.shelfPos.value, jtPos: f.jtPos.value,
+          homePlace: f.homePlace ? f.homePlace.value : (x.homePlace || ""),
           investigate: f.investigate.value, investigateOver: f.investigateOver.value,
           reorder: { shelf: f.reShelf.value, jt: f.reJt.value },
           tracked: hasStock ? x.tracked : f.tracked.checked, active: f.active.checked, notes: f.notes.value,
@@ -2500,8 +2637,15 @@ export function mountInventory(container, { param = "", staff = null } = {}) {
   /* ---------- Stock actions: add, count, move, write off ---------- */
   function stockAction(p, mode) {
     const lots = lotsOf(p.id);
+    // Untracked: each spot counted on its own (the Main shelf, each room or machine holding it, JT storage)
+    const held = st.lots.filter((l) => l.productId === p.id && l.loc === "shelf" && l.place);
+    const spots = [
+      { loc: "shelf", place: "", label: held.length ? MAIN_SHELF : "Shelf", qty: mainQty(p) },
+      ...held.map((l) => ({ loc: "shelf", place: l.place, label: lotWhere(l), qty: l.qty })),
+      { loc: "jt", place: "", label: "JT storage", qty: p.stock.jt },
+    ];
     const unit = p.stockUnit;
-    const lotLabel = (l) => `${locLabel(l.loc)} · ${batchText(p, l.batch)} · Exp ${niceDate(l.expiry)} · ${plural(l.qty, unit)}`;
+    const lotLabel = (l) => `${lotWhere(l)} · ${batchText(p, l.batch)} · Exp ${niceDate(l.expiry)} · ${plural(l.qty, unit)}`;
     const qtyField = (label) => `<label class="lh-field"><span class="lh-label">${label}</span>
       <div class="fe-num"><input class="fe-input" name="qty" type="number" min="1" step="1" /><span>${esc(unitPlural(unit))}</span></div></label>`;
     let inner = "";
@@ -2528,13 +2672,13 @@ export function mountInventory(container, { param = "", staff = null } = {}) {
       sub = "Enter what's physically there. Any difference is logged.";
       inner = p.tracked
             ? (lots.length ? `<table class="inv-table"><thead><tr><th>Storage</th><th>${esc(batchName(p))}</th><th>Expiry</th><th>System</th><th>Counted</th></tr></thead><tbody>${
-            lots.map((l, i) => `<tr><td>${esc(locLabel(l.loc))}</td><td>${esc(l.batch)}</td><td>${esc(niceDate(l.expiry))}</td><td>${l.qty}</td>
+            lots.map((l, i) => `<tr><td>${esc(lotWhere(l))}</td><td>${esc(l.batch)}</td><td>${esc(niceDate(l.expiry))}</td><td>${l.qty}</td>
               <td><input class="fe-input inv-num" type="number" min="0" step="1" data-count="${i}" value="${l.qty}" aria-label="Counted" /></td></tr>`).join("")}</tbody></table>
             <small class="fe-note">A batch that isn't listed? Close this and use Add stock.</small>`
           : '<p class="tb-none">Nothing in stock yet. Use Add stock to enter what you have, with its batch and expiry.</p>')
-        : `<table class="inv-table"><thead><tr><th>Storage</th><th>System</th><th>Counted</th></tr></thead><tbody>${
-            LOCATIONS.map((l) => `<tr><td>${esc(l.label)}</td><td>${p.stock[l.key]}</td>
-              <td><input class="fe-input inv-num" type="number" min="0" step="1" data-countloc="${l.key}" value="${p.stock[l.key]}" aria-label="Counted" /></td></tr>`).join("")}</tbody></table>`;
+        : `<table class="inv-table"><thead><tr><th>Where</th><th>System</th><th>Counted</th></tr></thead><tbody>${
+            spots.map((s, i) => `<tr><td>${esc(s.label)}</td><td>${s.qty}</td>
+              <td><input class="fe-input inv-num" type="number" min="0" step="1" data-countspot="${i}" value="${s.qty}" aria-label="${esc(`Counted: ${s.label}`)}" /></td></tr>`).join("")}</tbody></table>`;
     } else if (mode === "move") {
       title = "Move stock";
       sub = "Between the Shelf and JT storage. Both sides are logged together.";
@@ -2580,10 +2724,10 @@ export function mountInventory(container, { param = "", staff = null } = {}) {
       const f = form.elements;
 
       // Move: the batches (oldest expiry first) and how many are available
-      const moveLots = () => lots.filter((l) => l.loc === f.from.value);
+      const moveLots = () => lots.filter((l) => l.loc === f.from.value && !l.place);   // rooms: Move to a place
       const syncMove = () => {
         if (mode !== "move") return;
-        let avail = p.stock[f.from.value];
+        let avail = f.from.value === "shelf" ? mainQty(p) : p.stock.jt;
         if (p.tracked) {
           const list = moveLots();
           f.lot.innerHTML = list.length
@@ -2640,13 +2784,13 @@ export function mountInventory(container, { param = "", staff = null } = {}) {
               ops = lots.map((l, i) => {
                 const n = parseInt(form.querySelector(`[data-count="${i}"]`).value, 10);
                 if (!(n >= 0)) throw new Error("Enter a count of 0 or more for every batch.");
-                return { loc: l.loc, batch: l.batch, expiry: l.expiry, delta: n - l.qty };
+                return { loc: l.loc, place: l.place, batch: l.batch, expiry: l.expiry, delta: n - l.qty };
               });
             } else {
-              ops = LOCATIONS.map((l) => {
-                const n = parseInt(form.querySelector(`[data-countloc="${l.key}"]`).value, 10);
+              ops = spots.map((s, i) => {
+                const n = parseInt(form.querySelector(`[data-countspot="${i}"]`).value, 10);
                 if (!(n >= 0)) throw new Error("Enter a count of 0 or more.");
-                return { loc: l.key, delta: n - p.stock[l.key] };
+                return { loc: s.loc, place: s.place, delta: n - s.qty };
               });
             }
             reason = "Stock count";
@@ -2669,7 +2813,7 @@ export function mountInventory(container, { param = "", staff = null } = {}) {
             if (p.tracked) {
               const l = lots[Number(f.lot.value)];
               if (!l) throw new Error("There is no stock to write off.");
-              ops = [{ loc: l.loc, batch: l.batch, expiry: l.expiry, delta: -qty }];
+              ops = [{ loc: l.loc, place: l.place, batch: l.batch, expiry: l.expiry, delta: -qty }];
             } else {
               ops = [{ loc: f.loc.value, delta: -qty }];
             }
@@ -3024,7 +3168,7 @@ export function mountInventory(container, { param = "", staff = null } = {}) {
       const batchesHtml = p.tracked ? `<div class="inv-pd-sec"><h4>Stock by ${esc(batchName(p).toLowerCase())} <small>(oldest expiry first)</small></h4>${lots.length
         ? `<table class="inv-table"><thead><tr><th>Storage</th><th>${esc(batchName(p))}</th><th>Expiry</th><th>Qty</th>${canManage ? "<th></th>" : ""}</tr></thead><tbody>${lots.map((l, i) => {
             const ex = expiryState(l.expiry);
-            return `<tr><td>${esc(locLabel(l.loc))}</td><td>${esc(l.batch || "—")}</td>
+            return `<tr><td>${esc(lotWhere(l))}</td><td>${esc(l.batch || "—")}</td>
               <td>${esc(niceDate(l.expiry) || "—")}${ex ? ` <span class="inv-flag is-${ex === "expired" ? "bad" : "warn"}">${ex === "expired" ? "Expired" : "Soon"}</span>` : ""}</td>
               <td>${esc(qtyText(p, l.qty))}</td>
               ${canManage ? `<td class="inv-lot-act"><button type="button" class="lh-btn" data-editlot="${i}">Edit</button></td>` : ""}</tr>`;
@@ -3061,7 +3205,7 @@ export function mountInventory(container, { param = "", staff = null } = {}) {
 
       const panel = pdTab === "ck" ? `${baseHtml}${canView ? '<div data-role="sales"></div>' : ""}${ledgerHtml}`
         : pdTab === "ac" ? '<div class="inv-pd-sec"><div data-role="moves"><p class="tb-none">Loading…</p></div></div>'
-        : `${isSharedProduct(p) ? sharedSecHtml(p) : ""}${lotNote}${batchesHtml}${suppliersHtml}
+        : `${whereHtml(p)}${isSharedProduct(p) ? sharedSecHtml(p) : ""}${lotNote}${batchesHtml}${suppliersHtml}
           <p class="inv-pd-line"><span>Opening count</span><strong>${esc(countText(p) || "Not in the opening count")}</strong></p>
           <div data-role="returns"></div>
           <div class="inv-pd-sec"><h4>Latest <button type="button" class="rc-link" data-tab="ac">See all activity</button></h4>
@@ -3146,6 +3290,112 @@ export function mountInventory(container, { param = "", staff = null } = {}) {
       await load();
       if (dlg.open) { draw(); await loadSales(); }
     }
+    // Where it is: the Main shelf and each room or machine holding it (together they're the Shelf total)
+    function whereHtml(p) {
+      if (!st.places.length) return "";
+      const byPlace = new Map();
+      st.lots.forEach((l) => {
+        if (l.productId === p.id && l.loc === "shelf" && l.place) byPlace.set(l.place, (byPlace.get(l.place) || 0) + l.qty);
+      });
+      if (!byPlace.size && !(canPlaceMove && p.stock.shelf > 0)) return "";
+      const main = Math.max(0, p.stock.shelf - [...byPlace.values()].reduce((a, n) => a + n, 0));
+      const tile = (cls, label, n, extra = "") => `<div class="inv-wh ${cls}"><span>${esc(label)}</span><b>${n}</b>
+        <small>${esc(boxText(p, n) || unitPlural(p.stockUnit))}</small>${extra}</div>`;
+      const tiles = orderedPlaces(st.places).filter((x) => byPlace.has(x.id)).map((x) => tile(`is-${x.kind}`, x.name, byPlace.get(x.id),
+        x.kind === "machine" && x.room ? `<em>${esc(placeName(st.places, x.room))}</em>` : ""));
+      return `<div class="inv-pd-sec"><h4>Where it is <small>(Shelf total ${esc(qtyText(p, p.stock.shelf))})</small>${
+        canPlaceMove && p.stock.shelf > 0 ? ' <button type="button" class="rc-link" data-act="place-move">Move to a place</button>' : ""}</h4>
+        <div class="inv-wh-grid">${tile("is-main", MAIN_SHELF, main)}${tiles.join("")}</div>
+        ${byPlace.size ? "" : '<p class="muted">Everything is on the Main shelf.</p>'}</div>`;
+    }
+
+    // Between the Main shelf and a room or machine. The Shelf total stays the same; it's logged in Activity.
+    function placeMoveDialog(p) {
+      const unit = p.stockUnit;
+      const active = orderedPlaces(st.places.filter((x) => x.active));
+      const spots = (p.tracked
+        ? lotsOf(p.id).filter((l) => l.loc === "shelf").map((l) => ({ place: l.place || "", batch: l.batch, expiry: l.expiry, qty: l.qty,
+            where: placeName(st.places, l.place), label: `${placeName(st.places, l.place)} · ${batchText(p, l.batch)} · Exp ${niceDate(l.expiry)}` }))
+        : [{ place: "", batch: "", expiry: "", qty: mainQty(p), where: MAIN_SHELF, label: MAIN_SHELF },
+          ...st.lots.filter((l) => l.productId === p.id && l.loc === "shelf" && l.place).map((l) => ({
+            place: l.place, batch: "", expiry: "", qty: l.qty, where: placeName(st.places, l.place), label: placeName(st.places, l.place) }))])
+        .filter((s) => s.qty > 0);
+      const first = Math.max(0, spots.findIndex((s) => !s.place));
+      return new Promise((resolve) => {
+        let saved = false;
+        const d2 = openDialog("inv-dlg", `
+          <form class="lh-form" novalidate>
+            <div class="lh-dialog-head"><h3>Move to a place: ${esc(p.name)}</h3>
+              <p>Between the Main shelf and the rooms and machines. The Shelf total doesn't change, and it's logged in Activity.</p></div>
+            ${spots.length ? `
+              <label class="lh-field"><span class="lh-label">From</span><select class="fb-select" name="from">${spots.map((s, i) =>
+                `<option value="${i}"${i === first ? " selected" : ""}>${esc(`${s.label} · ${plural(s.qty, unit)}`)}</option>`).join("")}</select></label>
+              <label class="lh-field"><span class="lh-label">To</span><select class="fb-select" name="to"></select></label>
+              <label class="lh-field"><span class="lh-label">How many</span>
+                <div class="fe-num"><input class="fe-input" name="qty" type="number" min="1" step="1" inputmode="numeric" value="1" />
+                  <span>${esc(unitPlural(unit))}</span></div></label>
+              <p class="inv-hint" data-role="mvhint"></p>
+              <label class="lh-field"><span class="lh-label">Note (optional)</span>
+                <input name="note" maxlength="300" placeholder="e.g. Weekly room top-up" /></label>`
+              : '<p class="tb-none">There is nothing on the Shelf to move.</p>'}
+            <p class="lh-error" role="alert" hidden></p>
+            <div class="lh-actions">
+              <button type="button" class="lh-btn is-quiet" data-act="cancel">Cancel</button>
+              ${spots.length ? '<button type="submit" class="lh-btn is-primary">Move</button>' : ""}
+            </div>
+          </form>`);
+        const form = d2.querySelector("form");
+        const f = form.elements;
+        const err = d2.querySelector(".lh-error");
+        const sync = () => {
+          if (!f.from) return;
+          const s = spots[Number(f.from.value)];
+          const keep = f.to.value;
+          const opts = [["", MAIN_SHELF], ...active.map((x) => [x.id,
+            x.kind === "machine" && x.room ? `${x.name} (${placeName(st.places, x.room)})` : x.name])].filter(([id]) => id !== s.place);
+          const want = opts.some(([id]) => id === keep) ? keep
+            : s.place ? "" : (opts.find(([id]) => id && id === p.homePlace) || opts.find(([id]) => id) || [""])[0];
+          f.to.innerHTML = opts.map(([id, name]) => `<option value="${esc(id)}"${id === want ? " selected" : ""}>${esc(name)}</option>`).join("");
+          const n = parseInt(f.qty.value, 10) || 0;
+          d2.querySelector('[data-role="mvhint"]').textContent = n > s.qty
+            ? `Only ${plural(s.qty, unit)} there.` : `${plural(Math.max(0, s.qty - n), unit)} left at ${s.where} after this.`;
+        };
+        sync();
+        form.addEventListener("change", sync);
+        form.addEventListener("input", (e) => { if (e.target.name === "qty") sync(); });
+        d2.querySelector('[data-act="cancel"]').addEventListener("click", () => d2.close());
+        form.addEventListener("submit", async (e) => {
+          e.preventDefault();
+          err.hidden = true;
+          const s = spots[Number(f.from.value)];
+          const n = parseInt(f.qty.value, 10);
+          if (!(n >= 1)) { err.textContent = "Enter how many to move."; err.hidden = false; return; }
+          if (n > s.qty) { err.textContent = `Only ${plural(s.qty, unit)} there.`; err.hidden = false; return; }
+          const to = f.to.value;
+          const btn = form.querySelector('[type="submit"]');
+          btn.disabled = true;
+          btn.textContent = "Moving…";
+          try {
+            await applyStock(p, {
+              type: "place-move", reason: `${placeName(st.places, s.place)} → ${placeName(st.places, to)}`.slice(0, 60), note: f.note.value,
+              ops: [{ loc: "shelf", place: s.place, batch: s.batch, expiry: s.expiry, delta: -n },
+                { loc: "shelf", place: to, batch: s.batch, expiry: s.expiry, delta: n }],
+            }, staff);
+            saved = true;
+            d2.close();
+            showToast(`${plural(n, unit)} moved to ${placeName(st.places, to)}`);
+          } catch (ex) {
+            console.error("Move to a place failed:", ex);
+            err.textContent = errText(ex, "Couldn't move it. Try again.");
+            err.hidden = false;
+            btn.disabled = false;
+            btn.textContent = "Move";
+          }
+        });
+        d2.addEventListener("close", () => resolve(saved));
+      });
+    }
+
     function sharedSecHtml(p) {
       const list = st.open.filter((c) => c.productId === p.id);
       return `<div class="inv-pd-sec"><h4>Opened now <small>(not counted in stock)</small></h4>${list.length ? `<ul class="inv-open">${list.map((c) => {
@@ -3272,7 +3522,8 @@ export function mountInventory(container, { param = "", staff = null } = {}) {
       const wasDay = /^\d{4}-\d{2}-\d{2}$/.test(m.effectiveDate || "") ? m.effectiveDate : dayKey(m.at || new Date());
       const wasNote = String(m.note || "").replace(/^Written off \d{4}-\d{2}-\d{2}\s*(·\s*)?/, "");
       const isWas = (x) => x.loc === was.loc && x.batch === was.batch && x.expiry === was.expiry;
-      const lots = lotsOf(p.id).map((l) => ({ ...l }));
+      // Main shelf and JT storage batches only: a write-off from a room is undone and done again
+      const lots = lotsOf(p.id).filter((l) => !l.place).map((l) => ({ ...l }));
       if (p.tracked && !lots.some(isWas)) lots.push({ ...was, qty: 0 });
       // What's there now, plus what this write-off puts back when it's changed
       const avail = (x) => (p.tracked ? (lots.find((l) => l.loc === x.loc && l.batch === x.batch && l.expiry === x.expiry) || { qty: 0 }).qty
@@ -3514,7 +3765,7 @@ export function mountInventory(container, { param = "", staff = null } = {}) {
         </div>` : "";
       const fromHtml = p.tracked
         ? (lots.length ? `<label class="lh-field"><span class="lh-label">Which one</span><select class="fb-select" name="slot">${lots.map((l, i) =>
-            `<option value="${i}">${esc(`${locLabel(l.loc)} · ${batchText(p, l.batch)} · Exp ${niceDate(l.expiry)} · ${plural(l.qty, unit)}`)}${
+            `<option value="${i}">${esc(`${lotWhere(l)} · ${batchText(p, l.batch)} · Exp ${niceDate(l.expiry)} · ${plural(l.qty, unit)}`)}${
               expiryState(l.expiry) === "expired" ? " · EXPIRED" : ""}</option>`).join("")}</select></label>`
           : '<p class="tb-none">There is no stock to send back.</p>')
         : `<div class="lh-field"><span class="lh-label">Taken from</span>${seg("sloc", LOCATIONS.map((l) => [l.key, `${l.label} (${p.stock[l.key]})`]),
@@ -3769,6 +4020,10 @@ export function mountInventory(container, { param = "", staff = null } = {}) {
       }
       const p = st.products.find((x) => x.id === id);
       if (!p) return;
+      if (e.target.closest('[data-act="place-move"]')) {
+        if (await placeMoveDialog(p)) { await load(); if (dlg.open) draw(); }
+        return;
+      }
       if (e.target.closest('[data-act="sale"]')) {
         if (await saleDialog(p)) { await load(); if (dlg.open) draw(); }
         return;
@@ -4834,6 +5089,13 @@ export function mountInventory(container, { param = "", staff = null } = {}) {
     if ((tab === "receive" || tab === "dockets") && body.contains(e.target)) return;   // these screens handle their own clicks
     if (e.target.closest('[data-act="set-kit"]')) { openSetKit(); return; }
     if (e.target.closest('[data-act="kit-from-shelf"]')) { openSetKit("", "shelf"); return; }
+    const pa = e.target.closest("[data-pladd]");
+    if (pa) { addPlace(pa.dataset.pladd); return; }
+    const pm = e.target.closest("[data-plmv]");
+    if (pm) { movePlace(Number(pm.closest("[data-pl]").dataset.pl), Number(pm.dataset.plmv)); return; }
+    if (e.target.closest('[data-act="pl-discard"]')) { st.placesDraft = null; renderPlaces(); return; }
+    const ps = e.target.closest('[data-act="pl-save"]');
+    if (ps) { savePlacesNow(ps); return; }
     if (e.target.closest('[data-act="quick"]')) { toggleQuick(); return; }
     if (e.target.closest('[data-act="quick-discard"]')) { st.qv.clear(); renderStockList(); syncQuickBar(); return; }
     const qs = e.target.closest('[data-act="quick-save"]');
@@ -4941,6 +5203,14 @@ export function mountInventory(container, { param = "", staff = null } = {}) {
       return;
     }
     if (t.dataset.linesup) { st.lineSup[t.dataset.linesup] = t.value; renderRequests(); return; }
+    // Inventory → Places
+    if (t.dataset.plf) {
+      const x = st.placesDraft[Number(t.closest("[data-pl]").dataset.pl)];
+      const k = t.dataset.plf;
+      x[k] = t.type === "checkbox" ? t.checked : t.value;
+      if (k === "room" || k === "active") renderPlaces(); else syncPlBar();
+      return;
+    }
     const k = t.dataset.f;
     if (!k) return;
     if (k === "reqFilter" || k === "reqView") {
