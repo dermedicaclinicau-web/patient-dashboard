@@ -2492,7 +2492,17 @@ export function mountInventory(container, { param = "", staff = null } = {}) {
 
     const bl = labelTyped || batchName(p);
     const blLow = bl.toLowerCase();
-    const locs = LOCATIONS.filter((l) => p.stock[l.key] > 0);
+    // Each spot that holds it: the Main shelf, each room or machine, and JT storage
+    const inPlace = new Map();
+    st.lots.forEach((l) => {
+      if (l.productId === p.id && l.loc === "shelf" && l.place) inPlace.set(l.place, (inPlace.get(l.place) || 0) + l.qty);
+    });
+    const spots = [
+      { key: "shelf", loc: "shelf", place: "", label: inPlace.size ? MAIN_SHELF : "Shelf", qty: mainQty(p) },
+      ...[...inPlace].map(([id, n]) => ({ key: `@${id}`, loc: "shelf", place: id, label: placeName(st.places, id), qty: n })),
+      { key: "jt", loc: "jt", place: "", label: "JT storage", qty: p.stock.jt },
+    ].filter((s) => s.qty > 0);
+    const spotOf = (k) => spots.find((s) => s.key === k);
     const row = (qty = "") => `
       <div class="inv-trk-row" data-trkrow>
         <input class="fe-input" data-k="batch" maxlength="40" placeholder="${esc(bl)} number" aria-label="${esc(bl)} number" autocomplete="off" />
@@ -2508,11 +2518,11 @@ export function mountInventory(container, { param = "", staff = null } = {}) {
           <div class="lh-dialog-head"><h3>Track ${esc(blLow)} and expiry: ${esc(p.name)}</h3>
             <p>Check the labels of what's there now and enter each ${esc(blLow)} with its expiry date. They need to add up to
               what's in stock, so the totals don't change.</p></div>
-          ${locs.map((l) => `
-            <section class="inv-trk-sec" data-loc="${l.key}">
-              <h4>${esc(l.label)} <small data-role="sum"></small></h4>
+          ${spots.map((s) => `
+            <section class="inv-trk-sec" data-loc="${esc(s.key)}">
+              <h4>${esc(s.label)} <small data-role="sum"></small></h4>
               <div class="inv-trk-head"><span>${esc(bl)}</span><span>Expiry</span><span>How many</span><span></span></div>
-              <div data-role="rows">${row(p.stock[l.key])}</div>
+              <div data-role="rows">${row(s.qty)}</div>
               <button type="button" class="hx-add" data-act="trk-add">+ Another ${esc(blLow)}</button>
             </section>`).join("")}
           <small class="fe-note">Only a month and year on the box? Use the last day of that month.</small>
@@ -2526,11 +2536,11 @@ export function mountInventory(container, { param = "", staff = null } = {}) {
       const err = dlg.querySelector(".lh-error");
 
       const sync = () => dlg.querySelectorAll(".inv-trk-sec").forEach((sec) => {
-        const loc = sec.dataset.loc;
+        const spot = spotOf(sec.dataset.loc);
         const typed = [...sec.querySelectorAll('[data-k="qty"]')].reduce((a, el) => a + (parseInt(el.value, 10) || 0), 0);
         const sum = sec.querySelector('[data-role="sum"]');
-        sum.textContent = `${typed} of ${plural(p.stock[loc], p.stockUnit)}`;
-        sum.className = typed === p.stock[loc] ? "is-ok" : "is-bad";
+        sum.textContent = `${typed} of ${plural(spot.qty, p.stockUnit)}`;
+        sum.className = typed === spot.qty ? "is-ok" : "is-bad";
         const rows = sec.querySelectorAll("[data-trkrow]");
         rows.forEach((r) => { r.querySelector('[data-act="trk-rm"]').hidden = rows.length < 2; });
       });
@@ -2558,7 +2568,7 @@ export function mountInventory(container, { param = "", staff = null } = {}) {
         const splits = [];
         try {
           dlg.querySelectorAll(".inv-trk-sec").forEach((sec) => {
-            const loc = sec.dataset.loc;
+            const spot = spotOf(sec.dataset.loc);
             let total = 0;
             sec.querySelectorAll("[data-trkrow]").forEach((r) => {
               const batch = r.querySelector('[data-k="batch"]').value.trim();
@@ -2573,10 +2583,10 @@ export function mountInventory(container, { param = "", staff = null } = {}) {
               }
               if (!(qty >= 1)) throw new Error(`Enter how many for ${bl} ${batch}.`);
               total += qty;
-              splits.push({ loc, batch, expiry: exp.value, qty });
+              splits.push({ loc: spot.loc, place: spot.place, batch, expiry: exp.value, qty });
             });
-            if (total !== p.stock[loc]) {
-              throw new Error(`${locLabel(loc)}: ${total} entered, but there ${p.stock[loc] === 1 ? "is" : "are"} ${plural(p.stock[loc], p.stockUnit)}. They need to add up.`);
+            if (total !== spot.qty) {
+              throw new Error(`${spot.label}: ${total} entered, but there ${spot.qty === 1 ? "is" : "are"} ${plural(spot.qty, p.stockUnit)}. They need to add up.`);
             }
           });
         } catch (ex) {

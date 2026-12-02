@@ -516,40 +516,41 @@ export async function saveProduct(id, data, staff) {
 }
 
 /* ---------- Turning batch & expiry on or off for a product that already has stock ---------- */
-// The totals never change. On: the plain amount in each place becomes the batches typed in (they must add up).
-// Off: every batch in each place is added together into one plain amount. One transaction, logged in Activity.
-// splits (on only): [{ loc, batch, expiry, qty }]
+// The totals never change. On: the plain amount in each spot (the Main shelf, each room or machine, JT storage)
+// becomes the batches typed in for that spot (they must add up). Off: each spot's batches are added together into
+// one plain amount, so rooms and machines keep what they had. One transaction, logged in Activity.
+// splits (on only): [{ loc, place, batch, expiry, qty }]   (place: a room or machine on the Shelf, "" for the Main shelf)
 export async function setTracking(product, on, splits, staff) {
   const by = who(staff);
   const byUid = uid();
   const pRef = doc(db, "inv_products", product.id);
-  const plainId = (loc) => lotId(product.id, loc, "", "");
   const label = batchName(product).toLowerCase();
-  if (on && placedQty(await listLotsForProduct(product.id), product.id) > 0) {
-    throw new Error("Some of it is kept in rooms or machines. Move it back to the Main shelf first, then turn this on.");
-  }
+  const plainId = (loc, place = "") => lotId(product.id, loc, "", "", place);
+  const spotKey = (loc, place) => (loc === "jt" ? "jt" : place ? `@${place}` : "shelf");
+  const [existing, placeList] = await Promise.all([listLotsForProduct(product.id), getPlaces().catch(() => [])]);
+  const places = [...new Set(existing.filter((l) => l.loc === "shelf" && l.place).map((l) => l.place))];
+  const spotName = (k) => (k === "jt" ? "JT storage" : k === "shelf" ? (places.length ? MAIN_SHELF : "Shelf")
+    : placeName(placeList, k.slice(1)));
 
   const want = new Map();
-  let ids;
   if (on) {
     (Array.isArray(splits) ? splits : []).forEach((s) => {
       const loc = s.loc === "jt" ? "jt" : "shelf";
+      const place = loc === "shelf" && PLACE_ID_RE.test(s.place || "") ? s.place : "";
       const batch = clip(s.batch, 40);
       const expiry = KEY_RE.test(s.expiry || "") ? s.expiry : "";
       const qty = parseInt(s.qty, 10);
       if (!batch || !expiry) throw new Error(`Each ${label} needs its number and expiry date.`);
       if (!(qty >= 1)) throw new Error(`Each ${label} needs how many (1 or more).`);
-      const id = lotId(product.id, loc, batch, expiry);
-      const w = want.get(id) || { loc, batch, expiry, qty: 0 };
+      const id = lotId(product.id, loc, batch, expiry, place);
+      const w = want.get(id) || { loc, place, batch, expiry, qty: 0 };
       w.qty += qty;
       want.set(id, w);
     });
     if (!want.size) throw new Error(`Enter at least one ${label}.`);
-    ids = [...new Set([plainId("shelf"), plainId("jt"), ...want.keys()])];
-  } else {
-    const snap = await getDocs(query(collection(db, "inv_lots"), where("productId", "==", product.id)));
-    ids = [...new Set([plainId("shelf"), plainId("jt"), ...snap.docs.map((d) => d.id)])];
   }
+  const plainIds = new Set([plainId("shelf"), plainId("jt"), ...places.map((pl) => plainId("shelf", pl))]);
+  const ids = [...new Set([...plainIds, ...existing.map((l) => l.id), ...want.keys()])];
 
   return runTransaction(db, async (tx) => {
     // ---- Reads ----
@@ -562,47 +563,67 @@ export async function setTracking(product, on, splits, staff) {
     const s = pd.stock || {};
     const stock = { shelf: Number(s.shelf) || 0, jt: Number(s.jt) || 0 };
     const unit = String(pd.stockUnit || product.stockUnit || "item");
+    const qtyOf = (id) => { const sn = snaps.get(id); return sn && sn.exists() ? Number(sn.data().qty) || 0 : 0; };
 
     // ---- Writes ----
     const lines = [];
     const put = (id, d, qty) => {
       const sn = snaps.get(id);
       tx.set(doc(db, "inv_lots", id), {
-        productId: product.id, loc: d.loc, batch: d.batch, expiry: d.expiry, qty,
+        productId: product.id, loc: d.loc, place: d.place || "", batch: d.batch, expiry: d.expiry, qty,
         updatedAt: serverTimestamp(), ...(sn && sn.exists() ? {} : { createdAt: serverTimestamp() }),
       }, { merge: true });
     };
 
     if (on) {
-      LOCATIONS.forEach(({ key }) => {
-        const typed = [...want.values()].filter((w) => w.loc === key).reduce((a, w) => a + w.qty, 0);
-        if (typed !== stock[key]) {
-          throw new Error(`${locLabel(key)} has ${plural(stock[key], unit)}, but ${typed} have been entered. They need to add up. ` +
-            "If stock has just been used, close this, reload and try again.");
+      // What's in each spot now: a room or machine from its own record, the Main shelf is the rest of the Shelf
+      const have = new Map(places.map((pl) => [`@${pl}`, qtyOf(plainId("shelf", pl))]));
+      const inPlaces = [...have.values()].reduce((a, n) => a + n, 0);
+      have.set("shelf", Math.max(0, stock.shelf - inPlaces));
+      have.set("jt", stock.jt);
+      const typed = new Map();
+      want.forEach((w) => { const k = spotKey(w.loc, w.place); typed.set(k, (typed.get(k) || 0) + w.qty); });
+      new Set([...have.keys(), ...typed.keys()]).forEach((k) => {
+        const h = have.get(k) || 0, t = typed.get(k) || 0;
+        if (t !== h) {
+          throw new Error(`${spotName(k)} has ${plural(h, unit)}, but ${t} ${t === 1 ? "has" : "have"} been entered. They need to add up. ` +
+            "If stock has just been used or moved, close this, reload and try again.");
         }
       });
-      LOCATIONS.forEach(({ key }) => {
-        const sn = snaps.get(plainId(key));
-        if (sn.exists() && Number(sn.data().qty)) tx.update(sn.ref, { qty: 0, updatedAt: serverTimestamp() });
-        if (stock[key]) lines.push({ loc: key, batch: "", expiry: "", delta: -stock[key] });
+      // The plain amounts come off, the batches go on
+      [["shelf", ""], ["jt", ""], ...places.map((pl) => ["shelf", pl])].forEach(([loc, pl]) => {
+        const sn = snaps.get(plainId(loc, pl));
+        if (sn && sn.exists() && Number(sn.data().qty)) tx.update(sn.ref, { qty: 0, updatedAt: serverTimestamp() });
+        const n = have.get(spotKey(loc, pl)) || 0;
+        if (n) lines.push({ loc, place: pl, batch: "", expiry: "", delta: -n });
       });
       want.forEach((w, id) => {
-        const sn = snaps.get(id);
-        put(id, w, (sn.exists() ? Number(sn.data().qty) || 0 : 0) + w.qty);
-        lines.push({ loc: w.loc, batch: w.batch, expiry: w.expiry, delta: w.qty });
+        put(id, w, qtyOf(id) + w.qty);
+        lines.push({ loc: w.loc, place: w.place, batch: w.batch, expiry: w.expiry, delta: w.qty });
       });
     } else {
+      // Every batch comes off. Each room or machine gets its own total back; the Main shelf and JT storage the rest.
+      const inPlace = new Map();
       snaps.forEach((sn, id) => {
-        if (!sn.exists() || id === plainId("shelf") || id === plainId("jt")) return;
+        if (!sn.exists() || plainIds.has(id)) return;
         const d = sn.data();
         const q = Number(d.qty) || 0;
         if (!q) return;
+        const loc = d.loc === "jt" ? "jt" : "shelf";
+        const pl = loc === "shelf" ? String(d.place || placeOfId(id)) : "";
         tx.update(sn.ref, { qty: 0, updatedAt: serverTimestamp() });
-        lines.push({ loc: d.loc === "jt" ? "jt" : "shelf", batch: String(d.batch || ""), expiry: String(d.expiry || ""), delta: -q });
+        lines.push({ loc, place: pl, batch: String(d.batch || ""), expiry: String(d.expiry || ""), delta: -q });
+        if (pl) inPlace.set(pl, (inPlace.get(pl) || 0) + q);
       });
-      LOCATIONS.forEach(({ key }) => {
-        if (stock[key] || snaps.get(plainId(key)).exists()) put(plainId(key), { loc: key, batch: "", expiry: "" }, stock[key]);
-        if (stock[key]) lines.push({ loc: key, batch: "", expiry: "", delta: stock[key] });
+      inPlace.forEach((n, pl) => {
+        put(plainId("shelf", pl), { loc: "shelf", place: pl, batch: "", expiry: "" }, n);
+        lines.push({ loc: "shelf", place: pl, batch: "", expiry: "", delta: n });
+      });
+      const main = Math.max(0, stock.shelf - [...inPlace.values()].reduce((a, n) => a + n, 0));
+      [["shelf", main], ["jt", stock.jt]].forEach(([loc, n]) => {
+        const id = plainId(loc);
+        if (n || snaps.get(id).exists()) put(id, { loc, place: "", batch: "", expiry: "" }, n);
+        if (n) lines.push({ loc, place: "", batch: "", expiry: "", delta: n });
       });
     }
 
@@ -614,7 +635,6 @@ export async function setTracking(product, on, splits, staff) {
     });
   });
 }
-
 
 // Corrects a batch's number and/or expiry (a typo, a wrong date). The quantity doesn't change.
 // both: also correct the same batch in the other place. A batch that already exists with the new details is added to.
