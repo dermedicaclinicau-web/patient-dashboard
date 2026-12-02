@@ -208,31 +208,46 @@ export function topUpPlan({ products, lots, places, levels = {}, flags = [] }) {
 }
 
 // Reception: n from the Main shelf into a room or machine, oldest expiry first (never expired stock). A room move.
-export async function topUpPlace(product, placeId, qty, staff, placeLabel = "") {
+// boxes (boxed products): how many of the n are whole boxes. Each comes from one batch that still has a full box,
+// the way it's picked up off the shelf; any loose ones come oldest expiry first.
+export async function topUpPlace(product, placeId, qty, staff, placeLabel = "", { boxes = 0 } = {}) {
   const n = parseInt(qty, 10);
   if (!(n >= 1)) throw new Error("Enter how many were moved.");
   if (!PLACE_ID_RE.test(placeId || "")) throw new Error("Choose the room.");
+  const per = Math.max(1, parseInt(product.packSize, 10) || 1);
+  const ou = product.orderUnit || "box";
+  const whole = per > 1 ? Math.min(Math.max(0, parseInt(boxes, 10) || 0), Math.floor(n / per)) : 0;
   const ops = [];
   if (product.tracked) {
     const main = (await listLotsForProduct(product.id))   // oldest expiry first
-      .filter((l) => l.loc === "shelf" && !l.place && l.qty > 0 && expiryState(l.expiry) !== "expired");
-    let left = n;
+      .filter((l) => l.loc === "shelf" && !l.place && l.qty > 0 && expiryState(l.expiry) !== "expired")
+      .map((l) => ({ ...l, take: 0 }));
+    for (let b = 0; b < whole; b++) {
+      const l = main.find((x) => x.qty - x.take >= per);
+      if (!l) {
+        throw new Error(`There's no full ${ou} left on the Main shelf${b ? ` after ${plural(b, ou)}` : ""}. `
+          + `Move loose ${unitPlural(product.stockUnit)} instead.`);
+      }
+      l.take += per;
+    }
+    let left = n - whole * per;
     for (const l of main) {
       if (!left) break;
-      const k = Math.min(left, l.qty);
-      ops.push({ loc: "shelf", place: "", batch: l.batch, expiry: l.expiry, delta: -k },
-        { loc: "shelf", place: placeId, batch: l.batch, expiry: l.expiry, delta: k });
-      left -= k;
+      const k = Math.min(left, l.qty - l.take);
+      if (k > 0) { l.take += k; left -= k; }
     }
     if (left) throw new Error(`Only ${plural(n - left, product.stockUnit)} on the Main shelf that haven't expired.`);
+    main.filter((l) => l.take).forEach((l) => ops.push(
+      { loc: "shelf", place: "", batch: l.batch, expiry: l.expiry, delta: -l.take },
+      { loc: "shelf", place: placeId, batch: l.batch, expiry: l.expiry, delta: l.take }));
   } else {
     ops.push({ loc: "shelf", place: "", delta: -n }, { loc: "shelf", place: placeId, delta: n });
   }
   return applyStock(product, {
-    type: "place-move", ops, reason: `${MAIN_SHELF} → ${placeLabel || placeId}`.slice(0, 60), note: "Room top-up",
+    type: "place-move", ops, reason: `${MAIN_SHELF} → ${placeLabel || placeId}`.slice(0, 60),
+    note: whole ? `Room top-up · ${plural(whole, ou)}` : "Room top-up",
   }, staff);
 }
-
 // Room top-ups → Machines: each machine's fitted consumables, what's left, and whether a spare is ready.
 // open: listOpenContainers(). → [{ place, items: [{ p, fitted: [{ c, left }], left, treatments, low, out, spareHere, spareMain }] }]
 export function machinePlan({ products, lots, places, open = [] }) {

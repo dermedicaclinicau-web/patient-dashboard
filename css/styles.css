@@ -16180,3 +16180,7 @@ body:not(.scan-app) .dkx-doc { top: calc(var(--topbar-h) + var(--recbar-h, 0px) 
 .inv-bx .inv-num{width:64px}
 .inv-bx small{color:#475569}
 .inv-bx em{font-style:normal;font-size:12px;color:#64748b}
+
+/* Room top-ups: boxes + loose */
+.tu-qty.inv-bx{gap:4px}
+.tu-qty.inv-bx .inv-num{width:56px}

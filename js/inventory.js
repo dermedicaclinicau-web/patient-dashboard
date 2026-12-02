@@ -1997,23 +1997,39 @@ export function mountInventory(container, { param = "", staff = null } = {}) {
   function renderTopups() {
     const groups = topups();
     const anyLevels = Object.keys(st.levels).length > 0;
+    // Boxed products (e.g. 50 vials in a box): suggested in whole boxes, the way it's handed over
+    const tuQty = (g, x, u) => {
+      const per = Math.max(1, parseInt(x.p.packSize, 10) || 1);
+      const off = x.main ? "" : " disabled";
+      if (per < 2) {
+        return `<label class="tu-qty"><input class="fe-input inv-num" type="number" min="1" step="1" inputmode="numeric" data-tuqty
+          value="${x.qty || ""}"${off} aria-label="${esc(`How many ${u} moved to ${g.place.name}`)}" /><span>${esc(u)}</span></label>`;
+      }
+      const ou = unitPlural(x.p.orderUnit || "box");
+      const b = Math.min(Math.ceil(x.need / per), Math.floor(x.main / per));
+      const l = b ? 0 : Math.min(x.need, x.main);
+      return `<span class="tu-qty inv-bx">
+        <input class="fe-input inv-num" type="number" min="0" step="1" inputmode="numeric" data-tub value="${b || ""}" placeholder="0"${off}
+          aria-label="${esc(`Full ${ou} moved to ${g.place.name}`)}" /><small>${esc(ou)} +</small>
+        <input class="fe-input inv-num" type="number" min="0" step="1" inputmode="numeric" data-tul value="${l || ""}" placeholder="0"${off}
+          aria-label="${esc(`Loose ${u} moved to ${g.place.name}`)}" /><small>${esc(u)}</small></span>`;
+    };
     const row = (g, x) => {
       const u = unitPlural(x.p.stockUnit);
       const detail = [x.level ? `Keeps ${x.level.par} · top up at ${x.level.min} or below` : "No level set",
-        x.main ? `Main shelf: ${x.main}` : ""].filter(Boolean).join(" · ");
+        x.main ? `Main shelf: ${x.main}${boxText(x.p, x.main) ? ` (${boxText(x.p, x.main)})` : ""}` : ""].filter(Boolean).join(" · ");
       return `<div class="tu-row" data-tup="${esc(x.p.id)}" data-tupl="${esc(g.place.id)}">
         <span class="tu-name"><strong>${esc(x.p.name)}</strong><small>${esc(detail)}</small>
           ${x.flag ? `<span class="inv-flag is-warn" title="${esc(`Last on ${when(x.flag.at)}`)}">Found empty on ${esc(plural(x.flag.times, "treatment record"))}</span>` : ""}
           ${x.main ? "" : '<span class="inv-flag is-bad">None on the Main shelf: order more</span>'}</span>
         <span class="tu-have"><b>${x.have}</b><small>there now</small></span>
-        <label class="tu-qty"><input class="fe-input inv-num" type="number" min="1" step="1" inputmode="numeric" data-tuqty
-          value="${x.qty || ""}"${x.main ? "" : " disabled"} aria-label="${esc(`How many ${u} moved to ${g.place.name}`)}" /><span>${esc(u)}</span></label>
+        ${tuQty(g, x, u)}
         <button type="button" class="lh-btn is-primary" data-tumove${x.main ? "" : " disabled"}>Moved</button>
       </div>`;
     };
     body.innerHTML = `
       <div class="tu-intro"><div><h3>${groups.length ? `${groups.length} ${groups.length === 1 ? "place needs" : "places need"} stock` : "Room top-ups"}</h3>
-        <p class="muted">Take it from the Main shelf, oldest expiry first, put it in the room, then press Moved.
+        <p class="muted">Take it from the Main shelf, oldest expiry first (a whole box comes from one sealed box), put it in the room, then press Moved.
           It's logged as a room move, and the Shelf total doesn't change.</p></div></div>
       ${groups.length ? groups.map((g) => {
         const pl = g.place;
@@ -2036,9 +2052,13 @@ export function mountInventory(container, { param = "", staff = null } = {}) {
     const p = st.products.find((x) => x.id === rowEl.dataset.tup);
     const pl = st.places.find((x) => x.id === rowEl.dataset.tupl);
     if (!p || !pl) return false;
-    const n = parseInt(rowEl.querySelector("[data-tuqty]").value, 10);
+    const qi = rowEl.querySelector("[data-tuqty]");
+    const per = Math.max(1, parseInt(p.packSize, 10) || 1);
+    const boxes = qi ? 0 : parseInt(rowEl.querySelector("[data-tub]").value, 10) || 0;
+    const n = qi ? parseInt(qi.value, 10)
+      : boxes * per + (parseInt(rowEl.querySelector("[data-tul]").value, 10) || 0);
     if (!(n >= 1)) throw new Error(`${p.name}: enter how many were moved.`);
-    await topUpPlace(p, pl.id, n, staff, pl.name);
+    await topUpPlace(p, pl.id, n, staff, pl.name, { boxes });
     return true;
   }
   async function topUpRow(rowEl, btn) {
@@ -3566,6 +3586,9 @@ export function mountInventory(container, { param = "", staff = null } = {}) {
             place: l.place, batch: "", expiry: "", qty: l.qty, where: placeName(st.places, l.place), label: placeName(st.places, l.place) }))])
         .filter((s) => s.qty > 0);
       const first = Math.max(0, spots.findIndex((s) => !s.place));
+      const per = Math.max(1, parseInt(p.packSize, 10) || 1);
+      const ou = p.orderUnit || "box";
+      const oneBox = per > 1 && spots[first] && spots[first].qty >= per;
       return new Promise((resolve) => {
         let saved = false;
         const d2 = openDialog("inv-dlg", `
@@ -3576,9 +3599,15 @@ export function mountInventory(container, { param = "", staff = null } = {}) {
               <label class="lh-field"><span class="lh-label">From</span><select class="fb-select" name="from">${spots.map((s, i) =>
                 `<option value="${i}"${i === first ? " selected" : ""}>${esc(`${s.label} · ${plural(s.qty, unit)}`)}</option>`).join("")}</select></label>
               <label class="lh-field"><span class="lh-label">To</span><select class="fb-select" name="to"></select></label>
-              <label class="lh-field"><span class="lh-label">How many</span>
+              ${per > 1 ? `<div class="lh-field"><span class="lh-label">How many</span>
+                <span class="inv-bx">
+                  <input class="fe-input inv-num" name="qb" type="number" min="0" step="1" inputmode="numeric" value="${oneBox ? 1 : 0}"
+                    aria-label="${esc(`Full ${unitPlural(ou)}`)}" /><small>${esc(unitPlural(ou))} +</small>
+                  <input class="fe-input inv-num" name="qty" type="number" min="0" step="1" inputmode="numeric" value="${oneBox ? 0 : 1}"
+                    aria-label="${esc(`Loose ${unitPlural(unit)}`)}" /><small>${esc(unitPlural(unit))}</small></span></div>`
+              : `<label class="lh-field"><span class="lh-label">How many</span>
                 <div class="fe-num"><input class="fe-input" name="qty" type="number" min="1" step="1" inputmode="numeric" value="1" />
-                  <span>${esc(unitPlural(unit))}</span></div></label>
+                  <span>${esc(unitPlural(unit))}</span></div></label>`}
               <p class="inv-hint" data-role="mvhint"></p>
               <label class="lh-field"><span class="lh-label">Note (optional)</span>
                 <input name="note" maxlength="300" placeholder="e.g. Weekly room top-up" /></label>`
@@ -3592,6 +3621,8 @@ export function mountInventory(container, { param = "", staff = null } = {}) {
         const form = d2.querySelector("form");
         const f = form.elements;
         const err = d2.querySelector(".lh-error");
+        // Full boxes + loose, as one number
+        const total = () => (parseInt(f.qty.value, 10) || 0) + (f.qb ? (parseInt(f.qb.value, 10) || 0) * per : 0);
         const sync = () => {
           if (!f.from) return;
           const s = spots[Number(f.from.value)];
@@ -3601,19 +3632,21 @@ export function mountInventory(container, { param = "", staff = null } = {}) {
           const want = opts.some(([id]) => id === keep) ? keep
             : s.place ? "" : (opts.find(([id]) => id && id === p.homePlace) || opts.find(([id]) => id) || [""])[0];
           f.to.innerHTML = opts.map(([id, name]) => `<option value="${esc(id)}"${id === want ? " selected" : ""}>${esc(name)}</option>`).join("");
-          const n = parseInt(f.qty.value, 10) || 0;
+          const n = total();
+          const after = Math.max(0, s.qty - n);
           d2.querySelector('[data-role="mvhint"]').textContent = n > s.qty
-            ? `Only ${plural(s.qty, unit)} there.` : `${plural(Math.max(0, s.qty - n), unit)} left at ${s.where} after this.`;
+            ? `Only ${plural(s.qty, unit)} there${boxText(p, s.qty) ? ` (${boxText(p, s.qty)})` : ""}.`
+            : `${per > 1 ? `Moving ${plural(n, unit)}. ` : ""}${plural(after, unit)}${boxText(p, after) ? ` (${boxText(p, after)})` : ""} left at ${s.where} after this.`;
         };
         sync();
         form.addEventListener("change", sync);
-        form.addEventListener("input", (e) => { if (e.target.name === "qty") sync(); });
+        form.addEventListener("input", (e) => { if (e.target.name === "qty" || e.target.name === "qb") sync(); });
         d2.querySelector('[data-act="cancel"]').addEventListener("click", () => d2.close());
         form.addEventListener("submit", async (e) => {
           e.preventDefault();
           err.hidden = true;
           const s = spots[Number(f.from.value)];
-          const n = parseInt(f.qty.value, 10);
+          const n = total();
           if (!(n >= 1)) { err.textContent = "Enter how many to move."; err.hidden = false; return; }
           if (n > s.qty) { err.textContent = `Only ${plural(s.qty, unit)} there.`; err.hidden = false; return; }
           const to = f.to.value;
