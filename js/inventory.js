@@ -31,6 +31,7 @@ import { showToast } from "./utils.js";
 import { mountReceivePo, deliveryStatus } from "./receive-po.js";
 import { listWaitingDockets } from "./scanner-api.js";
 import { renderKits } from "./inventory-kits.js";
+import { openKitDays } from "./kit-days.js";
 import { openProductImport, exportProductsCsv } from "./inventory-import.js";
 import { renderNotifications } from "./notifications.js";
 import { renderServiceLinks } from "./service-links.js";
@@ -477,6 +478,7 @@ export function mountInventory(container, { param = "", staff = null } = {}) {
     reqCfg: { notifyIds: [], urgentOnly: false, approverId: "", approverName: "" },   // who approves order requests
     sel: new Set(), pq: "", pcat: "", psup: "",  pcount: "",
     pquick: "", pfold: new Set(),   // Products: the quick filter chip, and the category groups folded away
+    kitNow: null, kq: "", kf: "",   // Kits: everyone's kits as loaded, the name search, and the filter chip
     counts: [], invs: [], lastCounts: new Map(), open: [], bases: new Map(),
     quick: false, qv: new Map(),   // Stock → Update digital count: on/off, and what's been typed ("productId|loc" → "12")
     dockets: null,   // Purchase orders: scanned dockets not yet received (loaded when the tab opens)
@@ -593,19 +595,165 @@ export function mountInventory(container, { param = "", staff = null } = {}) {
     }
     else renderActivity();
   }
-  /* ---------- Kits (admins: set an injector's kit) ---------- */
+  /* ---------- Kits: everyone's kit now (Admins and JT approvers), then handovers, releases and saved short ---------- */
   function renderKitsTab() {
     const opts = { staff, products: st.products, lots: st.lots, canKit, canJt, canManage, reload: load };
-    if (!canManage) { renderKits(body, opts); return; }
+    if (!canManage && !canJt) { renderKits(body, opts); return; }   // injectors: their own kit
     body.innerHTML = `
-      <div class="inv-tools kit-admin-bar">
-        <p class="muted">Moving someone over from the old app, or their kit is wrong? Set it to what they physically have.</p>
-        <span class="inv-spacer"></span>
-        <button type="button" class="ff-btn" data-act="kit-from-shelf">Already in a kit, still on the Shelf</button>
-        <button type="button" class="ff-btn is-primary" data-act="set-kit">Set an injector's kit</button>
+      <div class="kt-hero">
+        <div><h3>Kits</h3><p class="muted">What each injector is carrying now. Below: handovers between colleagues,
+          JT storage releases and records saved short.</p></div>
+        ${canManage ? `<div class="kt-hero-acts">
+          <button type="button" class="ff-btn" data-act="kit-from-shelf"
+            title="Vials added to someone's kit by hand that are still showing on the Shelf">Already in a kit, still on the Shelf</button>
+          <button type="button" class="ff-btn is-primary" data-act="set-kit"
+            title="Moving someone over from the old app, or their kit is wrong? Set it to what they physically have.">Set an injector's kit</button>
+        </div>` : ""}
       </div>
+      <div data-role="kitsnow"><div class="skeleton" style="height:240px;border-radius:16px"></div></div>
+      <h3 class="kt-sec">Handovers, releases and saved short</h3>
       <div data-role="kits"></div>`;
     renderKits(body.querySelector('[data-role="kits"]'), opts);
+    loadKitsNow();
+  }
+
+  async function loadKitsNow() {
+    const box = body.querySelector('[data-role="kitsnow"]');
+    if (!box) return;
+    try {
+      const [kits, staffList, days] = await Promise.all([
+        listKits(),
+        fetchStaffList().catch(() => []),
+        listKitDays(new Date(Date.now() - 14 * 864e5), new Date(Date.now() + 864e5)).catch(() => []),
+      ]);
+      st.kitNow = { kits, staffList, days };
+      drawKitsNow();
+    } catch (err) {
+      console.error("Kits not loaded:", err);
+      if (box.isConnected) box.innerHTML = `<div class="tm-empty is-error">${esc(errText(err, "Couldn't load everyone's kits. Try again."))}</div>`;
+    }
+  }
+
+  // Everyone carrying a kit, and every injector with nothing in theirs
+  function kitPeople() {
+    const { kits, staffList, days } = st.kitNow;
+    const kitPs = st.products.filter((p) => p.active && isKitProduct(p));
+    const today = dayKey();
+    const people = new Map();
+    const add = (uid, name) => { if (uid && !people.has(uid)) people.set(uid, { uid: String(uid), name: String(name || "Unnamed"), kits: [] }); };
+    staffList.forEach((s) => { if (s.injector === true || s.carriesKit === true) add(s.id || s.uid, s.name); });
+    kits.forEach((k) => { add(k.staffUid, k.staffName); people.get(String(k.staffUid)).kits.push(k); });
+    const r1 = (n) => Math.round((Number(n) || 0) * 10) / 10;
+    const byExp = (a, b) => (a.expiry || "9999").localeCompare(b.expiry || "9999");
+    return [...people.values()].map((x) => {
+      const prods = kitPs.map((p) => {
+        const ks = x.kits.filter((k) => k.productId === p.id).sort(byExp);
+        const per = Number(p.dosePer) || 0;
+        const total = r1(ks.reduce((a, k) => a + k.sealed * (k.dosePer || per) + k.open, 0));
+        const states = ks.map((k) => expiryState(k.expiry));
+        return {
+          p, ks, total, sealed: ks.reduce((a, k) => a + k.sealed, 0),
+          opened: ks.filter((k) => k.open > 0)[0] || null,
+          exp: states.includes("expired") ? "expired" : states.includes("soon") ? "soon" : "",
+          tone: !total ? "empty" : total < per ? "low" : "ok",
+        };
+      }).filter((y) => y.ks.length || kitPs.length === 1);
+      const day = days.filter((d) => d.staffUid === x.uid && (d.start || d.end))
+        .sort((a, b) => b.dateKey.localeCompare(a.dateKey))[0] || null;
+      return {
+        ...x, prods, day,
+        flags: {
+          low: prods.some((y) => y.tone !== "ok"),
+          exp: prods.some((y) => y.exp),
+          expired: prods.some((y) => y.exp === "expired"),
+          notToday: !(day && day.dateKey === today && day.start),
+        },
+      };
+    }).sort((a, b) => a.name.localeCompare(b.name, "en-AU"));
+  }
+
+  const KT_FILTERS = [["", "Everyone"], ["low", "Running low"], ["exp", "Expiry to check"], ["today", "Not counted today"]];
+  const ktOk = (x) => !st.kf || (st.kf === "low" ? x.flags.low : st.kf === "exp" ? x.flags.exp : x.flags.notToday);
+
+  function drawKitsNow() {
+    const box = body.querySelector('[data-role="kitsnow"]');
+    if (!box || !st.kitNow) return;
+    if (!st.products.some((p) => p.active && isKitProduct(p))) {
+      box.innerHTML = '<div class="tm-empty">No products are carried in kits yet.</div>';
+      return;
+    }
+    const people = kitPeople();
+    st.kitList = people;
+    const kits = st.kitNow.kits;
+    const expN = kits.filter((k) => expiryState(k.expiry)).length;
+    const expiredN = kits.filter((k) => expiryState(k.expiry) === "expired").length;
+    const tile = (n, label, tone = "") => `<div class="kt-stat${n && tone ? ` is-${tone}` : ""}"><b>${n}</b><span>${esc(label)}</span></div>`;
+    const count = (fn) => people.filter(fn).length;
+    box.innerHTML = `
+      <div class="kt-stats">
+        ${tile(count((x) => x.kits.length), "Carrying a kit")}
+        ${tile(kits.reduce((a, k) => a + k.sealed, 0), "Unopened vials")}
+        ${tile(kits.filter((k) => k.open > 0).length, "Opened vials")}
+        ${tile(expN, expiredN ? `Batches expiring or expired (${expiredN} expired)` : "Batches expiring within 60 days", expiredN ? "bad" : "warn")}
+        ${tile(count((x) => x.flags.notToday), "Not counted today", "warn")}
+      </div>
+      <div class="kt-tools">
+        <label class="ib-search kt-find">${SEARCH}<input type="search" data-kt="kq" placeholder="Search injectors" value="${esc(st.kq)}" aria-label="Search injectors" /></label>
+        <div class="pp-chips" role="radiogroup" aria-label="Show">${KT_FILTERS.map(([k, l]) => {
+          const n = !k ? people.length : count((x) => (k === "low" ? x.flags.low : k === "exp" ? x.flags.exp : x.flags.notToday));
+          return `<label class="pp-chip${k && k !== "today" ? " is-warn" : ""}"><input type="radio" name="kf" value="${k}" data-kt="kf"${st.kf === k ? " checked" : ""} />
+            <span>${esc(l)}<em>${n}</em></span></label>`;
+        }).join("")}</div>
+      </div>
+      <div class="kt-grid" data-role="ktgrid"></div>`;
+    drawKitGrid();
+  }
+
+  function drawKitGrid() {
+    const grid = body.querySelector('[data-role="ktgrid"]');
+    if (!grid || !st.kitList) return;
+    const q = st.kq.trim().toLowerCase();
+    const list = st.kitList.filter((x) => ktOk(x) && (!q || x.name.toLowerCase().includes(q)));
+    const today = dayKey();
+    const tm = (d) => (d instanceof Date && !isNaN(d) ? d.toLocaleTimeString("en-AU", { hour: "numeric", minute: "2-digit" }) : "");
+    const initials = (s) => s.replace(/^dr\.?\s+/i, "").split(/\s+/).slice(0, 2).map((w) => w[0] || "").join("").toUpperCase() || "?";
+    const dayText = (d) => {
+      if (!d) return ["", "No Start of Day in the last 2 weeks"];
+      if (d.dateKey !== today) return ["", `Last counted ${countDay(d.dateKey)}`];
+      if (d.end) return ["ok", `Ended today ${tm(d.end.at)}`];
+      if (d.start && d.start.notInjecting) return ["", "Not injecting today"];
+      return ["ok", `Started today ${tm(d.start && d.start.at)}`];
+    };
+    const prod = (y) => {
+      const u = y.p.doseUnit || "units";
+      const pct = y.total > 0 ? Math.max(4, Math.min(100, Math.round((y.total / Math.max(1, y.p.dosePer)) * 100))) : 0;
+      return `<div class="kt-prod">
+        <div class="kt-ring is-${y.tone}" style="--p:${pct}" title="${esc(`${fmtN(y.total)} ${u} in the kit`)}">
+          <div><b>${fmtN(y.total)}</b><span>${esc(u)}</span></div></div>
+        <div class="kt-pinfo"><strong>${esc(y.p.name)}</strong>
+          <small>${y.opened ? `Opened ${esc(y.p.stockUnit)}: <b>${fmtN(y.opened.open)} ${esc(u)}</b> left` : `No opened ${esc(y.p.stockUnit)}`}${
+            y.sealed ? ` · <b>${esc(plural(y.sealed, y.p.stockUnit))}</b> unopened` : ""}</small>
+          ${y.ks.length ? `<span class="kt-batches">${y.ks.map((k) => {
+            const s = expiryState(k.expiry);
+            return `<span class="kt-batch${s ? ` is-${s === "expired" ? "bad" : "warn"}` : ""}" title="${esc(
+              `${k.sealed} unopened${k.open ? ` + ${fmtN(k.open)} ${u} opened` : ""}`)}">${esc(batchText(y.p, k.batch) || "No batch")}${
+              k.expiry ? ` · ${s === "expired" ? "expired" : "exp"} ${esc(niceDate(k.expiry))}` : ""}</span>`;
+          }).join("")}</span>` : '<span class="kt-none">Nothing in their kit</span>'}
+        </div></div>`;
+    };
+    grid.innerHTML = list.length ? list.map((x) => {
+      const [dTone, dText] = dayText(x.day);
+      const tone = x.flags.expired ? "bad" : x.flags.low || x.flags.exp ? "warn" : "ok";
+      return `<article class="kt-card is-${tone}">
+        <header class="kt-card-h"><span class="kt-av" aria-hidden="true">${esc(initials(x.name))}</span>
+          <div><strong>${esc(x.name)}</strong><small class="${dTone ? `is-${dTone}` : ""}">${esc(dText)}</small></div></header>
+        <div class="kt-prods">${x.prods.map(prod).join("")}</div>
+        <footer class="kt-card-f">
+          <button type="button" class="lh-btn is-quiet" data-ktdays="${esc(x.uid)}">Kit days</button>
+          ${canManage ? `<button type="button" class="lh-btn" data-ktset="${esc(x.uid)}">Set kit</button>` : ""}
+        </footer>
+      </article>`;
+    }).join("") : `<div class="tm-empty kt-empty">${st.kitList.length ? "Nobody matches." : "No injectors yet. Tick Injector on their staff record."}</div>`;
   }
 
   // Injectors from the staff list, their kit records, and anyone who counted a kit in the last 30 days
@@ -5657,7 +5805,8 @@ export function mountInventory(container, { param = "", staff = null } = {}) {
       return;
     }
     if (e.target.closest('[data-act="pp-clear"]')) { st.pq = ""; st.pcat = ""; st.psup = ""; st.pquick = ""; renderProducts(); return; }
-    if (e.target.closest('[data-act="set-kit"]')) { openSetKit(); return; }
+    if (t.dataset.linesup) { st.lineSup[t.dataset.linesup] = t.value; renderRequests(); return; }
+    if (t.dataset.kt) { st[t.dataset.kt] = t.value; drawKitGrid(); return; }   // Kits: search and filter chips
     if (e.target.closest('[data-act="kit-from-shelf"]')) { openSetKit("", "shelf"); return; }
     const ts = e.target.closest("[data-tustep]");
     if (ts) {
