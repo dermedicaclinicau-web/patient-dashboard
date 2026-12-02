@@ -22,6 +22,7 @@ import { warmUpLogin } from "./auth.js";
 import { can } from "./perms.js";
 import { openScanReview } from "./scanner-review.js";
 import { okPopup, popupOff } from "./scan-popup.js";
+import { mountConsumableRecord } from "./consumable-record.js";
 
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 const svg = (p) => `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${p}</svg>`;
@@ -231,9 +232,9 @@ export function mountScanner(container, { staff = null, kindPicker = true } = {}
   // With two or more, "Auto-detect" works out which one the photo is
   const REAL = [["billing", "Billing sheet"], ["docket", "Delivery docket"], ["rx", "Prescription"]].filter(([k]) => can(`scanner.${k}`));
   const KINDS = REAL.length < 2 ? REAL : kindPicker ? [["auto", "Auto-detect"]].concat(REAL) : [["auto", "Auto-detect"]];
+  // Without any Scanner tick: Record usage only (everyone can record what a room or machine used)
   if (!REAL.length) {
-    root.innerHTML = `<div class="state"><strong>No scanner access</strong>
-      Ask an Admin to tick “Scan billing sheets”, “Scan delivery dockets” or “Scan product prescriptions” for your role in Staff → Roles &amp; access.</div>`;
+    mountConsumableRecord(root, { staff });
     return;
   }
 
@@ -284,10 +285,15 @@ export function mountScanner(container, { staff = null, kindPicker = true } = {}
   const patientName = () => (st.patient && st.patient.name) || (st.review && st.review.patientName) || "";
 
   /* ===================== Screens ===================== */
-  const headHtml = () => (KINDS.length < 2 ? "" : `<div class="scan-head"><div class="scan-modes" role="tablist" aria-label="What you're scanning">
+  const USE_IC = svg('<path d="M9 11l3 3L22 4"/><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/>');
+  const headHtml = () => {
+    const tabs = KINDS.length < 2 ? "" : `<div class="scan-modes" role="tablist" aria-label="What you're scanning">
       ${KINDS.map(([k, label]) => `<button type="button" class="scan-mode${st.kind === k ? " is-on" : ""}" role="tab"
         aria-selected="${st.kind === k}" data-kind="${k}">${label}</button>`).join("")}
-    </div></div>`);
+    </div>`;
+    const use = st.mode === "camera" ? `<button type="button" class="scan-use-btn" data-act="use">${USE_IC}<span>Record usage</span></button>` : "";
+    return tabs || use ? `<div class="scan-head">${tabs}${use}</div>` : "";
+  };
 
   const tipText = () => (collecting()
     ? (st.pages.length ? `Page ${st.pages.length + 1}: fit the whole page inside the frame` : "Fit the whole delivery docket inside the frame")
@@ -534,6 +540,7 @@ export function mountScanner(container, { staff = null, kindPicker = true } = {}
     gotTimer = setTimeout(() => { g.hidden = true; g.classList.remove("is-on"); }, 1500);
   }
   const appCameraHtml = () => `
+    <button type="button" class="sa-use" data-act="use">${USE_IC}<span>Record usage in a room</span><b aria-hidden="true">›</b></button>
     <div data-role="pending-host">${pendingHtml()}</div>
     ${collecting() && st.pages.length
       ? `<button type="button" class="scan-pageback" data-act="page-back">← Back to ${plural(st.pages.length, "page")}</button>` : ""}
@@ -784,6 +791,11 @@ export function mountScanner(container, { staff = null, kindPicker = true } = {}
     root.classList.toggle("is-touch", !app && isMobile());              // phones and iPads: one column, bigger camera
     root.classList.toggle("is-full", st.full && st.mode === "camera");
     document.body.classList.toggle("scan-full", st.full && st.mode === "camera");
+    if (st.mode === "use") {   // Record usage draws itself
+      root.innerHTML = '<div data-role="use"></div>';
+      mountConsumableRecord(root.querySelector('[data-role="use"]'), { staff, onExit: () => { st.mode = "camera"; render(); } });
+      return;
+    }
     if (st.mode === "rx") {   // the prescription screen draws itself
       root.innerHTML = `${headHtml()}${bannerHtml()}<div data-role="rx"></div>`;
       mountRxResult(root.querySelector('[data-role="rx"]'),
@@ -1556,6 +1568,7 @@ export function mountScanner(container, { staff = null, kindPicker = true } = {}
   };
   let reviewing = false;   // one review window at a time
   root.addEventListener("click", (e) => {
+    if (st.mode === "use") return;   // Record usage handles its own taps
     if (e.target.closest('[data-role="tip"]') && st.camErr && st.mode === "camera") {
       st.camErr = "";
       stopCamera();
@@ -1651,6 +1664,7 @@ export function mountScanner(container, { staff = null, kindPicker = true } = {}
     const act = b.dataset.act;
     if (act === "cam-retry") { st.camErr = ""; stopCamera(); render(); }
     else if (act === "shoot") shoot();
+    else if (act === "use") { stopCamera(); st.mode = "use"; render(); }
     else if (act === "sa-checks") {
       const d = root.querySelector('[data-role="sa-sheet"]');
       if (d && !d.open) { drawStatus(); d.showModal(); loadChecks(true); }
@@ -1780,6 +1794,7 @@ export function mountScanner(container, { staff = null, kindPicker = true } = {}
 
   // Typing: the totals update straight away; the flags update when you leave the box
   root.addEventListener("input", (e) => {
+    if (st.mode === "use") return;
     const t = e.target;
     if (t.dataset.role === "bpq") {
       st.pq = t.value;
@@ -1808,6 +1823,7 @@ export function mountScanner(container, { staff = null, kindPicker = true } = {}
   });
 
   root.addEventListener("change", (e) => {
+    if (st.mode === "use") return;
     const t = e.target;
     if (t.dataset.role === "files") {   // the drop box's "choose files" (several at once)
       const list = [...(t.files || [])];

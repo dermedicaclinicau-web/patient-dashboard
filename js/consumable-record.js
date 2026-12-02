@@ -1,0 +1,482 @@
+// Scanner → Record usage: what a room or machine used, from one photo of it.
+// 1 Where are you? · 2 Take a photo of exactly what you're taking · 3 Is this right? · 4 Saved.
+// The AI finds the products; staff check them against the product photos, then it comes off that room's stock
+// (the Main shelf when the room has none). A product already on a treatment record today is only logged, unless staff say it's extra.
+import {
+  getPlaces, orderedPlaces, listProducts, isKitProduct, isMachineProduct, isSharedProduct,
+  recordRoomUse, roomUseContext, getMyLastPlace, setMyLastPlace, plural, unitPlural, catLabel,
+} from "./inventory-api.js";
+import { preparePhoto, readConsumables, uploadUsePhoto } from "./scanner-api.js";
+import { showToast } from "./utils.js";
+
+const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+const ic = (d) => `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${d}</svg>`;
+const IC = {
+  room: '<path d="M3 21h18"/><path d="M6 21V4a1 1 0 0 1 1-1h10a1 1 0 0 1 1 1v17"/><path d="M14 12h.01"/>',
+  machine: '<rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8"/><path d="M12 16v4"/><path d="M7 8h4"/>',
+  camera: '<path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"/><circle cx="12" cy="13" r="4"/>',
+  photo: '<rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><polyline points="21 15 16 10 5 21"/>',
+  back: '<path d="m15 18-6-6 6-6"/>',
+  check: '<path d="M20 6 9 17l-5-5"/>',
+  plus: '<path d="M12 5v14M5 12h14"/>',
+  search: '<circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/>',
+};
+const initials = (s) => String(s || "").replace(/[^A-Za-z0-9 ]/g, " ").trim().split(/\s+/).slice(0, 2)
+  .map((w) => w[0] || "").join("").toUpperCase() || "?";
+const thumbOf = (p) => (p && p.photos && p.photos[0]
+  ? `<img src="${esc(p.photos[0].thumb)}" alt="" loading="lazy" />` : `<span>${esc(initials(p ? p.name : "?"))}</span>`);
+const BOXY = /\b(box|boxes|pack|packs|packet|packets|carton|cartons|bag|bags|case)\b/i;
+const per = (p) => Math.max(1, parseInt(p && p.packSize, 10) || 1);
+
+export function mountConsumableRecord(el, { staff, onExit = null } = {}) {
+  if (!el) return;
+  injectStyles();
+  const st = { step: "place", places: [], products: [], place: null, last: "", photo: null, base64: "", photoUrl: "",
+    items: [], ctx: new Map(), busy: false, err: "", saved: [], big: false };
+  const prodOf = (id) => st.products.find((p) => p.id === id) || null;
+  const placeOf = (id) => st.places.find((x) => x.id === id) || null;
+  const units = (it, p) => (it.mode === "box" ? it.n * per(p) : it.n);
+  // A product found in the photo, or added by hand. Boxes when the photo shows a box; single items otherwise.
+  const newItem = (productId, n = 1, text = "", conf = 1, fromPhoto = false) => {
+    const p = prodOf(productId);
+    return { productId: p ? p.id : "", text, n: Math.max(1, n || 1), conf,
+      mode: p && per(p) > 1 && fromPhoto && BOXY.test(text) ? "box" : "each", deduct: null };
+  };
+
+  async function ensureCtx() {
+    const need = [...new Set(st.items.map((it) => it.productId).filter((id) => id && !st.ctx.has(id)))];
+    if (need.length) {
+      const m = await roomUseContext(st.place.id, need).catch((err) => { console.warn("Room stock not loaded:", err); return new Map(); });
+      m.forEach((v, k) => st.ctx.set(k, v));
+    }
+    // Already on a treatment record today: only logged, unless staff say it's extra
+    st.items.forEach((it) => { if (it.deduct === null && it.productId) { const c = st.ctx.get(it.productId); it.deduct = !(c && c.treated); } });
+  }
+
+  /* ---------- Screens ---------- */
+  const head = (title, sub = "", back = "") => `<header class="cr-head">
+      ${back ? `<button type="button" class="cr-back" data-cr="${back}" aria-label="Back">${ic(IC.back)}</button>` : ""}
+      <div><h2>${esc(title)}</h2>${sub ? `<p>${sub}</p>` : ""}</div></header>`;
+
+  function placeHtml() {
+    const rooms = st.places.filter((x) => x.kind === "room");
+    const machines = st.places.filter((x) => x.kind === "machine");
+    const last = placeOf(st.last);
+    const tile = (x) => `<button type="button" class="cr-tile is-${x.kind}" data-place="${esc(x.id)}">
+        <span class="cr-tile-ic">${ic(IC[x.kind])}</span><strong>${esc(x.name)}</strong>
+        ${x.kind === "machine" && x.room && placeOf(x.room) ? `<small>${esc(placeOf(x.room).name)}</small>` : ""}</button>`;
+    return `${head("Record usage", "Where are you?", onExit ? "exit" : "")}
+      ${last ? `<button type="button" class="cr-again" data-place="${esc(last.id)}">
+          <span class="cr-tile-ic">${ic(IC[last.kind])}</span>
+          <span class="cr-again-t"><small>Same as last time</small><strong>${esc(last.name)}</strong></span>
+          <span class="cr-go" aria-hidden="true">›</span></button>` : ""}
+      ${rooms.length ? `<h3 class="cr-h">Rooms</h3><div class="cr-tiles">${rooms.map(tile).join("")}</div>` : ""}
+      ${machines.length ? `<h3 class="cr-h">Machines</h3><div class="cr-tiles">${machines.map(tile).join("")}</div>` : ""}
+      ${st.places.length ? "" : '<div class="cr-empty">No rooms or machines are set up yet. Ask an Admin to add them in Inventory → Places.</div>'}`;
+  }
+
+  function photoHtml() {
+    return `${head("Take a photo", `In <strong>${esc(st.place.name)}</strong>`, "place")}
+      <div class="cr-guide">
+        <span class="cr-guide-ic">${ic(IC.camera)}</span>
+        <ol>
+          <li>Put everything you're taking on the bench</li>
+          <li>Exactly what you're taking: <b>2 boxes = 2 boxes</b></li>
+          <li>Labels facing up, then take one photo</li>
+        </ol>
+      </div>
+      ${st.err ? `<p class="cr-err">${esc(st.err)}</p>` : ""}
+      <label class="cr-big is-pri">${ic(IC.camera)}<span>Take photo</span>
+        <input type="file" accept="image/*" capture="environment" data-crfile hidden /></label>
+      <label class="cr-big">${ic(IC.photo)}<span>Choose a photo</span><input type="file" accept="image/*" data-crfile hidden /></label>
+      <button type="button" class="cr-link" data-cr="manual">No photo? Choose the products yourself</button>`;
+  }
+
+  function readingHtml() {
+    return `${head("Finding the products…", `In <strong>${esc(st.place.name)}</strong>`)}
+      <div class="cr-reading">${st.photoUrl ? `<img src="${st.photoUrl}" alt="" />` : ""}<span class="cr-scanline" aria-hidden="true"></span></div>
+      <p class="cr-wait"><span class="cr-spin" aria-hidden="true"></span>Reading the labels. This takes a few seconds.</p>`;
+  }
+
+  function itemHtml(it, i) {
+    const p = prodOf(it.productId);
+    if (!p) {
+      return `<div class="cr-item is-unknown"><span class="cr-ph">?</span>
+        <div class="cr-item-main"><strong>Not sure what this is</strong>${it.text ? `<small>Looks like “${esc(it.text)}”</small>` : ""}
+          <div class="cr-item-acts"><button type="button" class="cr-btn is-pri" data-pick="${i}">Choose the product</button>
+            <button type="button" class="cr-btn" data-rm="${i}">Remove</button></div></div></div>`;
+    }
+    const c = st.ctx.get(p.id);
+    const u = p.stockUnit, ou = p.orderUnit || "box", boxed = per(p) > 1;
+    const total = units(it, p);
+    const where = c ? `${st.place.name}: ${c.room} · Main shelf: ${c.main}` : "";
+    const warn = c && c.treated ? `<div class="cr-warn" role="group" aria-label="Already on a treatment record">
+        <strong>Already on ${esc(plural(c.treated, "treatment record"))} today${c.treatedHere ? ` in ${esc(st.place.name)}` : ""}</strong>
+        <label><input type="radio" name="dd${i}" data-deduct="${i}" value="0"${it.deduct ? "" : " checked"} />
+          <span>It's the same: just log it <small>(stock already came off)</small></span></label>
+        <label><input type="radio" name="dd${i}" data-deduct="${i}" value="1"${it.deduct ? " checked" : ""} />
+          <span>It's extra: take it off stock as well</span></label></div>` : "";
+    return `<div class="cr-item${it.conf < 0.6 ? " is-check" : ""}">
+      <span class="cr-ph">${thumbOf(p)}</span>
+      <div class="cr-item-main">
+        <strong>${esc(p.name)}</strong>
+        <small>${esc([p.brand, where].filter(Boolean).join(" · "))}</small>
+        ${it.conf < 0.6 ? '<span class="cr-tag">Check this is the right one</span>' : ""}
+        <div class="cr-qty">
+          <span class="cr-step"><button type="button" data-step="${i}" data-d="-1" aria-label="One less"${it.n <= 1 ? " disabled" : ""}>−</button>
+            <b>${it.n}</b><button type="button" data-step="${i}" data-d="1" aria-label="One more">+</button></span>
+          ${boxed ? `<span class="cr-seg" role="group" aria-label="Counted in">
+              <button type="button" data-mode="${i}" data-m="box" class="${it.mode === "box" ? "is-on" : ""}">${esc(unitPlural(ou))}</button>
+              <button type="button" data-mode="${i}" data-m="each" class="${it.mode === "each" ? "is-on" : ""}">${esc(unitPlural(u))}</button></span>`
+            : `<span class="cr-unit">${esc(it.n === 1 ? u : unitPlural(u))}</span>`}
+        </div>
+        ${boxed && it.mode === "box" ? `<small class="cr-eq">= ${esc(plural(total, u))}</small>` : ""}
+        ${warn}
+        <div class="cr-item-acts"><button type="button" class="cr-link" data-pick="${i}">Not this? Change</button>
+          <button type="button" class="cr-link is-quiet" data-rm="${i}">Remove</button></div>
+      </div></div>`;
+  }
+
+  function confirmHtml() {
+    const ready = st.items.filter((it) => prodOf(it.productId) && it.n > 0);
+    return `${head("Is this right?", `In <strong>${esc(st.place.name)}</strong> · check each one, then save`, "photo")}
+      ${st.photoUrl ? `<button type="button" class="cr-shot${st.big ? " is-big" : ""}" data-cr="big" aria-label="Show your photo larger">
+        <img src="${st.photoUrl}" alt="Your photo" /><span>${st.big ? "Smaller" : "Your photo"}</span></button>` : ""}
+      <div class="cr-items">${st.items.map(itemHtml).join("")
+        || `<div class="cr-empty">${st.photoUrl ? "Nothing was found in the photo." : "Nothing added yet."} Add what you're taking below.</div>`}</div>
+      <button type="button" class="cr-add" data-cr="add">${ic(IC.plus)}<span>${st.items.length ? "Add something it missed" : "Add a product"}</span></button>
+      ${st.err ? `<p class="cr-err">${esc(st.err)}</p>` : ""}
+      <div class="cr-foot"><button type="button" class="cr-big is-pri" data-cr="save"${ready.length && !st.busy ? "" : " disabled"}>
+        ${ic(IC.check)}<span>${st.busy ? "Saving…" : ready.length ? `Save ${plural(ready.length, "item")}` : "Nothing to save yet"}</span></button></div>`;
+  }
+
+  function doneHtml() {
+    return `<div class="cr-done"><span class="cr-done-tick">${ic(IC.check)}</span><h2>Saved</h2>
+      <ul class="cr-done-list">${st.saved.map((s) => `<li><span class="cr-ph sm">${thumbOf(s.p)}</span>
+        <span><strong>${esc(plural(s.qty, s.unit))} · ${esc(s.p.name)}</strong><small>${esc(s.note)}</small></span></li>`).join("")}</ul>
+      <button type="button" class="cr-big is-pri" data-cr="more">${ic(IC.camera)}<span>Record more in ${esc(st.place.name)}</span></button>
+      <button type="button" class="cr-big" data-cr="place">Change room</button>
+      ${onExit ? '<button type="button" class="cr-link" data-cr="exit">Back to Scanner</button>' : ""}</div>`;
+  }
+
+  function draw() {
+    const html = st.step === "place" ? placeHtml() : st.step === "photo" ? photoHtml() : st.step === "reading" ? readingHtml()
+      : st.step === "confirm" ? confirmHtml() : doneHtml();
+    el.innerHTML = `<div class="cr">${html}</div>`;
+  }
+
+  async function load() {
+    el.innerHTML = '<div class="cr"><div class="cr-skel"></div><div class="cr-skel"></div></div>';
+    try {
+      const [places, products, last] = await Promise.all([getPlaces(), listProducts(), getMyLastPlace().catch(() => "")]);
+      st.places = orderedPlaces(places.filter((x) => x.active && (x.kind === "room" || x.kind === "machine")));
+      // Kits, machine consumables and shared containers have their own records
+      st.products = products.filter((p) => p.active && !isKitProduct(p) && !isMachineProduct(p) && !isSharedProduct(p));
+      st.last = last;
+    } catch (err) {
+      console.error("Record usage didn't load:", err);
+      el.innerHTML = '<div class="cr"><div class="cr-empty is-bad">Couldn\'t load the rooms and products. Check your connection and try again.</div></div>';
+      return;
+    }
+    draw();
+  }
+
+  /* ---------- The photo ---------- */
+  async function readPhoto(file) {
+    st.err = "";
+    try {
+      const prep = await preparePhoto(file, 1600, 0.8);
+      if (st.photoUrl) URL.revokeObjectURL(st.photoUrl);
+      Object.assign(st, { photo: prep.blob, base64: prep.base64, photoUrl: URL.createObjectURL(prep.blob), big: false });
+    } catch (ex) {
+      st.err = (ex && ex.message) || "That photo couldn't be used. Try again.";
+      draw();
+      return;
+    }
+    st.step = "reading";
+    draw();
+    let found;
+    try { found = await readConsumables(st.base64, st.products); }
+    catch (ex) {
+      console.error("Usage photo not read:", ex);
+      st.err = (ex && ex.message) || "The photo couldn't be read. Try again, or choose the products yourself.";
+      st.step = "photo";
+      draw();
+      return;
+    }
+    st.items = found.map((f) => newItem(f.productId, f.count, f.text, f.conf, true));
+    await ensureCtx();
+    st.step = "confirm";
+    draw();
+  }
+
+  /* ---------- Which product? ---------- */
+  function pickProduct(cur = "") {
+    return new Promise((resolve) => {
+      let picked = null;
+      const dlg = document.createElement("dialog");
+      dlg.className = "cr-pick";
+      dlg.innerHTML = `<div class="cr-pick-head"><strong>Which product?</strong>
+          <button type="button" class="cr-x" data-x aria-label="Close">×</button></div>
+        <label class="cr-search">${ic(IC.search)}<input type="search" placeholder="Search by name or brand" autocomplete="off" aria-label="Search products" /></label>
+        <div class="cr-pick-list" data-list></div>`;
+      document.body.appendChild(dlg);
+      const input = dlg.querySelector("input");
+      const list = dlg.querySelector("[data-list]");
+      const drawList = () => {
+        const q = input.value.trim().toLowerCase();
+        const rows = st.products.filter((p) => !q || `${p.name} ${p.brand}`.toLowerCase().includes(q))
+          .sort((a, b) => Number(!!(b.photos && b.photos.length)) - Number(!!(a.photos && a.photos.length)) || a.name.localeCompare(b.name, "en-AU"))
+          .slice(0, 80);
+        list.innerHTML = rows.length ? rows.map((p) => `<button type="button" class="cr-pick-row${p.id === cur ? " is-on" : ""}" data-id="${esc(p.id)}">
+            <span class="cr-ph sm">${thumbOf(p)}</span>
+            <span><strong>${esc(p.name)}</strong><small>${esc([p.brand, catLabel(p.category)].filter(Boolean).join(" · "))}</small></span></button>`).join("")
+          : '<p class="cr-empty">No products match.</p>';
+      };
+      drawList();
+      input.addEventListener("input", drawList);
+      dlg.addEventListener("click", (e) => {
+        if (e.target === dlg || e.target.closest("[data-x]")) { dlg.close(); return; }
+        const r = e.target.closest("[data-id]");
+        if (r) { picked = r.dataset.id; dlg.close(); }
+      });
+      dlg.addEventListener("close", () => { dlg.remove(); resolve(picked); });
+      dlg.showModal();
+      input.focus();
+    });
+  }
+
+  /* ---------- Saving ---------- */
+  async function save() {
+    const ready = st.items.filter((it) => prodOf(it.productId) && it.n > 0);
+    if (!ready.length || st.busy) return;
+    st.busy = true;
+    st.err = "";
+    draw();
+    let photo = null;
+    if (st.photo) {
+      try { photo = await uploadUsePhoto(st.photo); }
+      catch (ex) { console.warn("Usage photo not saved:", ex); }   // the usage is still saved
+    }
+    const saved = [], failed = [];
+    for (const it of ready) {
+      const p = prodOf(it.productId);
+      const c = st.ctx.get(p.id) || {};
+      const qty = units(it, p);
+      try {
+        const r = await recordRoomUse(p, { place: st.place.id, placeName: st.place.name, qty, deduct: it.deduct !== false,
+          photo, treated: c.treated || 0 }, staff);
+        const note = it.deduct === false ? "Logged only: already on a treatment record"
+          : r.short && !r.taken ? "Logged: none of it was in stock"
+          : r.fromMain ? `${r.fromMain} from the Main shelf (none in ${st.place.name})${r.short ? ` · ${r.short} weren't in stock` : ""}`
+          : `Taken from ${st.place.name}${r.short ? ` · ${r.short} weren't in stock` : ""}`;
+        saved.push({ p, qty, unit: p.stockUnit, note });
+      } catch (ex) {
+        console.error("Room usage not saved:", p.name, ex);
+        failed.push(`${p.name}: ${ex && ex.code === "permission-denied" ? "no access" : (ex && ex.message) || "couldn't save"}`);
+      }
+    }
+    st.busy = false;
+    setMyLastPlace(st.place.id).catch(() => {});
+    st.last = st.place.id;
+    if (!saved.length) { st.err = `Nothing was saved. ${failed.join(" · ")}`; draw(); return; }
+    if (failed.length) showToast(`Not saved: ${failed.join(" · ")}`);
+    st.saved = saved;
+    st.step = "done";
+    draw();
+  }
+
+  const freshPhoto = () => {
+    if (st.photoUrl) URL.revokeObjectURL(st.photoUrl);
+    Object.assign(st, { photo: null, base64: "", photoUrl: "", items: [], err: "", big: false });
+  };
+
+  /* ---------- Taps ---------- */
+  el.addEventListener("click", async (e) => {
+    const pl = e.target.closest("[data-place]");
+    if (pl) {
+      const x = placeOf(pl.dataset.place);
+      if (!x) return;
+      if (!st.place || st.place.id !== x.id) st.ctx = new Map();
+      st.place = x;
+      freshPhoto();
+      st.step = "photo";
+      draw();
+      return;
+    }
+    const sp = e.target.closest("[data-step]");
+    if (sp) {
+      const it = st.items[Number(sp.dataset.step)];
+      if (it) { it.n = Math.max(1, Math.min(9999, it.n + Number(sp.dataset.d))); draw(); }
+      return;
+    }
+    const md = e.target.closest("[data-mode]");
+    if (md) {
+      const it = st.items[Number(md.dataset.mode)];
+      if (it) { it.mode = md.dataset.m === "box" ? "box" : "each"; draw(); }
+      return;
+    }
+    const rm = e.target.closest("[data-rm]");
+    if (rm) { st.items.splice(Number(rm.dataset.rm), 1); draw(); return; }
+    const pk = e.target.closest("[data-pick]");
+    if (pk) {
+      const it = st.items[Number(pk.dataset.pick)];
+      if (!it) return;
+      const id = await pickProduct(it.productId);
+      if (!id || !el.isConnected) return;
+      const p = prodOf(id);
+      Object.assign(it, { productId: id, conf: 1, deduct: null, mode: per(p) > 1 ? it.mode : "each" });
+      await ensureCtx();
+      draw();
+      return;
+    }
+    const b = e.target.closest("[data-cr]");
+    if (!b) return;
+    const act = b.dataset.cr;
+    if (act === "exit" && onExit) { freshPhoto(); onExit(); }
+    else if (act === "place") { freshPhoto(); st.step = "place"; draw(); }
+    else if (act === "photo" || act === "more") { freshPhoto(); st.step = "photo"; draw(); }
+    else if (act === "manual") { freshPhoto(); st.step = "confirm"; draw(); }
+    else if (act === "big") { st.big = !st.big; draw(); }
+    else if (act === "add") {
+      const id = await pickProduct();
+      if (!id || !el.isConnected) return;
+      const have = st.items.find((x) => x.productId === id);
+      if (have) have.n += 1; else st.items.push(newItem(id));
+      await ensureCtx();
+      draw();
+    }
+    else if (act === "save") save();
+  });
+  el.addEventListener("change", (e) => {
+    const t = e.target;
+    if (t.matches("[data-crfile]")) {
+      const f = t.files && t.files[0];
+      t.value = "";
+      if (f) readPhoto(f);
+      return;
+    }
+    if (t.dataset.deduct !== undefined) {
+      const it = st.items[Number(t.dataset.deduct)];
+      if (it) it.deduct = t.value === "1";
+    }
+  });
+
+  load();
+}
+
+function injectStyles() {
+  if (document.getElementById("cr-styles-1")) return;
+  const s = document.createElement("style");
+  s.id = "cr-styles-1";
+  s.textContent = `
+.cr{max-width:720px;margin:0 auto;padding:4px 2px 24px;color:#0f172a}
+.cr svg{width:22px;height:22px;flex:none}
+.cr-skel{height:96px;margin-bottom:12px;border-radius:16px;background:linear-gradient(90deg,#eef2f6,#f8fafc,#eef2f6);background-size:200% 100%;animation:cr-sh 1.2s infinite}
+@keyframes cr-sh{to{background-position:-200% 0}}
+.cr-head{display:flex;align-items:center;gap:12px;margin:4px 0 16px}
+.cr-head h2{margin:0;font-size:24px}
+.cr-head p{margin:2px 0 0;font-size:15px;color:#475569}
+.cr-back{display:grid;place-items:center;flex:none;width:44px;height:44px;border:1px solid #e2e8f0;border-radius:12px;background:#fff;color:#0f766e;cursor:pointer}
+.cr-h{margin:18px 2px 8px;font-size:13px;font-weight:700;letter-spacing:.05em;text-transform:uppercase;color:#64748b}
+.cr-again{display:flex;align-items:center;gap:14px;width:100%;padding:16px 18px;border:0;border-radius:18px;
+  background:linear-gradient(135deg,#14b8a6,#0f766e);color:#fff;font:inherit;text-align:left;cursor:pointer;box-shadow:0 8px 20px rgba(15,118,110,.25)}
+.cr-again .cr-tile-ic{background:rgba(255,255,255,.2);color:#fff}
+.cr-again-t{flex:1;display:flex;flex-direction:column}
+.cr-again-t small{font-size:13px;opacity:.9}
+.cr-again-t strong{font-size:20px}
+.cr-go{font-size:30px;line-height:1}
+.cr-tiles{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:10px}
+.cr-tile{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:8px;min-height:112px;padding:14px 10px;
+  border:1.5px solid #e2e8f0;border-radius:16px;background:#fff;font:inherit;text-align:center;cursor:pointer;
+  transition:border-color .12s,box-shadow .12s,transform .1s}
+.cr-tile:hover{border-color:#14b8a6;box-shadow:0 0 0 3px rgba(20,184,166,.15)}
+.cr-tile:active{transform:scale(.98)}
+.cr-tile strong{font-size:16px}
+.cr-tile small{font-size:12.5px;color:#64748b}
+.cr-tile-ic{display:grid;place-items:center;width:46px;height:46px;border-radius:14px;background:#ccfbf1;color:#0f766e}
+.cr-tile.is-machine .cr-tile-ic{background:#ede9fe;color:#6d28d9}
+.cr-guide{display:flex;gap:16px;align-items:flex-start;margin-bottom:16px;padding:18px;border:1px solid #e2e8f0;border-radius:18px;background:#fff}
+.cr-guide-ic{display:grid;place-items:center;flex:none;width:56px;height:56px;border-radius:16px;background:#f0fdfa;color:#0f766e}
+.cr-guide-ic svg{width:28px;height:28px}
+.cr-guide ol{margin:0;padding-left:20px;font-size:16px;line-height:1.7;color:#334155}
+.cr-big{display:flex;align-items:center;justify-content:center;gap:10px;width:100%;min-height:58px;margin-top:10px;padding:0 18px;
+  border:1.5px solid #e2e8f0;border-radius:16px;background:#fff;color:#0f172a;font:inherit;font-size:17px;font-weight:700;cursor:pointer;box-sizing:border-box}
+.cr-big.is-pri{border-color:#0f766e;background:linear-gradient(135deg,#14b8a6,#0f766e);color:#fff;box-shadow:0 8px 20px rgba(15,118,110,.25)}
+.cr-big:disabled{opacity:.5;cursor:default;box-shadow:none}
+.cr-link{display:block;margin:14px auto 0;padding:8px;border:0;background:none;color:#0f766e;font:inherit;font-size:15px;font-weight:600;cursor:pointer}
+.cr-link.is-quiet{color:#64748b}
+.cr-err{margin:0 0 6px;padding:12px 14px;border-radius:12px;background:#fef2f2;color:#991b1b;font-size:14px}
+.cr-reading{position:relative;overflow:hidden;border-radius:18px;background:#0b1414}
+.cr-reading img{display:block;width:100%;max-height:52vh;object-fit:contain;opacity:.85}
+.cr-scanline{position:absolute;left:0;right:0;height:3px;background:#5eead4;box-shadow:0 0 18px #5eead4;animation:cr-scan 1.6s ease-in-out infinite alternate}
+@keyframes cr-scan{from{top:4%}to{top:94%}}
+.cr-wait{display:flex;align-items:center;justify-content:center;gap:10px;margin:16px 0;font-size:16px;color:#334155}
+.cr-spin{width:20px;height:20px;border:3px solid #ccfbf1;border-top-color:#0f766e;border-radius:50%;animation:cr-rot .8s linear infinite}
+@keyframes cr-rot{to{transform:rotate(360deg)}}
+.cr-shot{position:relative;display:block;width:100%;margin:0 0 12px;padding:0;overflow:hidden;border:1px solid #e2e8f0;border-radius:16px;background:#0b1414;cursor:zoom-in}
+.cr-shot img{display:block;width:100%;max-height:150px;object-fit:cover;opacity:.9}
+.cr-shot.is-big{cursor:zoom-out}.cr-shot.is-big img{max-height:none;object-fit:contain}
+.cr-shot span{position:absolute;left:10px;bottom:10px;padding:3px 10px;border-radius:999px;background:rgba(15,23,42,.7);color:#fff;font-size:12.5px}
+.cr-items{display:flex;flex-direction:column;gap:10px}
+.cr-item{display:flex;gap:14px;padding:14px;border:1.5px solid #e2e8f0;border-radius:18px;background:#fff}
+.cr-item.is-check{border-color:#fcd34d;background:#fffdf5}
+.cr-item.is-unknown{border-style:dashed;border-color:#fca5a5;background:#fffafa}
+.cr-ph{display:grid;place-items:center;flex:none;width:76px;height:76px;overflow:hidden;border-radius:14px;background:#f1f5f9;color:#475569;font-size:20px;font-weight:700}
+.cr-ph img{width:100%;height:100%;object-fit:cover}
+.cr-ph.sm{width:48px;height:48px;border-radius:12px;font-size:14px}
+.cr-item-main{flex:1;min-width:0;display:flex;flex-direction:column;gap:4px}
+.cr-item-main > strong{font-size:17px}
+.cr-item-main > small{font-size:13px;color:#64748b}
+.cr-tag{align-self:flex-start;padding:2px 9px;border-radius:999px;background:#fef3c7;color:#92400e;font-size:12px;font-weight:600}
+.cr-qty{display:flex;flex-wrap:wrap;align-items:center;gap:10px;margin-top:6px}
+.cr-step{display:inline-flex;align-items:center;overflow:hidden;border:1.5px solid #cbd5e1;border-radius:14px;background:#fff}
+.cr-step button{width:48px;height:48px;border:0;background:none;color:#0f766e;font:inherit;font-size:24px;cursor:pointer}
+.cr-step button:disabled{color:#cbd5e1;cursor:default}
+.cr-step b{min-width:44px;font-size:22px;text-align:center}
+.cr-seg{display:inline-flex;padding:3px;border-radius:12px;background:#f1f5f9}
+.cr-seg button{min-height:42px;padding:0 14px;border:0;border-radius:10px;background:none;color:#475569;font:inherit;font-size:15px;font-weight:600;cursor:pointer}
+.cr-seg button.is-on{background:#fff;color:#0f766e;box-shadow:0 1px 3px rgba(15,23,42,.15)}
+.cr-unit{font-size:16px;font-weight:600;color:#334155}
+.cr-eq{font-size:14px!important;color:#0f766e!important;font-weight:600}
+.cr-warn{display:flex;flex-direction:column;gap:6px;margin-top:8px;padding:12px;border-radius:12px;background:#fffbeb;border:1px solid #fde68a}
+.cr-warn strong{font-size:14px;color:#92400e}
+.cr-warn label{display:flex;align-items:flex-start;gap:8px;font-size:14.5px;color:#334155;cursor:pointer}
+.cr-warn input{width:20px;height:20px;margin:0;accent-color:#0f766e;flex:none}
+.cr-warn small{color:#64748b}
+.cr-item-acts{display:flex;flex-wrap:wrap;gap:4px 14px;margin-top:4px}
+.cr-item-acts .cr-link{margin:0;padding:6px 0}
+.cr-btn{min-height:44px;padding:0 16px;border:1.5px solid #e2e8f0;border-radius:12px;background:#fff;font:inherit;font-weight:600;cursor:pointer}
+.cr-btn.is-pri{border-color:#0f766e;background:#0f766e;color:#fff}
+.cr-add{display:flex;align-items:center;justify-content:center;gap:8px;width:100%;min-height:54px;margin-top:10px;border:2px dashed #cbd5e1;
+  border-radius:16px;background:#fff;color:#0f766e;font:inherit;font-size:16px;font-weight:600;cursor:pointer}
+.cr-add:hover{border-color:#0f766e;background:#f0fdfa}
+.cr-foot{position:sticky;bottom:0;margin-top:8px;padding:10px 0 calc(6px + env(safe-area-inset-bottom));background:linear-gradient(transparent,#f1f5f9 30%)}
+.cr-empty{padding:22px;border:1px dashed #cbd5e1;border-radius:16px;background:#fff;color:#64748b;text-align:center;font-size:15px}
+.cr-empty.is-bad{border-color:#fecaca;color:#991b1b}
+.cr-done{max-width:520px;margin:6vh auto 0;text-align:center}
+.cr-done-tick{display:grid;place-items:center;width:88px;height:88px;margin:0 auto 10px;border-radius:50%;background:#16a34a;color:#fff;animation:cr-pop .35s cubic-bezier(.2,.9,.3,1.4)}
+.cr-done-tick svg{width:44px;height:44px}
+@keyframes cr-pop{from{transform:scale(.4);opacity:0}}
+.cr-done h2{margin:0 0 12px;font-size:26px}
+.cr-done-list{margin:0 0 8px;padding:0;list-style:none;text-align:left}
+.cr-done-list li{display:flex;align-items:center;gap:12px;padding:10px 12px;margin-bottom:8px;border:1px solid #e2e8f0;border-radius:14px;background:#fff}
+.cr-done-list strong{display:block;font-size:15px}
+.cr-done-list small{font-size:13px;color:#64748b}
+.cr-pick[open]{position:fixed;inset:auto 0 0 0;width:min(640px,100vw);max-width:100vw;max-height:85dvh;margin:0 auto;padding:0 0 env(safe-area-inset-bottom);
+  overflow:auto;border:0;border-radius:22px 22px 0 0;background:#fff}
+.cr-pick::backdrop{background:rgba(15,23,42,.5)}
+.cr-pick-head{position:sticky;top:0;z-index:1;display:flex;align-items:center;justify-content:space-between;padding:16px 16px 8px;background:#fff;font-size:18px}
+.cr-x{width:40px;height:40px;border:0;border-radius:12px;background:#f1f5f9;font-size:22px;cursor:pointer}
+.cr-search{position:sticky;top:60px;z-index:1;display:flex;align-items:center;gap:8px;margin:0 16px 8px;padding:0 12px;border:1.5px solid #cbd5e1;border-radius:14px;background:#fff}
+.cr-search svg{width:18px;height:18px;color:#94a3b8}
+.cr-search input{flex:1;min-height:48px;border:0;outline:none;font:inherit;font-size:16px;background:none}
+.cr-pick-list{display:flex;flex-direction:column;padding:0 12px 16px}
+.cr-pick-row{display:flex;align-items:center;gap:12px;padding:10px;border:0;border-radius:14px;background:none;font:inherit;text-align:left;cursor:pointer}
+.cr-pick-row:hover,.cr-pick-row.is-on{background:#f0fdfa}
+.cr-pick-row strong{display:block;font-size:15.5px}
+.cr-pick-row small{font-size:13px;color:#64748b}
+@media (max-width:520px){.cr-tiles{grid-template-columns:repeat(2,minmax(0,1fr))}.cr-ph{width:64px;height:64px}.cr-head h2{font-size:21px}}
+@media (prefers-reduced-motion:reduce){.cr-scanline,.cr-spin,.cr-skel,.cr-done-tick{animation:none}}`;
+  document.head.appendChild(s);
+}

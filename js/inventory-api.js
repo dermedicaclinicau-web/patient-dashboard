@@ -7,7 +7,7 @@ import {
   serverTimestamp, arrayUnion, arrayRemove, writeBatch, Timestamp,
 } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
 
-import { getStorage, ref as sRef, uploadBytes, getDownloadURL } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-storage.js";
+import { getStorage, ref as sRef, uploadBytes, getDownloadURL, deleteObject } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-storage.js";
 import { pingNotify, queueNotify } from "./notify-api.js";
 
 export const INV_CATEGORIES = [
@@ -38,6 +38,7 @@ export const MOVE_TYPES = {
   "supplier-return": "Returned to supplier",
   "place-move": "Moved between places",
   "machine-fit": "Fitted to a machine",
+  "room-use": "Used in a room",
 };
 export const EXPIRY_SOON_DAYS = 60;
 
@@ -155,7 +156,7 @@ export async function saveTopUpLevels(productId, levels, staff) {
 // left out once that room has been topped up with that product since. [{ place, productId, n, at }]
 export async function topUpFlags(days = 7) {
   const from = new Date(Date.now() - days * 864e5), to = new Date(Date.now() + 60000);
-  const [usage, moves] = await Promise.all([listUsageBetween(from, to), listMovesBetween(from, to, ["place-move"]).catch(() => [])]);
+  const [usage, moves] = await Promise.all([listUsageBetween(from, to), listMovesBetween(from, to, ["place-move", "room-use"]).catch(() => [])]);
   const lastIn = new Map();
   moves.forEach((m) => (m.lines || []).forEach((l) => {
     if (!(Number(l.delta) > 0) || !l.place || !m.at) return;
@@ -170,6 +171,96 @@ export async function topUpFlags(days = 7) {
     const n = (l.rows || []).filter((r) => (r.place || "") !== l.wantPlace).reduce((a, r) => a + (Number(r.taken) || 0), 0);
     if (n > 0) out.push({ place: l.wantPlace, productId: l.productId, n, at: u.at });
   }));
+  // Record usage: the room had none, so it came off the Main shelf
+  moves.filter((m) => m.type === "room-use" && !m.undone && Number(m.fromMain) > 0 && m.place && m.at).forEach((m) => {
+    const k = `${m.place}|${m.productId}`;
+    if (lastIn.has(k) && m.at <= lastIn.get(k)) return;
+    out.push({ place: m.place, productId: m.productId, n: Number(m.fromMain), at: m.at });
+  });
+  return out;
+}
+
+/* ---------- Scanner → Record usage: what a room or machine used, from a photo ---------- */
+// For each product: how many are in that room, on the Main shelf (not expired), and the treatment records today that used it
+export async function roomUseContext(place, productIds) {
+  const ids = [...new Set((productIds || []).filter(Boolean))];
+  const [usage, ...lotLists] = await Promise.all([
+    listUsageBetween(keyDate(dayKey()), new Date(Date.now() + 60000)).catch(() => []),
+    ...ids.map((id) => listLotsForProduct(id).catch(() => [])),
+  ]);
+  const out = new Map();
+  ids.forEach((id, i) => {
+    const lots = lotLists[i].filter((l) => l.loc === "shelf" && l.qty > 0 && expiryState(l.expiry) !== "expired");
+    const recs = usage.filter((u) => (u.lines || []).some((l) => l.productId === id && (Number(l.total) || 0) > 0));
+    const here = recs.filter((u) => u.lines.some((l) => l.productId === id
+      && (l.wantPlace === place || (l.rows || []).some((r) => (r.place || "") === place))));
+    out.set(id, {
+      room: lots.filter((l) => l.place === place).reduce((a, l) => a + l.qty, 0),
+      main: lots.filter((l) => !l.place).reduce((a, l) => a + l.qty, 0),
+      treated: recs.length, treatedHere: here.length,
+    });
+  });
+  return out;
+}
+
+// One product used in a room or machine. deduct: off that room's stock (oldest expiry first), then the Main shelf
+// (never expired stock). Otherwise only logged: it's already on a treatment record today. One transaction.
+// photo: { path, url } of the photo taken. Returns { id, taken, short, fromMain, unit }.
+export async function recordRoomUse(product, { place, placeName: pname = "", qty, deduct = true, photo = null, treated = 0, note = "" }, staff) {
+  const n = parseInt(qty, 10);
+  if (!(n >= 1 && n <= 99999)) throw new Error("Enter how many were used.");
+  if (!PLACE_ID_RE.test(place || "")) throw new Error("Choose the room or machine.");
+  const me = uid();
+  const by = who(staff);
+  const pRef = doc(db, "inv_products", product.id);
+  const lots = deduct
+    ? (await listLotsForProduct(product.id))
+      .filter((l) => l.loc === "shelf" && l.qty > 0 && (l.place === place || !l.place) && expiryState(l.expiry) !== "expired")
+      .sort((a, b) => Number(b.place === place) - Number(a.place === place) || fefo(a, b))
+    : [];
+  const mRef = doc(collection(db, "inv_moves"));
+  let out = null;
+  await runTransaction(db, async (tx) => {
+    // ---- Reads ----
+    const pSnap = await tx.get(pRef);
+    if (!pSnap.exists()) throw new Error("This product no longer exists.");
+    const snaps = [];
+    for (const l of lots) snaps.push(await tx.get(doc(db, "inv_lots", l.id)));
+
+    // ---- Writes ----
+    const pd = pSnap.data();
+    const unit = String(pd.stockUnit || product.stockUnit || "item");
+    let left = deduct ? n : 0;
+    const lines = [];
+    snaps.forEach((s, i) => {
+      if (!left || !s.exists()) return;
+      const have = Number(s.data().qty) || 0;
+      const k = Math.min(have, left);
+      if (k <= 0) return;
+      tx.update(s.ref, { qty: have - k, updatedAt: serverTimestamp() });
+      lines.push({ loc: "shelf", place: lots[i].place || "", batch: lots[i].batch, expiry: lots[i].expiry, delta: -k });
+      left -= k;
+    });
+    const taken = deduct ? n - left : 0;
+    if (taken) {
+      const st = pd.stock || {};
+      tx.update(pRef, { stock: { shelf: Math.max(0, (Number(st.shelf) || 0) - taken), jt: Number(st.jt) || 0 }, stockAt: serverTimestamp() });
+    }
+    const fromMain = lines.filter((l) => !l.place).reduce((a, l) => a - l.delta, 0);
+    const room = clip(pname, 60) || "the room";
+    tx.set(mRef, {
+      type: "room-use", productId: product.id, productName: String(pd.name || product.name), unit, lines,
+      place, placeName: clip(pname, 60), qty: n, deducted: !!deduct, short: deduct ? left : 0, fromMain,
+      reason: deduct ? "Used in a room" : "Logged only",
+      note: clip([room, `${plural(n, unit)} used`,
+        !deduct ? `Already on ${plural(treated, "treatment record")} today, so stock wasn't changed` : "",
+        fromMain ? `None in ${room}: ${fromMain} from the ${MAIN_SHELF}` : "",
+        deduct && left ? `${left} weren't in stock` : "", note].filter(Boolean).join(" · "), 500),
+      ...(photo && photo.url ? { photo: { path: clip(photo.path, 300), url: String(photo.url).slice(0, 2000) } } : {}),
+      ref: "", by, byUid: me, at: serverTimestamp(),
+    });
+    out = { id: mRef.id, taken, short: deduct ? left : 0, fromMain, unit };
+  });
   return out;
 }
 
@@ -489,11 +580,21 @@ export function cleanProduct(p = {}) {
     active: p.active !== false,
   };
 }
+// Product photos: [{ path, url, thumbPath, thumb, at, by }], the first is the main one.
+// Kept out of cleanProduct, so saving a product never touches them; they change only through the functions below.
+export const PRODUCT_PHOTO_MAX = 4;
+function cleanPhotos(list) {
+  return (Array.isArray(list) ? list : []).filter((x) => x && x.url && x.path).slice(0, PRODUCT_PHOTO_MAX).map((x) => ({
+    path: String(x.path), url: String(x.url), thumbPath: String(x.thumbPath || ""), thumb: String(x.thumb || x.url),
+    at: String(x.at || ""), by: String(x.by || ""),
+  }));
+}
 function normaliseProduct(d) {
   const x = d.data() || {};
   const s = x.stock || {};
   return {
     id: d.id, ...cleanProduct(x),
+    photos: cleanPhotos(x.photos),
     stock: { shelf: Number(s.shelf) || 0, jt: Number(s.jt) || 0 },
     updatedAt: toDate(x.updatedAt),
   };
@@ -528,6 +629,83 @@ export async function saveProduct(id, data, staff) {
   }
   const ref = await addDoc(collection(db, "inv_products"), { ...clean, stock: { shelf: 0, jt: 0 }, ...stamp(staff, true) });
   return ref.id;
+}
+
+/* ---------- Product photos (Products → Edit) ---------- */
+// A photo at most `max` px on its long side, as JPEG (drawn through an <img>, so phone photos come out the right way up)
+async function productJpeg(blob, max, quality) {
+  const img = await new Promise((res, rej) => {
+    const u = URL.createObjectURL(blob);
+    const i = new Image();
+    i.onload = () => { URL.revokeObjectURL(u); res(i); };
+    i.onerror = () => { URL.revokeObjectURL(u); rej(new Error("That photo couldn't be opened. Try another.")); };
+    i.src = u;
+  });
+  const k = Math.min(1, max / Math.max(img.naturalWidth, img.naturalHeight));
+  const c = document.createElement("canvas");
+  c.width = Math.round(img.naturalWidth * k);
+  c.height = Math.round(img.naturalHeight * k);
+  c.getContext("2d").drawImage(img, 0, 0, c.width, c.height);
+  const out = await new Promise((res) => c.toBlob(res, "image/jpeg", quality));
+  if (!out) throw new Error("That photo couldn't be prepared. Try again.");
+  return out;
+}
+const dropFile = (path) => (path ? deleteObject(sRef(getStorage(), path)).catch((err) => console.warn("Photo file not deleted:", path, err)) : null);
+
+// Adds one photo (1200 px, plus a 320 px thumbnail). Returns the saved photo.
+export async function addProductPhoto(productId, file, staff) {
+  if (!file || !/^image\//.test(file.type || "")) throw new Error("Choose a photo (JPG or PNG).");
+  if (file.size > 25 * 1024 * 1024) throw new Error("That photo is too big. Take it again with the camera.");
+  const [big, small] = await Promise.all([productJpeg(file, 1200, 0.85), productJpeg(file, 320, 0.8)]);
+  const t = Date.now();
+  const store = getStorage();
+  const path = `inv_products/${productId}/${t}.jpg`, thumbPath = `inv_products/${productId}/${t}_t.jpg`;
+  const r1 = sRef(store, path), r2 = sRef(store, thumbPath);
+  await Promise.all([uploadBytes(r1, big, { contentType: "image/jpeg" }), uploadBytes(r2, small, { contentType: "image/jpeg" })]);
+  const [url, thumb] = await Promise.all([getDownloadURL(r1), getDownloadURL(r2)]);
+  const photo = { path, url, thumbPath, thumb, at: new Date().toISOString(), by: who(staff) };
+  const pRef = doc(db, "inv_products", productId);
+  try {
+    await runTransaction(db, async (tx) => {
+      const s = await tx.get(pRef);
+      if (!s.exists()) throw new Error("This product no longer exists.");
+      const list = cleanPhotos(s.data().photos);
+      if (list.length >= PRODUCT_PHOTO_MAX) throw new Error(`Up to ${PRODUCT_PHOTO_MAX} photos per product. Remove one first.`);
+      tx.update(pRef, { photos: [...list, photo], ...stamp(staff) });
+    });
+  } catch (err) {
+    dropFile(path); dropFile(thumbPath);   // not saved on the product: the files go too
+    throw err;
+  }
+  return photo;
+}
+
+// Removes one photo (by its path), and its files
+export async function removeProductPhoto(productId, path, staff) {
+  const pRef = doc(db, "inv_products", productId);
+  let gone = null;
+  await runTransaction(db, async (tx) => {
+    const s = await tx.get(pRef);
+    if (!s.exists()) throw new Error("This product no longer exists.");
+    const list = cleanPhotos(s.data().photos);
+    gone = list.find((x) => x.path === path) || null;
+    if (!gone) return;
+    tx.update(pRef, { photos: list.filter((x) => x.path !== path), ...stamp(staff) });
+  });
+  if (gone) { dropFile(gone.path); dropFile(gone.thumbPath); }
+}
+
+// Makes one photo the main photo (first in the list)
+export async function moveProductPhoto(productId, path, staff) {
+  const pRef = doc(db, "inv_products", productId);
+  await runTransaction(db, async (tx) => {
+    const s = await tx.get(pRef);
+    if (!s.exists()) throw new Error("This product no longer exists.");
+    const list = cleanPhotos(s.data().photos);
+    const ph = list.find((x) => x.path === path);
+    if (!ph) throw new Error("That photo isn't on this product any more. Reload and try again.");
+    tx.update(pRef, { photos: [ph, ...list.filter((x) => x.path !== path)], ...stamp(staff) });
+  });
 }
 
 /* ---------- Turning batch & expiry on or off for a product that already has stock ---------- */
@@ -5270,13 +5448,14 @@ export async function recordManualSale(product, { date, qty, patientName = "", n
 // longer counts as usage. Write-offs that were undone are left out of wastage.
 export async function undoMove(move, reason, staff) {
   const paper = !!move && move.type === "use" && move.paper === true && !!move.ref;
-  if (!move || (move.type !== "writeoff" && !paper)) throw new Error("Only write-offs and paper records can be undone here.");
+  const room = !!move && move.type === "room-use";
+  if (!move || (move.type !== "writeoff" && !paper && !room)) throw new Error("Only write-offs, paper records and room usage can be undone here.");
   const why = clip(reason, 300);
   if (!why) throw new Error(paper ? "Add a reason, e.g. Recorded on the wrong patient." : "Add a reason, e.g. Written off by mistake.");
   const lines = (move.lines || [])
     .map((l) => ({ loc: l.loc === "jt" ? "jt" : "shelf", place: String(l.place || ""), batch: String(l.batch || ""), expiry: String(l.expiry || ""), delta: -(Number(l.delta) || 0) }))
     .filter((l) => l.delta > 0);
-  if (!lines.length) throw new Error("There's nothing to put back.");
+  if (!lines.length && !room) throw new Error("There's nothing to put back.");   // room usage only logged: just marked Undone
   const me = uid();
   const by = who(staff);
   const pRef = doc(db, "inv_products", move.productId);
@@ -5330,7 +5509,7 @@ export async function undoMove(move, reason, staff) {
     tx.set(undoRef, {
       type: "undo", undoOf: move.id, productId: move.productId, productName: String(pd.name || move.productName || ""),
       unit: String(pd.stockUnit || move.unit || "item"), lines,
-      reason: paper ? "Paper record undone" : "Write-off undone", note: why, ref: paper ? String(move.ref) : "",
+      reason: paper ? "Paper record undone" : room ? "Room usage undone" : "Write-off undone", note: why, ref: paper ? String(move.ref) : "",
       by, byUid: me, at: serverTimestamp(),
     });
   });

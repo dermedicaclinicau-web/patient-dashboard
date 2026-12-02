@@ -126,6 +126,23 @@ service firebase.storage {
     && request.resource.contentType.matches('image/.*|application/pdf');
       allow update, delete: if false;
     }
+
+        // Product photos (Inventory → Products → Edit): up to 4 per product, each a photo and its thumbnail.
+    // All staff can see them; Manage inventory (and Admins) can add and remove them.
+    match /inv_products/{productId}/{file} {
+      function canManageInv() {
+        return isAdmin() || (request.auth.token.perms is list && 'inventory.manage' in request.auth.token.perms);
+      }
+      allow get: if isStaff();
+      allow list: if false;
+      allow create: if isStaff() && canManageInv()
+        && file.matches('[0-9]+(_t)?[.]jpg')
+        && request.resource.size < 5 * 1024 * 1024
+        && request.resource.contentType == 'image/jpeg';
+      allow update: if false;
+      allow delete: if isStaff() && canManageInv()
+        && file.matches('[0-9]+(_t)?[.]jpg');
+    }
     
     // Scanner photos: billing sheets, delivery dockets and product prescriptions.
     // Kept as a record, never changed or deleted. Uploading needs the matching Scanner tick.
@@ -133,8 +150,8 @@ service firebase.storage {
       allow get: if isStaff();
       allow list: if false;
       allow create: if isStaff()
-        && kind in ['billing', 'docket', 'rx']
-        && canScan(kind)
+        && kind in ['billing', 'docket', 'rx', 'use']
+        && (kind == 'use' || canScan(kind))
         && request.resource.size < 5 * 1024 * 1024
         && request.resource.contentType == 'image/jpeg';
       allow update, delete: if false;

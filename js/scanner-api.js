@@ -150,6 +150,48 @@ export async function readForQueue(kind, base64, products, rxProducts) {
     problem: (res && res.problem) || (res && res.result ? "" : "The scanner couldn't read that photo.") };
 }
 
+/* ---------- Record usage: the products in a photo, and how many of each ---------- */
+// For now this uses the billing sheet reader's "in the photo" part, with every product sent (not only Retail).
+// → [{ productId ("" when it isn't on the list), count, text, conf }]
+export async function readConsumables(base64, products) {
+  let res;
+  try {
+    res = await scanCall({
+      action: "scanner", op: "billing", mime: "image/jpeg", image: base64,
+      products: stableList(products).map((p) => ({ id: p.id, name: p.name, brand: p.brand || "" })),
+    });
+  } catch (err) {
+    if (err && err.code === "UNAUTHORIZED") throw err;
+    console.error("Usage photo call failed:", err);
+    throw new Error(err && err.message && !err.code ? err.message : "The scanner couldn't be reached. Try again.");
+  }
+  if (res.problem) throw new Error(res.problem);
+  const r = res.result || {};
+  const known = new Set(products.map((p) => String(p.id)));
+  const out = new Map();
+  const add = (pid, n, text, c) => {
+    const id = known.has(String(pid || "")) ? String(pid) : "";
+    const k = id || `?${out.size}`;
+    const x = out.get(k) || { productId: id, count: 0, text: "", conf: 1 };
+    x.count += Math.max(1, parseInt(n, 10) || 1);
+    x.text = x.text || String(text || "").slice(0, 150);
+    x.conf = Math.min(x.conf, conf(c));
+    out.set(k, x);
+  };
+  (r.seen || []).forEach((s) => add(s.productId, s.count, s.description, s.confidence));
+  if (!out.size) (r.written || []).forEach((w) => add(w.productId, w.qty, w.text, w.confidence));   // a label read as writing
+  return [...out.values()];
+}
+
+// The photo kept with the usage (Storage: scans/use/<day>/…)
+export async function uploadUsePhoto(blob) {
+  const name = `${Date.now()}_${Math.random().toString(36).slice(2, 8)}.jpg`;
+  const path = `scans/use/${dayKey()}/${name}`;
+  const r = sRef(getStorage(), path);
+  await uploadBytes(r, blob, { contentType: "image/jpeg" });
+  return { path, url: await getDownloadURL(r) };
+}
+
 /* ---------- Matching and checking ---------- */
 // Words that tell products apart. Brand words don't count, so "ZO DPD" never pairs with "ZO Rozatrol" just for being ZO.
 const BRAND_WORDS = new Set(["dermedica", "zo", "skin", "health", "zein", "obagi", "by", "md", "the", "and", "of", "with", "ml"]);

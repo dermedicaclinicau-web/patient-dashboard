@@ -17,7 +17,8 @@ import {
 } from "./inventory-api.js";
 import { getPlaces, savePlaces, orderedPlaces, placeName, placedQty, newPlaceId, PLACE_KINDS, MAIN_SHELF,
   getTopUpLevels, saveTopUpLevels, topUpPlan, topUpFlags, topUpPlace,
-  isMachineProduct, machineLeft, machinePlan, machineAlert } from "./inventory-api.js";
+  isMachineProduct, machineLeft, machinePlan, machineAlert,
+  PRODUCT_PHOTO_MAX, addProductPhoto, removeProductPhoto, moveProductPhoto } from "./inventory-api.js";
 import { chooseVialDialog } from "./consumables-field.js";
 import { searchPatients } from "./task-runner.js";
 import { openSetKitDialog, openKitFromShelfDialog } from "./kit-admin.js";
@@ -232,7 +233,8 @@ function linesText(m, label = "Batch") {
 function movesHtml(moves, showProduct = true, labelOf = () => "Batch", acts = false) {
   const list = moves.filter((m) => !m.replaced && !(m.type === "undo" && m.undoKind === "edit"));
   if (!list.length) return '<p class="tb-none">No stock changes yet.</p>';
-  const undoable = (m) => !!m.id && !m.undone && (m.type === "writeoff" || (m.type === "use" && m.paper === true) || canUndoCorrection(m));
+  const undoable = (m) => !!m.id && !m.undone && (m.type === "writeoff" || m.type === "room-use"
+    || (m.type === "use" && m.paper === true) || canUndoCorrection(m));
   return `<ul class="inv-moves">${list.map((m) => {
     const detail = [linesText(m, labelOf(m.productId)), m.reason, m.note && niceNote(m.note)].filter(Boolean).join(" · ");
     const edited = m.replaces ? ` <span class="inv-flag is-info" title="${esc(`Edited by ${m.editedBy || m.by || "someone"}${
@@ -242,7 +244,8 @@ function movesHtml(moves, showProduct = true, labelOf = () => "Batch", acts = fa
       <span class="inv-m-when">${moveWhen(m)}</span>
       <span class="inv-m-main"><strong>${esc(MOVE_TYPES[m.type] || m.type)}</strong>${m.undone ? ' <span class="inv-flag">Undone</span>' : ""}${edited}${
         showProduct ? ` · ${esc(m.productName || "")}` : ""}
-        <small>${esc(detail)}</small>
+        <small>${esc(detail)}${m.photo && m.photo.url
+          ? ` · <a class="rc-link" href="${esc(m.photo.url)}" target="_blank" rel="noopener">Photo</a>` : ""}</small>
         ${acts && undoable(m) ? `<span class="inv-m-acts">
           ${m.type === "writeoff" ? `<button type="button" class="lh-btn is-quiet" data-editmove="${esc(m.id)}">Edit</button>` : ""}
           <button type="button" class="lh-btn is-quiet" data-undo="${esc(m.id)}">Undo</button>
@@ -1081,7 +1084,9 @@ export function mountInventory(container, { param = "", staff = null } = {}) {
       const price = [p.cost !== null && `${money(p.cost)} <em>/ ${esc(p.orderUnit)}</em>`, p.price !== null && `Retail ${money(p.price)}`].filter(Boolean);
       return `<div class="pp-row${p.active ? "" : " is-off"}">
         ${canManage ? `<label class="pp-pick"><input type="checkbox" data-pick="${esc(p.id)}" aria-label="Select ${esc(p.name)}" /></label>` : ""}
-        <span class="pp-av is-${CAT_TONE[p.category] || "slate"}" aria-hidden="true">${esc(initials(p.name))}</span>
+        ${p.photos && p.photos.length
+          ? `<img class="pp-av pp-av-img" src="${esc(p.photos[0].thumb)}" alt="" loading="lazy" />`
+          : `<span class="pp-av is-${CAT_TONE[p.category] || "slate"}" aria-hidden="true">${esc(initials(p.name))}</span>`}
         <div class="pp-main">
           <button type="button" class="pp-name" ${open}>${esc(p.name)}</button>
           <span class="pp-sub">${esc([p.brand, packText(p)].filter(Boolean).join(" · "))}</span>
@@ -2506,6 +2511,9 @@ export function mountInventory(container, { param = "", staff = null } = {}) {
                 <option value="">No supplier yet</option>${st.suppliers.map((s) =>
                   `<option value="${esc(s.id)}"${x.supplierId === s.id ? " selected" : ""}>${esc(s.name)}</option>`).join("")}</select></label>
             </div>
+            <div class="lh-field"><span class="lh-label">Photos <em class="pe-opt">optional · up to ${PRODUCT_PHOTO_MAX}</em></span>
+              <div class="pe-photos" data-role="photos"></div>
+              <small class="fe-note">The front of the box, and one item on its own. The Scanner will use them to recognise it.</small></div>
             <label class="pe-toggle"><input type="checkbox" name="active"${x.active !== false ? " checked" : ""} /><span class="pe-tog" aria-hidden="true"></span>
               <span><strong>Active</strong><small>Shown in stock and ordering. Switch off to hide it; its stock and history are kept.</small></span></label>
           </section>
@@ -2730,6 +2738,83 @@ export function mountInventory(container, { param = "", staff = null } = {}) {
     syncSums();
     form.addEventListener("input", syncSums);
     form.addEventListener("change", syncSums);
+
+    // Photos: a product already saved gets them straight away; a new product's are uploaded once it's added
+    const PHOTO_IC = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"/><circle cx="12" cy="13" r="4"/></svg>';
+    let photos = p ? (p.photos || []).slice() : [];
+    const pending = [];   // a new product: [{ file, url }]
+    let photoBusy = 0, photosChanged = false, savedOk = false;
+    const drawPhotos = () => {
+      const box = dlg.querySelector('[data-role="photos"]');
+      if (!box) return;
+      const room = PRODUCT_PHOTO_MAX - photos.length - pending.length - photoBusy;
+      box.innerHTML = [
+        ...photos.map((ph, i) => `<figure class="pe-ph">
+          <a href="${esc(ph.url)}" target="_blank" rel="noopener"><img src="${esc(ph.thumb)}" alt="Photo ${i + 1}" loading="lazy" /></a>
+          ${i === 0 ? '<em class="pe-ph-tag">Main</em>' : `<button type="button" class="pe-ph-main" data-phmain="${i}">Make main</button>`}
+          <button type="button" class="pe-ph-x" data-phdel="${i}" aria-label="Remove this photo" title="Remove">×</button></figure>`),
+        ...pending.map((x, i) => `<figure class="pe-ph"><img src="${x.url}" alt="New photo ${i + 1}" />
+          <em class="pe-ph-tag is-new">Added when saved</em>
+          <button type="button" class="pe-ph-x" data-phpend="${i}" aria-label="Remove this photo" title="Remove">×</button></figure>`),
+        ...Array.from({ length: photoBusy }, () => '<figure class="pe-ph is-busy"><span class="pe-ph-spin" aria-label="Uploading"></span></figure>'),
+        room > 0 ? `<label class="pe-ph-add">${PHOTO_IC}<span>Add photo</span>
+          <input type="file" accept="image/*" data-phfile${room > 1 ? " multiple" : ""} hidden /></label>` : "",
+      ].join("");
+    };
+    drawPhotos();
+    form.addEventListener("change", async (e) => {
+      if (!e.target.matches || !e.target.matches("[data-phfile]")) return;
+      const files = [...(e.target.files || [])].slice(0, PRODUCT_PHOTO_MAX - photos.length - pending.length - photoBusy);
+      e.target.value = "";
+      if (!files.length) return;
+      if (!p) { files.forEach((file) => pending.push({ file, url: URL.createObjectURL(file) })); drawPhotos(); return; }
+      photoBusy += files.length;
+      drawPhotos();
+      for (const file of files) {
+        try { photos.push(await addProductPhoto(p.id, file, staff)); photosChanged = true; }
+        catch (ex) { console.error("Photo not added:", ex); showToast(errText(ex, "Couldn't add the photo. Try again.")); }
+        photoBusy--;
+        drawPhotos();
+      }
+    });
+    dlg.addEventListener("click", async (e) => {
+      const pd = e.target.closest("[data-phpend]");
+      if (pd) {
+        const [x] = pending.splice(Number(pd.dataset.phpend), 1);
+        if (x) URL.revokeObjectURL(x.url);
+        drawPhotos();
+        return;
+      }
+      const del = e.target.closest("[data-phdel]");
+      if (del) {
+        const ph = photos[Number(del.dataset.phdel)];
+        if (!ph) return;
+        const ok = await confirmDialog({ title: "Remove this photo?", message: "It's deleted from the product.", confirmLabel: "Remove", tone: "warning" });
+        if (!ok) return;
+        try {
+          await removeProductPhoto(p.id, ph.path, staff);
+          photos = photos.filter((x) => x.path !== ph.path);
+          photosChanged = true;
+          drawPhotos();
+        } catch (ex) { console.error("Photo not removed:", ex); showToast(errText(ex, "Couldn't remove it. Try again.")); }
+        return;
+      }
+      const mm = e.target.closest("[data-phmain]");
+      if (mm) {
+        const ph = photos[Number(mm.dataset.phmain)];
+        if (!ph) return;
+        try {
+          await moveProductPhoto(p.id, ph.path, staff);
+          photos = [ph, ...photos.filter((x) => x.path !== ph.path)];
+          photosChanged = true;
+          drawPhotos();
+        } catch (ex) { console.error("Main photo not changed:", ex); showToast(errText(ex, "Couldn't change it. Try again.")); }
+      }
+    });
+    dlg.addEventListener("close", () => {
+      pending.forEach((x) => URL.revokeObjectURL(x.url));
+      if (photosChanged && !savedOk) load();   // closed without saving: the list still shows the new photos
+    });
     dlg.querySelector('[data-act="cancel"]').addEventListener("click", () => dlg.close());
 
     // A product with stock: batch & expiry is switched with its own window, so the stock is converted properly
@@ -2773,7 +2858,7 @@ export function mountInventory(container, { param = "", staff = null } = {}) {
       btn.disabled = true;
       err.hidden = true;
       try {
-        await saveProduct(p ? p.id : "", {
+        const savedId = await saveProduct(p ? p.id : "", {
           name: f.name.value, category: f.category.value, brand: f.brand.value, supplierId: f.supplierId.value,
           supplierCode: f.supplierCode.value,
           altSuppliers: [...form.querySelectorAll("[data-alt]")].map((r) => ({
@@ -2798,8 +2883,16 @@ export function mountInventory(container, { param = "", staff = null } = {}) {
           reorder: { shelf: f.reShelf.value, jt: f.reJt.value },
           tracked: hasStock ? x.tracked : f.tracked.checked, active: f.active.checked, notes: f.notes.value,
         }, staff);
+        let photoFails = 0;
+        for (const x of pending) {
+          btn.textContent = "Adding photos…";
+          try { await addProductPhoto(savedId, x.file, staff); }
+          catch (ex) { console.error("Photo not added:", ex); photoFails++; }
+        }
+        savedOk = true;
         dlg.close();
-        showToast(isNew ? "Product added" : "Product saved");
+        showToast(`${isNew ? "Product added" : "Product saved"}${photoFails
+          ? `. ${plural(photoFails, "photo")} couldn't be added: open it and add ${photoFails === 1 ? "it" : "them"} again.` : ""}`);
         load();
       } catch (ex) {
         console.error("Save product failed:", ex);
@@ -3794,6 +3887,8 @@ export function mountInventory(container, { param = "", staff = null } = {}) {
 
       box.innerHTML = `
         <div class="inv-pd-head">
+          ${p.photos && p.photos.length ? `<a class="inv-pd-ph" href="${esc(p.photos[0].url)}" target="_blank" rel="noopener"
+            title="Open the photo"><img src="${esc(p.photos[0].thumb)}" alt="" /></a>` : ""}
           <div><h3>${esc(p.name)}</h3>
             <p class="muted">${esc([catLabel(p.category), p.brand, packText(p), p.tracked ? "Batch & expiry tracked" : ""].filter(Boolean).join(" · "))}</p></div>
           <span class="inv-pd-tools">${canManage ? `<button type="button" class="ib-tool" data-act="edit" aria-label="Edit product" title="Edit product">${PENCIL}</button>` : ""}
@@ -4322,16 +4417,20 @@ export function mountInventory(container, { param = "", staff = null } = {}) {
     function undoDialog(p, m) {
       const paper = m.type === "use";
       const fix = canUndoCorrection(m);
+      const room = m.type === "room-use";
       const back = (m.lines || []).filter((l) => l.loc === "shelf" || l.loc === "jt")
         .map((l) => `${locLabel(l.loc)} ${-l.delta > 0 ? "+" : "−"}${Math.abs(l.delta)}`).join(" · ");
       return new Promise((resolve) => {
         let saved = false;
         const d2 = openDialog("inv-dlg", `
           <form class="lh-form" novalidate>
-            <div class="lh-dialog-head"><h3>${fix ? "Undo this correction?" : paper ? "Undo this paper record?" : "Undo this write-off?"}</h3>
+            <div class="lh-dialog-head"><h3>${fix ? "Undo this correction?" : paper ? "Undo this paper record?" : room ? "Undo this room usage?" : "Undo this write-off?"}</h3>
               <p>${esc(when(m.at))}${m.by ? ` by ${esc(m.by)}` : ""}: ${esc(linesText(m, batchName(p)))}${m.reason ? ` · ${esc(m.reason)}` : ""}${
                 m.note ? ` · ${esc(m.note)}` : ""}.</p>
-              <p>${fix
+              <p>${room
+                ? (m.deducted === false ? "It was only logged, so stock doesn't change. It's marked Undone."
+                  : "It goes back where it came from (the room, or the Main shelf), and it's marked Undone.")
+                : fix
                 ? `Digital goes back by the same amount: <strong>${esc(back)}</strong>. Anything sold or used since stays as it is.
                    The base count isn't changed: change it in the Base count section if it was wrong too.`
                 : paper
@@ -4340,12 +4439,12 @@ export function mountInventory(container, { param = "", staff = null } = {}) {
                   ? " Opening counts corrected for it aren't changed back: check Count differences afterwards." : ""}`}</p></div>
             <label class="lh-field"><span class="lh-label">Why</span>
               <input name="why" maxlength="300" placeholder="${fix ? "e.g. Wrong base count date" : paper ? "e.g. Recorded on the wrong patient" : "e.g. Written off by mistake"}" /></label>
-            ${paper || fix ? "" : `<p class="inv-hint">Was it actually used on a patient? Close this and choose <strong>Used on a patient…</strong>,
+            ${paper || fix || room ? "" : `<p class="inv-hint">Was it actually used on a patient? Close this and choose <strong>Used on a patient…</strong>,
               so it's on their record and counts as usage.</p>`}
             <p class="lh-error" role="alert" hidden></p>
             <div class="lh-actions">
               <button type="button" class="lh-btn is-quiet" data-act="cancel">Cancel</button>
-              <button type="submit" class="lh-btn is-primary">${fix ? "Undo correction" : paper ? "Undo paper record" : "Undo write-off"}</button>
+              <button type="submit" class="lh-btn is-primary">${fix ? "Undo correction" : paper ? "Undo paper record" : room ? "Undo room usage" : "Undo write-off"}</button>
             </div>
           </form>`);
         const form = d2.querySelector("form");
@@ -4362,7 +4461,8 @@ export function mountInventory(container, { param = "", staff = null } = {}) {
             saved = true;
             d2.close();
             showToast(fix ? "Correction undone. Digital is back to what it was."
-              : paper ? "Paper record undone. It's back in stock and off the patient's usage." : "Write-off undone. It's back in stock.");
+              : paper ? "Paper record undone. It's back in stock and off the patient's usage."
+              : room ? "Room usage undone." : "Write-off undone. It's back in stock.");
           } catch (ex) {
             console.error("Undo failed:", ex);
             err.textContent = errText(ex, "Couldn't undo it. Try again.");
@@ -5805,9 +5905,12 @@ export function mountInventory(container, { param = "", staff = null } = {}) {
       return;
     }
     if (e.target.closest('[data-act="pp-clear"]')) { st.pq = ""; st.pcat = ""; st.psup = ""; st.pquick = ""; renderProducts(); return; }
-    if (t.dataset.linesup) { st.lineSup[t.dataset.linesup] = t.value; renderRequests(); return; }
-    if (t.dataset.kt) { st[t.dataset.kt] = t.value; drawKitGrid(); return; }   // Kits: search and filter chips
     if (e.target.closest('[data-act="kit-from-shelf"]')) { openSetKit("", "shelf"); return; }
+    if (e.target.closest('[data-act="set-kit"]')) { openSetKit(); return; }
+    const kset = e.target.closest("[data-ktset]");
+    if (kset) { openSetKit(kset.dataset.ktset); return; }
+    const kdays = e.target.closest("[data-ktdays]");
+    if (kdays) { openKitDays({ staff, products: st.products, uid: kdays.dataset.ktdays }); return; }
     const ts = e.target.closest("[data-tustep]");
     if (ts) {
       const inp = ts.parentElement.querySelector("input");
@@ -5936,6 +6039,7 @@ export function mountInventory(container, { param = "", staff = null } = {}) {
       return;
     }
     if (t.dataset.linesup) { st.lineSup[t.dataset.linesup] = t.value; renderRequests(); return; }
+    if (t.dataset.kt) { st[t.dataset.kt] = t.value; drawKitGrid(); return; }   // Kits: search and filter chips
     // Inventory → Places
     if (t.dataset.plf) {
       const x = st.placesDraft[Number(t.closest("[data-pl]").dataset.pl)];
