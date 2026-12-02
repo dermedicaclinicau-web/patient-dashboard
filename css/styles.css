@@ -16074,3 +16074,9 @@ body:not(.scan-app) .dkx-doc { top: calc(var(--topbar-h) + var(--recbar-h, 0px) 
 .fe-table.ca-left .fe-tnum { justify-content: flex-start; }
 .fe-table.ca-center .fe-tnum { justify-content: center; }
 .fe-table.ca-right .fe-tnum { justify-content: flex-end; }
+
+/* Opening count: full boxes + loose */
+.sc-cell.sc-boxes { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.sc-cell.sc-boxes .sc-bx { width: 4.2rem; text-align: center; }
+.sc-cell.sc-boxes .sc-eq { flex-basis: 100%; font-size: 12px; color: #64748b; }
+.inv-q em { display: block; font-style: normal; font-size: 11px; color: #64748b; }

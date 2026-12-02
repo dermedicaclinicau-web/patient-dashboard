@@ -6,7 +6,7 @@
 // Walking order: products are listed in the order they sit (Arrange order), shared by the whole clinic.
 // Save and finish later: progress is kept on this device as it's typed, and can be saved for anyone to carry on.
 import {
-  INV_CATEGORIES, unitPlural, batchName, batchText, isKitProduct, isSharedProduct, plural, catLabel,
+  INV_CATEGORIES, unitPlural, batchName, batchText, isKitProduct, isSharedProduct, plural, catLabel, boxSplit,
   listProducts, listAllLots, listKits, countDue, countLocs, dayKey, listCountsOn, saveCount, myUid,
   listOpenContainers, finishContainer, getCountSettings, saveCountSettings, COUNT_DUE_DEFAULT,
   getCountOrder, saveCountOrder, getCountDraft, saveCountDraft, deleteCountDraft,
@@ -451,6 +451,19 @@ export async function mountStockCount(container, { param = "", staff = null } = 
     const byPos = (loc) => (a, b) => byPosP(loc)(a.p, b.p);
     const numIn = (attrs, v, loc, label) => `<input class="fe-in sc-in" type="number" min="0" step="1" inputmode="numeric" ${attrs}
       data-col="${loc}" value="${esc(v)}" placeholder="?" aria-label="${esc(label)}" />`;
+    // Boxed products: full boxes + loose, added up as it's typed (the total is what's saved)
+    const countCell = (p, attrs, v, loc, label, unit) => {
+      const per = Math.max(1, parseInt(p.packSize, 10) || 1);
+      if (per < 2) return `<div class="sc-cell">${numIn(attrs, v, loc, label)}<span>${unit}</span></div>`;
+      const s = v === "" ? null : boxSplit(p, v);
+      const ou = p.orderUnit || "box";
+      const box = (k, val, aria) => `<input class="fe-in sc-in sc-bx" type="number" min="0" step="1" inputmode="numeric" ${attrs}
+        data-bx="${k}" data-col="${loc}" value="${esc(val)}" placeholder="${k === "b" ? "0" : "?"}" aria-label="${esc(aria)}" />`;
+      return `<div class="sc-cell sc-boxes" data-per="${per}">
+        ${box("b", s ? s.boxes : "", `${label}: full ${unitPlural(ou)}`)}<span>${esc(unitPlural(ou))} +</span>
+        ${box("l", s ? s.loose : "", `${label}: loose ${unitPlural(p.stockUnit)}`)}<span>${unit}</span>
+        <small class="sc-eq" data-role="eq">${v === "" ? "" : `= ${esc(v)} in total`}</small></div>`;
+    };
 
     function prodCell(it, x, k, n, loc) {
       const p = it.p;
@@ -482,9 +495,9 @@ export async function mountStockCount(container, { param = "", staff = null } = 
         const label = `${it.p.name}${x.r && x.r.batch ? `, ${batchName(it.p)} ${x.r.batch}` : ""}`;
         const optTag = isOpt(it, loc) && k === 0 ? '<small class="sc-hint">Optional: leave empty to skip</small>' : "";
         const count = x.none
-          ? `<div class="sc-cell">${numIn(`data-none="${loc}"`, it.none[loc], loc, label)}<span>${unit}</span></div>
+          ? `${countCell(it.p, `data-none="${loc}"`, it.none[loc], loc, label, unit)}
              <small class="sc-hint">Type 0 if there are none here.</small>${optTag}`
-          : `<div class="sc-cell">${numIn(`data-r="${x.ri}" data-loc="${loc}"`, x.r.counted[loc], loc, label)}<span>${unit}</span></div>${optTag}`;
+          : `${countCell(it.p, `data-r="${x.ri}" data-loc="${loc}"`, x.r.counted[loc], loc, label, unit)}${optTag}`;
         return `<tr>${prodCell(it, x, k, n, loc)}<td class="sc-count">${count}</td>${k === 0
           ? `<td rowspan="${n}" class="sc-note-td"><input class="fe-in sc-note" data-note maxlength="300" placeholder="Optional"
               value="${esc(it.note)}" aria-label="Comment on ${esc(it.p.name)}" /></td>` : ""}</tr>`;
@@ -824,14 +837,24 @@ export async function mountStockCount(container, { param = "", staff = null } = 
       if (!tb) return;
       const it = items[Number(tb.dataset.it)];
       if (t.dataset.note !== undefined) { it.note = t.value; autosave(); return; }
+      // Boxed products: full boxes × the pack size + loose. Both empty = not counted yet.
+      let raw = t.value;
+      if (t.dataset.bx) {
+        const cell = t.closest(".sc-boxes");
+        const b = cell.querySelector('[data-bx="b"]').value;
+        const lv = cell.querySelector('[data-bx="l"]').value;
+        raw = b === "" && lv === "" ? "" : String((parseInt(b, 10) || 0) * Number(cell.dataset.per) + (parseInt(lv, 10) || 0));
+        const eq = cell.querySelector('[data-role="eq"]');
+        if (eq) eq.textContent = raw === "" ? "" : `= ${raw} in total`;
+      }
       if (t.dataset.none) {
         const loc = t.dataset.none;
-        it.none[loc] = whole(t.value);
+        it.none[loc] = whole(raw);
         it.noneAt[loc] = it.none[loc] === "" ? 0 : Date.now();
       } else if (t.dataset.loc) {
         const r = it.rows[Number(t.dataset.r)];
         const loc = t.dataset.loc;
-        r.counted[loc] = whole(t.value);
+        r.counted[loc] = whole(raw);
         r.countedAt[loc] = r.counted[loc] === "" ? 0 : Date.now();   // the moment this line was counted
       } else if (t.dataset.f) {
         it.rows[Number(t.dataset.r)][t.dataset.f] = t.value;

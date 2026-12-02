@@ -1,6 +1,6 @@
 // Inventory (#/inventory/<tab>): stock on the Shelf and in JT storage, products, suppliers and the activity log.
 import {
-  INV_CATEGORIES, LOCATIONS, qtyText, packText, batchName, batchText, WEEKDAYS, WRITEOFF_REASONS, ADD_REASONS, MOVE_TYPES, REQ_STATUS, PO_STATUS, catLabel, locLabel, plural, unitPlural,
+  INV_CATEGORIES, LOCATIONS, qtyText, packText, boxText, batchName, batchText, WEEKDAYS, WRITEOFF_REASONS, ADD_REASONS, MOVE_TYPES, REQ_STATUS, PO_STATUS, catLabel, locLabel, plural, unitPlural,
   expiryState, fefo, reqNumber, myUid, awaitingApproval, suggestOrder, listProducts, saveProduct, listSuppliers, saveSupplier, listAllLots, listMoves,
   applyStock, listRequests, setRequestStatus, cancelRequest, getRequestSettings, saveRequestSettings,
   listPos, createPo, poTotals, itemOnPo, lineFromProduct, cleanPoLine,
@@ -628,7 +628,10 @@ export function mountInventory(container, { param = "", staff = null } = {}) {
   // Shelf count (the latest opening count) | Shelf digital | JT store
   function stockRow(p) {
     if (st.quick) return quickRow(p);
-    const digital = (loc, label) => `<span class="inv-q${lowAt(p, loc) ? " is-low" : ""}"><small>${label}</small><b>${p.stock[loc]}</b></span>`;
+    const digital = (loc, label) => {
+      const bx = boxText(p, p.stock[loc]);
+      return `<span class="inv-q${lowAt(p, loc) ? " is-low" : ""}"><small>${label}</small><b>${p.stock[loc]}</b>${bx ? `<em>${esc(bx)}</em>` : ""}</span>`;
+    };
 
     // Compared with digital at the moment it was counted, so sales since don't look like a mismatch
     const c = st.lastCounts.get(`${p.id}|shelf`);

@@ -150,8 +150,9 @@ const dosePerOf = (v) => {
 
 // "3 vials (300 units)"
 export function qtyText(p, n) {
+  const box = boxText(p, n);
   const dose = p.dosePer && p.doseUnit ? ` (${+(n * p.dosePer).toFixed(2)} ${p.doseUnit})` : "";
-  return `${plural(n, p.stockUnit)}${dose}`;
+  return `${plural(n, p.stockUnit)}${box ? ` (${box})` : dose}`;
 }
 
 // How it's ordered: "Ordered by the vial, 100 units each" or "Box of 5 vials, 100 units each"
@@ -163,7 +164,19 @@ export function packText(p) {
     : `${p.orderUnit} of ${plural(p.packSize, p.stockUnit)}`;
   return pack.charAt(0).toUpperCase() + pack.slice(1) + dose;
 }
-
+// A product bought by the box: n stock units as full boxes and loose ones. null when it isn't boxed.
+export function boxSplit(p, n) {
+  const per = Math.max(1, parseInt(p && p.packSize, 10) || 1);
+  if (per < 2) return null;
+  const q = Math.max(0, Math.floor(Number(n) || 0));
+  return { boxes: Math.floor(q / per), loose: q % per, per };
+}
+// "3 Boxes + 12 Vials", or "" (not boxed, or less than one full box)
+export function boxText(p, n) {
+  const s = boxSplit(p, n);
+  if (!s || !s.boxes) return "";
+  return `${plural(s.boxes, p.orderUnit || "box")}${s.loose ? ` + ${plural(s.loose, p.stockUnit)}` : ""}`;
+}
 // What the packaging calls a batch: "Batch", "Lot", "LOT"…
 export const batchName = (p) => (p && p.batchLabel) || "Batch";
 export const batchText = (p, batch) => (batch ? `${batchName(p)} ${batch}` : "");
