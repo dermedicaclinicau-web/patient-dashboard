@@ -2053,60 +2053,95 @@ export function mountInventory(container, { param = "", staff = null } = {}) {
 
   /* ---------- Room top-ups: what Reception moves from the Main shelf into each room or machine ---------- */
   const topups = () => topUpPlan({ products: st.products, lots: st.lots, places: st.places, levels: st.levels, flags: st.flags });
+  // Room top-ups and Machines: an icon in the tab's outline style
+  const tuIcon = (d) => `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${d}</svg>`;
   function renderTopups() {
     const groups = topups();
+    const mGroups = machines();
     const anyLevels = Object.keys(st.levels).length > 0;
+    const itemsN = groups.reduce((a, g) => a + g.items.length, 0);
+    const flaggedN = groups.reduce((a, g) => a + g.items.filter((x) => x.flag).length, 0);
+    const mAlerts = mGroups.reduce((a, g) => a + g.items.filter(machineAlert).length, 0);
+    const stat = (n, label, tone) => `<div class="tu-stat${n ? ` is-${tone}` : ""}"><b>${n}</b><span>${esc(label)}</span></div>`;
+
+    // − n + : nudges the number without typing
+    const step = (attr, value, label, off) => `<span class="tu-step">
+      <button type="button" data-tustep="-1" aria-label="${esc(`One less: ${label}`)}"${off}>−</button>
+      <input class="fe-input inv-num" type="number" min="0" step="1" inputmode="numeric" ${attr} value="${value || ""}" placeholder="0"${off} aria-label="${esc(label)}" />
+      <button type="button" data-tustep="1" aria-label="${esc(`One more: ${label}`)}"${off}>+</button></span>`;
     // Boxed products (e.g. 50 vials in a box): suggested in whole boxes, the way it's handed over
     const tuQty = (g, x, u) => {
       const per = Math.max(1, parseInt(x.p.packSize, 10) || 1);
       const off = x.main ? "" : " disabled";
-      if (per < 2) {
-        return `<label class="tu-qty"><input class="fe-input inv-num" type="number" min="1" step="1" inputmode="numeric" data-tuqty
-          value="${x.qty || ""}"${off} aria-label="${esc(`How many ${u} moved to ${g.place.name}`)}" /><span>${esc(u)}</span></label>`;
-      }
+      if (per < 2) return `<div class="tu-q">${step("data-tuqty", x.qty, `How many ${u} moved to ${g.place.name}`, off)}<span>${esc(u)}</span></div>`;
       const ou = unitPlural(x.p.orderUnit || "box");
       const b = Math.min(Math.ceil(x.need / per), Math.floor(x.main / per));
       const l = b ? 0 : Math.min(x.need, x.main);
-      return `<span class="tu-qty inv-bx">
-        <input class="fe-input inv-num" type="number" min="0" step="1" inputmode="numeric" data-tub value="${b || ""}" placeholder="0"${off}
-          aria-label="${esc(`Full ${ou} moved to ${g.place.name}`)}" /><small>${esc(ou)} +</small>
-        <input class="fe-input inv-num" type="number" min="0" step="1" inputmode="numeric" data-tul value="${l || ""}" placeholder="0"${off}
-          aria-label="${esc(`Loose ${u} moved to ${g.place.name}`)}" /><small>${esc(u)}</small></span>`;
+      return `<div class="tu-q">${step("data-tub", b, `Full ${ou} moved to ${g.place.name}`, off)}<span>${esc(ou)} +</span>
+        <input class="fe-input inv-num tu-loose" type="number" min="0" step="1" inputmode="numeric" data-tul value="${l || ""}" placeholder="0"${off}
+          aria-label="${esc(`Loose ${u} moved to ${g.place.name}`)}" /><span>${esc(u)}</span></div>`;
     };
     const row = (g, x) => {
       const u = unitPlural(x.p.stockUnit);
-      const detail = [x.level ? `Keeps ${x.level.par} · top up at ${x.level.min} or below` : "No level set",
-        x.main ? `Main shelf: ${x.main}${boxText(x.p, x.main) ? ` (${boxText(x.p, x.main)})` : ""}` : ""].filter(Boolean).join(" · ");
-      return `<div class="tu-row" data-tup="${esc(x.p.id)}" data-tupl="${esc(g.place.id)}">
-        <span class="tu-name"><strong>${esc(x.p.name)}</strong><small>${esc(detail)}</small>
+      const lv = x.level;
+      const pct = lv ? Math.min(100, Math.round((x.have / lv.par) * 100)) : 0;
+      const at = lv ? Math.min(100, Math.round((lv.min / lv.par) * 100)) : 0;
+      const bx = boxText(x.p, x.main);
+      return `<div class="tu-item${x.main ? "" : " is-none"}" data-tup="${esc(x.p.id)}" data-tupl="${esc(g.place.id)}">
+        <div class="tu-item-top">
+          <div class="tu-item-name"><strong>${esc(x.p.name)}</strong>
+            <small>${esc([x.main ? `${MAIN_SHELF}: ${x.main}${bx ? ` (${bx})` : ""}` : "",
+              lv ? `top up at ${lv.min} or below` : "No level set"].filter(Boolean).join(" · "))}</small></div>
+          <div class="tu-hv"><b>${x.have}</b><small>${lv ? `of ${lv.par}` : "there now"}</small></div>
+        </div>
+        ${lv ? `<div class="tu-gauge" title="${esc(`${x.have} there · keeps ${lv.par} · top up at ${lv.min} or below`)}"><i style="width:${pct}%"></i><b style="left:${at}%"></b></div>` : ""}
+        ${x.flag || !x.main ? `<div class="tu-flags">
           ${x.flag ? `<span class="inv-flag is-warn" title="${esc(`Last on ${when(x.flag.at)}`)}">Found empty on ${esc(plural(x.flag.times, "treatment record"))}</span>` : ""}
-          ${x.main ? "" : '<span class="inv-flag is-bad">None on the Main shelf: order more</span>'}</span>
-        <span class="tu-have"><b>${x.have}</b><small>there now</small></span>
-        ${tuQty(g, x, u)}
-        <button type="button" class="lh-btn is-primary" data-tumove${x.main ? "" : " disabled"}>Moved</button>
+          ${x.main ? "" : `<span class="inv-flag is-bad">None on the Main shelf</span>${canRequest
+            ? ` <a class="rc-link" href="#/tasks/order/${encodeURIComponent(x.p.id)}">Order more</a>` : ""}`}</div>` : ""}
+        <div class="tu-act">${tuQty(g, x, u)}
+          <button type="button" class="lh-btn is-primary tu-move" data-tumove${x.main ? "" : " disabled"}>Moved</button></div>
       </div>`;
     };
+    const card = (g) => {
+      const pl = g.place;
+      const ready = g.items.filter((x) => x.main).length;
+      return `<section class="tu-room">
+        <header class="tu-room-h"><span class="tu-ic is-${pl.kind}">${tuIcon(PL_SVG[pl.kind] || PL_SVG.room)}</span>
+          <div><strong>${esc(pl.name)}</strong><small>${esc([pl.kind === "machine" && pl.room ? placeName(st.places, pl.room) : "",
+            `${plural(g.items.length, "product")} to top up`].filter(Boolean).join(" · "))}</small></div>
+          ${ready > 1 ? `<button type="button" class="lh-btn" data-tuall="${esc(pl.id)}">All moved</button>` : ""}</header>
+        <div class="tu-items">${g.items.map((x) => row(g, x)).join("")}</div>
+      </section>`;
+    };
+    const empty = anyLevels
+      ? `<div class="tu-empty is-good"><span class="tu-empty-ic">${tuIcon('<path d="M20 6 9 17l-5-5"/>')}</span>
+          <div><strong>Every room has what it needs</strong>
+          <small>A room shows here once it's at or below its top-up level, or a treatment record finds it empty.</small></div></div>`
+      : `<div class="tu-empty"><span class="tu-empty-ic">${tuIcon(TAB_ICONS.topups)}</span>
+          <div><strong>No top-up levels set yet</strong>
+          <small>${canManage ? "Set how much each room keeps, and this becomes Reception's list for filling them back up."
+            : "Ask an Admin to set how much each room keeps."}</small>
+          ${canManage ? `<ol class="tu-steps"><li>Open a product in <strong>Stock</strong></li>
+            <li>Press <strong>Top-up levels</strong> under Where it is</li>
+            <li>Set <strong>Keep</strong> and <strong>Top up at</strong> for each room</li></ol>` : ""}</div></div>`;
+
     body.innerHTML = `
-      <div class="tu-intro"><div><h3>${groups.length ? `${groups.length} ${groups.length === 1 ? "place needs" : "places need"} stock` : "Room top-ups"}</h3>
-        <p class="muted">Take it from the Main shelf, oldest expiry first (a whole box comes from one sealed box), put it in the room, then press Moved.
-          It's logged as a room move, and the Shelf total doesn't change.</p></div></div>
-      ${groups.length ? groups.map((g) => {
-        const pl = g.place;
-        const ready = g.items.filter((x) => x.main).length;
-        return `<section class="tu-card">
-          <div class="tu-card-h"><strong>${esc(pl.name)}</strong>${pl.kind === "machine" && pl.room ? `<small>${esc(placeName(st.places, pl.room))}</small>` : ""}
-            <small>${esc(plural(g.items.length, "product"))}</small><span class="inv-spacer"></span>
-            ${ready > 1 ? `<button type="button" class="lh-btn" data-tuall="${esc(pl.id)}">All moved</button>` : ""}</div>
-          ${g.items.map((x) => row(g, x)).join("")}
-        </section>`;
-      }).join("")
-      : `<div class="tm-empty">${anyLevels ? "Every room has what it needs. 👍"
-        : `No top-up levels are set yet.${canManage ? " Open a product in Stock, then press <strong>Top-up levels</strong> under Where it is." : " Ask an Admin to set them."}`}</div>`}
+      <div class="tu-hero"><h3>Room top-ups</h3>
+        <p class="muted">Take it from the Main shelf, oldest expiry first (a whole box comes from one sealed box), put it in the room,
+          then press <strong>Moved</strong>. It's logged as a room move, and the Shelf total doesn't change.</p></div>
+      <div class="tu-stats">
+        ${stat(groups.length, groups.length === 1 ? "Room to top up" : "Rooms to top up", "warn")}
+        ${stat(itemsN, itemsN === 1 ? "Product to move" : "Products to move", "warn")}
+        ${stat(flaggedN, "Found empty on records", "bad")}
+        ${stat(mAlerts, mAlerts === 1 ? "Machine needs attention" : "Machines need attention", "bad")}
+      </div>
+      ${groups.length ? `<div class="tu-grid">${groups.map(card).join("")}</div>` : empty}
       ${machinesHtml()}
       ${anyLevels || groups.length ? `<p class="tu-note">A room found empty on a treatment record shows here until it's topped up.
         Levels are set on each product: Stock → the product → Top-up levels.</p>` : ""}`;
   }
-  // One row: what was typed comes off the Main shelf and goes into the room
+    // One row: what was typed comes off the Main shelf and goes into the room
   async function moveTopUp(rowEl) {
     const p = st.products.find((x) => x.id === rowEl.dataset.tup);
     const pl = st.places.find((x) => x.id === rowEl.dataset.tupl);
@@ -2152,13 +2187,21 @@ export function mountInventory(container, { param = "", staff = null } = {}) {
   function machinesHtml() {
     const groups = machines();
     if (!groups.length) return "";
+    const num = (n) => Number(n || 0).toLocaleString("en-AU", { maximumFractionDigits: 1 });
+    // How much is left, as a ring
+    const ring = (pct, tone) => {
+      const r = 23, c = 2 * Math.PI * r;
+      return `<svg class="mc-ring is-${tone}" viewBox="0 0 56 56" aria-hidden="true"><circle cx="28" cy="28" r="${r}" class="mc-ring-bg"/>
+        <circle cx="28" cy="28" r="${r}" class="mc-ring-fg" stroke-dasharray="${(c * pct / 100).toFixed(1)} ${c.toFixed(1)}" transform="rotate(-90 28 28)"/></svg>
+        <span class="mc-pct">${pct}%</span>`;
+    };
     const row = (pl, x) => {
       const p = x.p;
       const size = x.fitted.reduce((a, f) => a + (Number(f.c.size) || p.dosePer), 0);
-      const pct = size ? Math.round((x.left / size) * 100) : 0;
+      const pct = size ? Math.max(0, Math.min(100, Math.round((x.left / size) * 100))) : 0;
       const [tone, flag] = !x.fitted.length ? ["bad", "Nothing fitted"] : x.out ? ["bad", "Used up"] : x.low ? ["warn", "Running low"] : ["ok", "OK"];
-      const spare = x.spareHere ? `${plural(x.spareHere, p.stockUnit)} spare in ${pl.name}`
-        : x.spareMain ? `No spare in ${pl.name} · ${x.spareMain} on the ${MAIN_SHELF}` : "No spare anywhere";
+      const [sTone, spare] = x.spareHere ? ["ok", `${plural(x.spareHere, p.stockUnit)} spare in ${pl.name}`]
+        : x.spareMain ? ["warn", `No spare in ${pl.name} · ${x.spareMain} on the ${MAIN_SHELF}`] : ["bad", "No spare anywhere"];
       const acts = [
         (!x.fitted.length || x.out) && x.spareHere + x.spareMain && canFit
           ? `<button type="button" class="lh-btn is-primary" data-mcfit="${esc(p.id)}">Fit a new one</button>` : "",
@@ -2167,23 +2210,25 @@ export function mountInventory(container, { param = "", staff = null } = {}) {
         !(x.spareHere + x.spareMain) && canRequest
           ? `<a class="lh-btn" href="#/tasks/order/${encodeURIComponent(p.id)}">Order more</a>` : "",
       ].join("");
-      return `<div class="mc-row is-${tone}">
-        <span class="tu-name"><strong>${esc(p.name)}</strong>
-          <small>${esc([x.fitted.length ? `${fmtN(x.left)} ${p.doseUnit} left${x.treatments !== null ? ` · about ${plural(x.treatments, "treatment")}` : ""}`
-            : `No ${p.stockUnit} fitted`, spare].join(" · "))}</small>
-          ${x.fitted.length ? `<span class="mc-bar"><i style="width:${pct}%"></i></span>` : ""}</span>
-        <span class="inv-flag is-${tone === "ok" ? "info" : tone}">${esc(flag)}</span>
-        <span class="mc-acts">${acts}</span>
+      return `<div class="mc-item">
+        <span class="mc-dial${x.fitted.length ? "" : " is-empty"}" title="${esc(x.fitted.length ? `${pct}% left` : "Nothing fitted")}">${x.fitted.length ? ring(pct, tone) : ""}</span>
+        <div class="mc-info"><strong>${esc(p.name)}</strong>
+          <span class="mc-left">${x.fitted.length
+            ? `<b>${num(x.left)}</b> ${esc(p.doseUnit)} left${x.treatments !== null ? ` · about ${esc(plural(x.treatments, "treatment"))}` : ""}`
+            : `No ${esc(p.stockUnit)} fitted`}</span>
+          <span class="mc-chips"><span class="mc-pill is-${tone}">${esc(flag)}</span><span class="mc-pill is-${sTone} is-soft">${esc(spare)}</span></span></div>
+        ${acts ? `<div class="mc-btns">${acts}</div>` : ""}
       </div>`;
     };
-    return `<section class="mc-sec"><h3>Machines</h3>
-      <p class="muted">What's fitted to each machine and how much is left. Running low shows at about two treatments' worth,
-        or the product's own setting (Products → Edit → Warn when this many are left).</p>
-      ${groups.map((g) => `<section class="tu-card"><div class="tu-card-h"><strong>${esc(g.place.name)}</strong>${
-        g.place.room ? `<small>${esc(placeName(st.places, g.place.room))}</small>` : ""}</div>
-        ${g.items.map((x) => row(g.place, x)).join("")}</section>`).join("")}</section>`;
+    return `<div class="tu-sec"><h3>Machines</h3>
+        <p class="muted">What's fitted to each machine and how much is left. Running low shows at about two treatments' worth,
+          or the product's own setting (Products → Edit → Warn when this many are left).</p></div>
+      <div class="tu-grid">${groups.map((g) => `<section class="tu-room">
+        <header class="tu-room-h"><span class="tu-ic is-machine">${tuIcon(PL_SVG.machine)}</span>
+          <div><strong>${esc(g.place.name)}</strong><small>${esc(g.place.room ? placeName(st.places, g.place.room) : "No room set")}</small></div></header>
+        <div class="tu-items">${g.items.map((x) => row(g.place, x)).join("")}</div></section>`).join("")}</div>`;
   }
-  // Fit the next one to its machine: the machine's own spares first, then the Main shelf
+    // Fit the next one to its machine: the machine's own spares first, then the Main shelf
   async function fitMachine(p) {
     const mName = placeName(st.places, p.machine);
     const lots = lotsOf(p.id).filter((l) => l.loc === "shelf" && (!l.place || l.place === p.machine))
@@ -5614,6 +5659,12 @@ export function mountInventory(container, { param = "", staff = null } = {}) {
     if (e.target.closest('[data-act="pp-clear"]')) { st.pq = ""; st.pcat = ""; st.psup = ""; st.pquick = ""; renderProducts(); return; }
     if (e.target.closest('[data-act="set-kit"]')) { openSetKit(); return; }
     if (e.target.closest('[data-act="kit-from-shelf"]')) { openSetKit("", "shelf"); return; }
+    const ts = e.target.closest("[data-tustep]");
+    if (ts) {
+      const inp = ts.parentElement.querySelector("input");
+      if (inp && !inp.disabled) inp.value = Math.max(0, (parseInt(inp.value, 10) || 0) + Number(ts.dataset.tustep));
+      return;
+    }
     const tm = e.target.closest("[data-tumove]");
     if (tm) { topUpRow(tm.closest("[data-tup]"), tm); return; }
     const ta = e.target.closest("[data-tuall]");

@@ -16373,3 +16373,102 @@ body:not(.scan-app) .dkx-doc { top: calc(var(--topbar-h) + var(--recbar-h, 0px) 
   .pp-filters{flex-direction:column}
   .pp-bulk{left:12px;right:12px;transform:none;flex-wrap:wrap;border-radius:16px}
 }
+
+/* ---------- Inventory → Room top-ups and Machines ---------- */
+.tu-hero h3{margin:0 0 4px;font-size:18px;color:#0f172a}
+.tu-hero p{margin:0 0 14px;max-width:920px}
+.tu-stats{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px;margin-bottom:18px}
+.tu-stat{padding:12px 16px;border:1px solid #e5e7eb;border-radius:12px;background:#fff}
+.tu-stat b{display:block;font-size:24px;line-height:1.15;color:#94a3b8}
+.tu-stat span{font-size:12.5px;color:#64748b}
+.tu-stat.is-warn{background:#fffbeb;border-color:#fde68a}.tu-stat.is-warn b{color:#b45309}
+.tu-stat.is-bad{background:#fef2f2;border-color:#fecaca}.tu-stat.is-bad b{color:#b91c1c}
+
+.tu-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(380px,1fr));gap:14px;align-items:start}
+.tu-room{overflow:hidden;background:#fff;border:1px solid #e5e7eb;border-radius:16px}
+.tu-room-h{display:flex;align-items:center;gap:12px;padding:14px 16px;border-bottom:1px solid #f1f5f9}
+.tu-room-h > div{flex:1;min-width:0;display:flex;flex-direction:column}
+.tu-room-h strong{font-size:15.5px;color:#0f172a}
+.tu-room-h small{font-size:12.5px;color:#64748b}
+.tu-ic{flex:none;display:grid;place-items:center;width:38px;height:38px;border-radius:11px;background:#ccfbf1;color:#0f766e}
+.tu-ic.is-machine{background:#ede9fe;color:#6d28d9}
+.tu-ic.is-facility,.tu-ic.is-retail{background:#e0f2fe;color:#0369a1}
+.tu-ic svg{width:20px;height:20px}
+.tu-items{display:flex;flex-direction:column}
+
+/* One product to top up */
+.tu-item{display:flex;flex-direction:column;gap:9px;padding:14px 16px;border-top:1px solid #f1f5f9}
+.tu-item:first-child{border-top:0}
+.tu-item.is-none{background:#fffafa}
+.tu-item-top{display:flex;align-items:flex-start;gap:12px}
+.tu-item-name{flex:1;min-width:0;display:flex;flex-direction:column}
+.tu-item-name strong{font-size:14.5px;color:#0f172a}
+.tu-item-name small{font-size:12.5px;color:#64748b}
+.tu-hv{text-align:right;line-height:1.1}
+.tu-hv b{font-size:22px;color:#b45309}
+.tu-hv small{display:block;font-size:11.5px;color:#94a3b8}
+.tu-gauge{position:relative;height:8px;border-radius:999px;background:#f1f5f9}
+.tu-gauge i{position:absolute;top:0;bottom:0;left:0;border-radius:999px;background:#f59e0b}
+.tu-gauge b{position:absolute;top:-3px;width:2px;height:14px;margin-left:-1px;border-radius:2px;background:#64748b}
+.tu-flags{display:flex;flex-wrap:wrap;align-items:center;gap:6px}
+.tu-act{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:10px}
+.tu-q{display:flex;align-items:center;gap:7px;font-size:13px;color:#475569}
+.tu-step{display:inline-flex;align-items:center;overflow:hidden;border:1px solid #cbd5e1;border-radius:10px;background:#fff}
+.tu-step button{all:unset;cursor:pointer;display:grid;place-items:center;width:32px;height:34px;font-size:17px;color:#0f766e}
+.tu-step button:hover{background:#f0fdfa}
+.tu-step button:focus-visible{outline:2px solid #0f766e;outline-offset:-2px}
+.tu-step button:disabled{cursor:default;color:#cbd5e1;background:none}
+.tu-step .fe-input{width:52px;height:34px;margin:0;padding:0;border:0;border-left:1px solid #e5e7eb;border-right:1px solid #e5e7eb;
+  border-radius:0;text-align:center;box-shadow:none;-moz-appearance:textfield}
+.tu-step .fe-input::-webkit-outer-spin-button,.tu-step .fe-input::-webkit-inner-spin-button{-webkit-appearance:none;margin:0}
+.tu-q .tu-loose{width:56px;height:36px;text-align:center}
+.tu-move{min-width:100px}
+
+/* Nothing to do / not set up yet */
+.tu-empty{display:flex;align-items:flex-start;gap:16px;padding:22px 24px;border:1px dashed #cbd5e1;border-radius:16px;background:#fff}
+.tu-empty.is-good{border:1px solid #bbf7d0;background:#f0fdf4}
+.tu-empty-ic{flex:none;display:grid;place-items:center;width:44px;height:44px;border-radius:50%;background:#f1f5f9;color:#475569}
+.tu-empty.is-good .tu-empty-ic{background:#16a34a;color:#fff}
+.tu-empty-ic svg{width:22px;height:22px}
+.tu-empty strong{display:block;font-size:15.5px;color:#0f172a}
+.tu-empty small{display:block;margin-top:2px;font-size:13px;color:#64748b}
+.tu-steps{display:flex;flex-wrap:wrap;gap:8px;margin:12px 0 0;padding:0;list-style:none;counter-reset:tu}
+.tu-steps li{counter-increment:tu;display:flex;align-items:center;gap:8px;padding:7px 12px;border:1px solid #e5e7eb;border-radius:999px;
+  background:#f8fafc;font-size:13px;color:#334155}
+.tu-steps li::before{content:counter(tu);display:grid;place-items:center;width:20px;height:20px;border-radius:50%;
+  background:#0f766e;color:#fff;font-size:11.5px;font-weight:700}
+
+/* Machines */
+.tu-sec{margin:28px 0 12px}
+.tu-sec h3{margin:0 0 4px;font-size:17px;color:#0f172a}
+.tu-sec p{margin:0;max-width:920px}
+.mc-item{display:flex;align-items:center;gap:14px;padding:14px 16px;border-top:1px solid #f1f5f9}
+.mc-item:first-child{border-top:0}
+.mc-dial{position:relative;flex:none;display:grid;place-items:center;width:56px;height:56px}
+.mc-dial.is-empty{width:50px;height:50px;margin:3px;border:3px dashed #fecaca;border-radius:50%}
+.mc-ring{position:absolute;inset:0;width:56px;height:56px}
+.mc-ring circle{fill:none;stroke-width:6}
+.mc-ring-bg{stroke:#f1f5f9}
+.mc-ring-fg{stroke-linecap:round}
+.mc-ring.is-ok .mc-ring-fg{stroke:#0f766e}
+.mc-ring.is-warn .mc-ring-fg{stroke:#f59e0b}
+.mc-ring.is-bad .mc-ring-fg{stroke:#dc2626}
+.mc-pct{position:relative;font-size:12px;font-weight:700;color:#0f172a}
+.mc-info{flex:1;min-width:0;display:flex;flex-direction:column;gap:3px}
+.mc-info strong{font-size:14.5px;color:#0f172a}
+.mc-left{font-size:13px;color:#475569}
+.mc-left b{font-size:15px;color:#0f172a}
+.mc-chips{display:flex;flex-wrap:wrap;gap:6px;margin-top:2px}
+.mc-pill{padding:2px 9px;border-radius:999px;font-size:11.5px;font-weight:600}
+.mc-pill.is-soft{font-weight:500}
+.mc-pill.is-ok{background:#ecfdf5;color:#047857}
+.mc-pill.is-warn{background:#fef3c7;color:#92400e}
+.mc-pill.is-bad{background:#fee2e2;color:#b91c1c}
+.mc-btns{display:flex;flex-direction:column;align-items:stretch;gap:6px}
+
+@media (max-width:860px){
+  .tu-stats{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .tu-grid{grid-template-columns:1fr}
+  .mc-item{flex-wrap:wrap}
+  .mc-btns{flex-direction:row;width:100%}
+}
