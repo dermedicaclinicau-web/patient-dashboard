@@ -2218,120 +2218,172 @@ export function mountInventory(container, { param = "", staff = null } = {}) {
         <input data-a="packSize" type="number" min="1" step="1" placeholder="How many (same)" value="${val(a.packSize)}" aria-label="How many in each" />
         <button type="button" class="ib-tool is-danger" data-act="alt-remove" aria-label="Remove this supplier" title="Remove">×</button>
       </div>`;
-    const dlg = openDialog("inv-dlg", `
-      <form class="lh-form" novalidate>
-        <div class="lh-dialog-head"><h3>${isNew ? "New product" : `Edit ${esc(x.name)}`}</h3>
-          <p>Stock is changed from the product's stock window, so every change is logged.</p></div>
-        <div class="inv-two">
-          <label class="lh-field inv-span"><span class="lh-label">Product name</span>
-            <input name="name" maxlength="150" placeholder="e.g. Xeomin 100 units" value="${val(x.name)}" /></label>
-          <label class="lh-field"><span class="lh-label">Category</span><select class="fb-select" name="category">${INV_CATEGORIES.map((c) =>
-            `<option value="${c.key}"${x.category === c.key ? " selected" : ""}>${esc(c.label)}</option>`).join("")}</select></label>
-          <label class="lh-field"><span class="lh-label">Brand (optional)</span><input name="brand" maxlength="80" value="${val(x.brand)}" /></label>
-          <label class="lh-field"><span class="lh-label">Main supplier</span><select class="fb-select" name="supplierId">
-            <option value="">No supplier yet</option>${st.suppliers.map((s) =>
-              `<option value="${esc(s.id)}"${x.supplierId === s.id ? " selected" : ""}>${esc(s.name)}</option>`).join("")}</select></label>
-          <label class="lh-field"><span class="lh-label">Main supplier's product code (optional)</span><input name="supplierCode" maxlength="60" value="${val(x.supplierCode)}" /></label>
-          <div class="lh-field inv-span"><span class="lh-label">Other suppliers (optional)</span>
-            <div class="inv-alts" data-role="alts">${(x.altSuppliers || []).map(altRow).join("")}</div>
-            <button type="button" class="hx-add" data-act="alt-add">+ Add another supplier</button>
-            <small class="fe-note">The ordering team can choose any of these when ordering. Price and pack can differ; leave them blank if they're the same as the main supplier.</small></div>
+    // Layout helpers: numbered steps, and folded optional sections with a summary of what's set inside
+    const icon = (d) => `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${d}</svg>`;
+    const head = (n, title, sub) => `<div class="pe-sec-h"><span class="pe-num">${n}</span><div><h4>${title}</h4><p>${sub}</p></div></div>`;
+    const fold = (key, title, sub, inner) => `<details class="pe-fold">
+      <summary><span class="pe-fold-t"><strong>${title}</strong><small>${sub}</small></span><span class="pe-fold-sum" data-sum="${key}"></span></summary>
+      <div class="pe-fold-b">${inner}</div></details>`;
+    const opt = '<em class="pe-opt">optional</em>';
+    const usageNow = ["kit", "shared", "machine"].includes(x.usage) ? x.usage : "storage";
+    const USAGE = [
+      ["storage", "One per patient", "Taken off the Shelf for each treatment", "Belotero, needles, Xylocaine",
+        '<path d="m18 2 4 4"/><path d="m17 7 3-3"/><path d="M19 9 8.7 19.3a1 1 0 0 1-1.4 0l-2.6-2.6a1 1 0 0 1 0-1.4L15 5"/><path d="m9 11 4 4"/><path d="m5 19-3 3"/>'],
+      ["shared", "Shared once opened", "Opened, then used across patients", "Numbing cream",
+        '<path d="M8 3h8l-1 4H9z"/><path d="M9 7h6l1 13a1 1 0 0 1-1 1H9a1 1 0 0 1-1-1z"/>'],
+      ["kit", "In injectors' kits", "Carried by the clinician, used by the unit", "Xeomin", TAB_ICONS.kits],
+      ["machine", "Fitted to a machine", "Used by the line or shot", "Ulthera transducer", PL_SVG.machine],
+    ];
+    const dlg = openDialog("inv-dlg pe-dlg", `
+      <form class="pe-form" novalidate>
+        <header class="pe-head">
+          <h3>${isNew ? "New product" : `Edit ${esc(x.name)}`}</h3>
+          <p>Fill in the four steps. Everything folded underneath is optional and can be set later.</p>
+        </header>
+        <div class="pe-preview"><span class="pe-preview-ic">${icon('<path d="M20 6 9 17l-5-5"/>')}</span><p data-role="pack"></p></div>
 
-          <label class="lh-field"><span class="lh-label">Given to staff as</span>
-            <input name="stockUnit" maxlength="30" placeholder="e.g. vial, syringe, needle" value="${val(x.stockUnit)}" />
-            <small class="fe-note">What someone takes off the Shelf. Xeomin: vial. Belotero: syringe.</small></label>
-          <div class="lh-field inv-dose"><span class="lh-label" data-role="doselbl">Amount in each (injectables)</span>
-            <div class="inv-dose-row">
-              <input name="dosePer" type="number" min="0" step="any" placeholder="e.g. 100" value="${val(x.dosePer)}" aria-label="Amount" />
-              <input name="doseUnit" maxlength="20" placeholder="units / mL" value="${val(x.doseUnit)}" aria-label="Measured in" />
+        <div class="pe-body">
+          <section class="pe-sec">
+            ${head(1, "The basics", "What it is and who it comes from.")}
+            <div class="pe-grid">
+              <label class="lh-field pe-span"><span class="lh-label">Product name</span>
+                <input name="name" maxlength="150" placeholder="e.g. Xeomin 100 units" value="${val(x.name)}" /></label>
+              <div class="lh-field pe-span"><span class="lh-label">Category</span>${seg("category", INV_CATEGORIES.map((c) => [c.key, c.label]), x.category)}</div>
+              <label class="lh-field"><span class="lh-label">Brand ${opt}</span><input name="brand" maxlength="80" value="${val(x.brand)}" /></label>
+              <label class="lh-field"><span class="lh-label">Main supplier</span><select class="fb-select" name="supplierId">
+                <option value="">No supplier yet</option>${st.suppliers.map((s) =>
+                  `<option value="${esc(s.id)}"${x.supplierId === s.id ? " selected" : ""}>${esc(s.name)}</option>`).join("")}</select></label>
             </div>
-            <small class="fe-note">What's given to patients. Xeomin: 100 units. Belotero: 1 mL. Leave empty for needles, gauze…</small></div>
-          <label class="lh-field"><span class="lh-label">Bought from the supplier as</span>
-            <input name="orderUnit" maxlength="30" placeholder="Same, or e.g. box" value="${val(x.orderUnit)}" />
-            <small class="fe-note">Usually the same (vial). Type box or pack if they come boxed.</small></label>
-          <label class="lh-field" data-role="packrow"><span class="lh-label" data-role="packlbl">How many in each box</span>
-            <input name="packSize" type="number" min="1" step="1" value="${val(x.packSize)}" /></label>
+            <label class="pe-toggle"><input type="checkbox" name="active"${x.active !== false ? " checked" : ""} /><span class="pe-tog" aria-hidden="true"></span>
+              <span><strong>Active</strong><small>Shown in stock and ordering. Switch off to hide it; its stock and history are kept.</small></span></label>
+          </section>
 
-           <label class="lh-field inv-span"><span class="lh-label">How it's used in treatments</span>
-            <select class="fb-select" name="usage">
-              <option value="storage"${!["kit", "shared", "machine"].includes(x.usage) ? " selected" : ""}>From the Shelf, one per patient (e.g. Belotero, needles)</option>
-              <option value="machine"${x.usage === "machine" ? " selected" : ""}>Fitted to a machine, used by the line or shot (e.g. Ulthera transducer)</option>
-              <option value="shared"${x.usage === "shared" ? " selected" : ""}>From the Shelf, opened and shared across patients (e.g. numbing cream)</option>
-              <option value="kit"${x.usage === "kit" ? " selected" : ""}>Carried in injectors' kits, shared across patients (e.g. Xeomin)</option>
-            </select>
-            <small class="fe-note" data-role="usagenote"></small></label>
-          <label class="lh-field" data-role="perrow"><span class="lh-label" data-role="perlbl">Typical amount per use (optional)</span>
-            <div class="fe-num"><input name="perUse" type="number" min="0" step="any" placeholder="e.g. 2" value="${val(x.perUse)}" /><span data-role="perunit">mL</span></div>
-            <small class="fe-note" data-role="pernote">Filled in on treatment records, and used to spot a container that runs out early.</small></label>
-          <label class="lh-field" data-role="shrow"><span class="lh-label">Discard after opening (optional)</span>
-            <div class="fe-num"><input name="openDays" type="number" min="1" step="1" placeholder="No limit" value="${val(x.openDays)}" /><span>days</span></div>
-            <small class="fe-note">From the packaging's "use within" symbol. Never later than the expiry date.</small></label>
-          <label class="lh-field" data-role="mcrow"><span class="lh-label">Fitted to</span>
-            <select class="fb-select" name="machine"><option value="">Choose the machine…</option>${
-              orderedPlaces(st.places.filter((pl) => pl.kind === "machine" && (pl.active || pl.id === x.machine))).map((pl) =>
-                `<option value="${esc(pl.id)}"${pl.id === x.machine ? " selected" : ""}>${esc(pl.room
-                  ? `${pl.name} (${placeName(st.places, pl.room)})` : pl.name)}</option>`).join("")}</select>
-            <small class="fe-note">Machines are set up in Inventory → Places. Spares kept with the machine are fitted first, then the Main shelf.</small></label>
-          <label class="lh-field" data-role="mcrow"><span class="lh-label">Warn when this many are left (optional)</span>
-            <div class="fe-num"><input name="warnLeft" type="number" min="0" step="1" placeholder="2 treatments' worth" value="${val(x.warnLeft)}" />
-              <span data-role="warnunit">lines</span></div>
-            <small class="fe-note">Shows Running low on treatment records, the Stock list and Room top-ups.</small></label>
+          <section class="pe-sec">
+            ${head(2, "How it's packed", "What staff take off the shelf, and how the supplier sends it.")}
+            <div class="pe-grid">
+              <label class="lh-field"><span class="lh-label">Given to staff as</span>
+                <input name="stockUnit" maxlength="30" placeholder="e.g. vial, syringe, needle" value="${val(x.stockUnit)}" />
+                <small class="fe-note">One of what someone takes. Xeomin: vial · Belotero: syringe</small></label>
+              <div class="lh-field inv-dose"><span class="lh-label" data-role="doselbl">Amount in each</span>
+                <div class="inv-dose-row">
+                  <input name="dosePer" type="number" min="0" step="any" placeholder="e.g. 100" value="${val(x.dosePer)}" aria-label="Amount" />
+                  <input name="doseUnit" maxlength="20" placeholder="units / mL" value="${val(x.doseUnit)}" aria-label="Measured in" />
+                </div>
+                <small class="fe-note">What's given to patients. Leave empty for needles, gauze…</small></div>
+              <label class="lh-field"><span class="lh-label">Bought from the supplier as</span>
+                <input name="orderUnit" maxlength="30" placeholder="Same, or e.g. box" value="${val(x.orderUnit)}" />
+                <small class="fe-note">Usually the same. Type box or pack if it comes boxed.</small></label>
+              <label class="lh-field" data-role="packrow"><span class="lh-label" data-role="packlbl">How many in each box</span>
+                <input name="packSize" type="number" min="1" step="1" value="${val(x.packSize)}" /></label>
+            </div>
+          </section>
 
-          <label class="lh-field"><span class="lh-label" data-role="costlbl">Cost per vial, $ (optional)</span><input name="cost" type="number" min="0" step="0.01" value="${val(x.cost)}" /></label>
-          <label class="lh-field"><span class="lh-label">Retail price, $ (optional)</span><input name="price" type="number" min="0" step="0.01" value="${val(x.price)}" /></label>
-          <label class="lh-field"><span class="lh-label">Barcode (optional)</span><input name="barcode" maxlength="60" value="${val(x.barcode)}" /></label>
-          <label class="lh-field"><span class="lh-label">Reorder when Shelf is at or below</span><input name="reShelf" type="number" min="0" step="1" placeholder="No alert" value="${val(x.reorder.shelf)}" /></label>
-          <label class="lh-field"><span class="lh-label">Reorder when JT storage is at or below</span><input name="reJt" type="number" min="0" step="1" placeholder="No alert" value="${val(x.reorder.jt)}" /></label>
-          <label class="lh-field"><span class="lh-label">Opening count</span>
-            <select class="fb-select" name="countFreq">
-              ${[["never", "Not counted"], ["daily", "Every day"], ["weekly", "Once a week"], ["monthly", "Once a month"]].map(([v, l]) =>
-                `<option value="${v}"${(x.countFreq || "never") === v ? " selected" : ""}>${l}</option>`).join("")}
-            </select>
-            <small class="fe-note">When Reception counts it in Task Manager → Opening count.</small></label>
-          <label class="lh-field" data-role="countdayrow"><span class="lh-label">On</span>
-            <select class="fb-select" name="countDay"></select></label>
-          <label class="lh-field" data-role="countwhererow"><span class="lh-label">Count in</span>
-            <select class="fb-select" name="countWhere">
-              ${[["both", "Shelf and JT storage"], ["shelf", "Shelf only"], ["jt", "JT storage only"]].map(([v, l]) =>
-                `<option value="${v}"${(x.countWhere || "both") === v ? " selected" : ""}>${l}</option>`).join("")}
-            </select></label>
-          <label class="lh-field"><span class="lh-label">Where it's kept on the Shelf (optional)</span>
-            <input name="shelfPos" maxlength="30" placeholder="e.g. A2 or Fridge, top" value="${val(x.shelfPos)}" />
-            <small class="fe-note">The opening count can list products in this order, so staff walk the shelf once.</small></label>
-          <label class="lh-field"><span class="lh-label">Where it's kept in JT storage (optional)</span>
-            <input name="jtPos" maxlength="30" placeholder="e.g. Cabinet 2" value="${val(x.jtPos)}" /></label>
-          ${st.places.length ? `<label class="lh-field"><span class="lh-label">Usually kept in</span>
-            <select class="fb-select" name="homePlace"><option value="">${esc(MAIN_SHELF)}</option>${
-              orderedPlaces(st.places.filter((pl) => pl.active || pl.id === x.homePlace)).map((pl) =>
-                `<option value="${esc(pl.id)}"${pl.id === x.homePlace ? " selected" : ""}>${esc(pl.name)}</option>`).join("")}</select>
-            <small class="fe-note">Deliveries are put away here to start with, and Move to a place suggests it.</small></label>` : ""}
-          <label class="lh-field"><span class="lh-label">When a count doesn't match digital</span>
-            <select class="fb-select" name="investigate">
-              ${[["", "Default for the category"], ["always", "Always investigate (recount + admin review)"],
-                ["over", "Investigate when it's worth more than…"], ["never", "Never: straight to Count differences"]].map(([v, l]) =>
-                `<option value="${v}"${(x.investigate || "") === v ? " selected" : ""}>${l}</option>`).join("")}
-            </select>
-            <small class="fe-note">Defaults: Injectables always · General consumables never · others when over $20.</small></label>
-          <label class="lh-field" data-role="invoverrow"><span class="lh-label">Worth more than, $</span>
-            <input name="investigateOver" type="number" min="0" step="1" placeholder="20" value="${val(x.investigateOver)}" /></label>
+          <section class="pe-sec">
+            ${head(3, "How it's used", "This decides what a treatment record takes off stock.")}
+            <div class="pe-usage" role="radiogroup" aria-label="How it's used">${USAGE.map(([v, t, s, eg, ic]) => `
+              <label class="pe-use"><input type="radio" name="usage" value="${v}"${v === usageNow ? " checked" : ""} />
+                <span class="pe-use-ic">${icon(ic)}</span>
+                <span class="pe-use-t"><strong>${t}</strong><small>${s}</small><em>e.g. ${eg}</em></span></label>`).join("")}</div>
+            <p class="pe-note" data-role="usagenote"></p>
+            <div class="pe-grid">
+              <label class="lh-field" data-role="perrow"><span class="lh-label" data-role="perlbl">Typical amount per use (optional)</span>
+                <div class="fe-num"><input name="perUse" type="number" min="0" step="any" placeholder="e.g. 2" value="${val(x.perUse)}" /><span data-role="perunit">mL</span></div>
+                <small class="fe-note" data-role="pernote">Filled in on treatment records, and used to spot a container that runs out early.</small></label>
+              <label class="lh-field" data-role="shrow"><span class="lh-label">Discard after opening ${opt}</span>
+                <div class="fe-num"><input name="openDays" type="number" min="1" step="1" placeholder="No limit" value="${val(x.openDays)}" /><span>days</span></div>
+                <small class="fe-note">From the packaging's "use within" symbol. Never later than the expiry date.</small></label>
+              <label class="lh-field" data-role="mcrow"><span class="lh-label">Fitted to</span>
+                <select class="fb-select" name="machine"><option value="">Choose the machine…</option>${
+                  orderedPlaces(st.places.filter((pl) => pl.kind === "machine" && (pl.active || pl.id === x.machine))).map((pl) =>
+                    `<option value="${esc(pl.id)}"${pl.id === x.machine ? " selected" : ""}>${esc(pl.room
+                      ? `${pl.name} (${placeName(st.places, pl.room)})` : pl.name)}</option>`).join("")}</select>
+                <small class="fe-note">Machines are set up in Inventory → Places.</small></label>
+              <label class="lh-field" data-role="mcrow"><span class="lh-label">Warn when this many are left ${opt}</span>
+                <div class="fe-num"><input name="warnLeft" type="number" min="0" step="1" placeholder="2 treatments' worth" value="${val(x.warnLeft)}" />
+                  <span data-role="warnunit">lines</span></div>
+                <small class="fe-note">Shows Running low on treatment records, Stock and Room top-ups.</small></label>
+            </div>
+          </section>
+
+          <section class="pe-sec">
+            ${head(4, "Batch &amp; expiry", "For anything with a lot number and use-by date on the box.")}
+            <label class="pe-toggle"><input type="checkbox" name="tracked"${x.tracked ? " checked" : ""}${hasStock ? " disabled" : ""} /><span class="pe-tog" aria-hidden="true"></span>
+              <span><strong>Track batch / lot and expiry</strong><small>Expiry warnings, and the oldest expiry is used first. E.g. Xeomin, Belotero.</small></span></label>
+            ${hasStock ? `<div class="inv-trk">
+              <small class="fe-note" data-role="trknote"></small>
+              <button type="button" class="lh-btn" data-act="trk"></button></div>` : ""}
+            <label class="lh-field pe-half" data-role="blrow"><span class="lh-label">What the packaging calls it</span>
+              <input name="batchLabel" maxlength="20" list="inv-batch-names" placeholder="Batch" value="${val(x.batchLabel && x.batchLabel !== "Batch" ? x.batchLabel : "")}" />
+              <datalist id="inv-batch-names"><option value="Batch"></option><option value="Lot"></option><option value="LOT"></option><option value="Batch / Lot"></option></datalist>
+              <small class="fe-note">Shown as e.g. "Lot 12345". Leave empty for "Batch".</small></label>
+          </section>
+
+          <p class="pe-more-h">Optional · set now or later</p>
+          ${fold("price", "Price, codes &amp; other suppliers", "Cost, retail price, product codes", `
+            <div class="pe-grid">
+              <label class="lh-field"><span class="lh-label" data-role="costlbl">Cost per box, $ (optional)</span><input name="cost" type="number" min="0" step="0.01" value="${val(x.cost)}" /></label>
+              <label class="lh-field"><span class="lh-label">Retail price, $ ${opt}</span><input name="price" type="number" min="0" step="0.01" value="${val(x.price)}" /></label>
+              <label class="lh-field"><span class="lh-label">Main supplier's product code ${opt}</span><input name="supplierCode" maxlength="60" value="${val(x.supplierCode)}" /></label>
+              <div class="lh-field pe-span"><span class="lh-label">Other suppliers ${opt}</span>
+                <div class="inv-alts" data-role="alts">${(x.altSuppliers || []).map(altRow).join("")}</div>
+                <button type="button" class="hx-add" data-act="alt-add">+ Add another supplier</button>
+                <small class="fe-note">The ordering team can choose any of these. Leave price and pack blank if they're the same as the main supplier.</small></div>
+            </div>`)}
+          ${fold("count", "Counting &amp; reorder alerts", "Opening count, low-stock alerts, count differences", `
+            <div class="pe-grid">
+              <label class="lh-field"><span class="lh-label">Opening count</span>
+                <select class="fb-select" name="countFreq">
+                  ${[["never", "Not counted"], ["daily", "Every day"], ["weekly", "Once a week"], ["monthly", "Once a month"]].map(([v, l]) =>
+                    `<option value="${v}"${(x.countFreq || "never") === v ? " selected" : ""}>${l}</option>`).join("")}
+                </select>
+                <small class="fe-note">When Reception counts it in Task Manager → Opening count.</small></label>
+              <label class="lh-field" data-role="countdayrow"><span class="lh-label">On</span>
+                <select class="fb-select" name="countDay"></select></label>
+              <label class="lh-field" data-role="countwhererow"><span class="lh-label">Count in</span>
+                <select class="fb-select" name="countWhere">
+                  ${[["both", "Shelf and JT storage"], ["shelf", "Shelf only"], ["jt", "JT storage only"]].map(([v, l]) =>
+                    `<option value="${v}"${(x.countWhere || "both") === v ? " selected" : ""}>${l}</option>`).join("")}
+                </select></label>
+              <label class="lh-field"><span class="lh-label">Reorder when the Shelf is at or below</span>
+                <input name="reShelf" type="number" min="0" step="1" placeholder="No alert" value="${val(x.reorder.shelf)}" /></label>
+              <label class="lh-field"><span class="lh-label">Reorder when JT storage is at or below</span>
+                <input name="reJt" type="number" min="0" step="1" placeholder="No alert" value="${val(x.reorder.jt)}" /></label>
+              <label class="lh-field"><span class="lh-label">When a count doesn't match digital</span>
+                <select class="fb-select" name="investigate">
+                  ${[["", "Default for the category"], ["always", "Always investigate (recount + admin review)"],
+                    ["over", "Investigate when it's worth more than…"], ["never", "Never: straight to Count differences"]].map(([v, l]) =>
+                    `<option value="${v}"${(x.investigate || "") === v ? " selected" : ""}>${l}</option>`).join("")}
+                </select>
+                <small class="fe-note">Defaults: Injectables always · General consumables never · others when over $20.</small></label>
+              <label class="lh-field" data-role="invoverrow"><span class="lh-label">Worth more than, $</span>
+                <input name="investigateOver" type="number" min="0" step="1" placeholder="20" value="${val(x.investigateOver)}" /></label>
+            </div>`)}
+          ${fold("where", "Where it's kept", "The room it lives in, and its spot on the shelf", `
+            <div class="pe-grid">
+              ${st.places.length ? `<label class="lh-field"><span class="lh-label">Usually kept in</span>
+                <select class="fb-select" name="homePlace"><option value="">${esc(MAIN_SHELF)}</option>${
+                  orderedPlaces(st.places.filter((pl) => pl.active || pl.id === x.homePlace)).map((pl) =>
+                    `<option value="${esc(pl.id)}"${pl.id === x.homePlace ? " selected" : ""}>${esc(pl.name)}</option>`).join("")}</select>
+                <small class="fe-note">Deliveries are put away here, and Move to a place suggests it.</small></label>` : ""}
+              <label class="lh-field"><span class="lh-label">Spot on the Shelf ${opt}</span>
+                <input name="shelfPos" maxlength="30" placeholder="e.g. A2 or Fridge, top" value="${val(x.shelfPos)}" />
+                <small class="fe-note">The opening count can list products in this order.</small></label>
+              <label class="lh-field"><span class="lh-label">Spot in JT storage ${opt}</span>
+                <input name="jtPos" maxlength="30" placeholder="e.g. Cabinet 2" value="${val(x.jtPos)}" /></label>
+            </div>`)}
+          ${fold("more", "Barcode &amp; notes", "Anything else worth knowing", `
+            <div class="pe-grid">
+              <label class="lh-field"><span class="lh-label">Barcode ${opt}</span><input name="barcode" maxlength="60" value="${val(x.barcode)}" /></label>
+              <label class="lh-field pe-span"><span class="lh-label">Notes ${opt}</span><textarea name="notes" rows="3" maxlength="1000">${esc(x.notes || "")}</textarea></label>
+            </div>`)}
         </div>
-        <p class="inv-hint" data-role="pack"></p>
-        <label class="fe-check"><input type="checkbox" name="tracked"${x.tracked ? " checked" : ""}${hasStock ? " disabled" : ""} />
-          Needs a batch / lot number and expiry date (e.g. Xeomin, Belotero)</label>
-        ${hasStock ? `<div class="inv-trk">
-          <small class="fe-note" data-role="trknote"></small>
-          <button type="button" class="lh-btn" data-act="trk"></button></div>` : ""}
-        <label class="lh-field"><span class="lh-label">What the packaging calls it</span>
-          <input name="batchLabel" maxlength="20" list="inv-batch-names" placeholder="Batch" value="${val(x.batchLabel && x.batchLabel !== "Batch" ? x.batchLabel : "")}" />
-          <datalist id="inv-batch-names"><option value="Batch"></option><option value="Lot"></option><option value="LOT"></option><option value="Batch / Lot"></option></datalist>
-          <small class="fe-note">Used wherever it's entered or printed, e.g. "Lot 12345". Leave empty for "Batch".</small></label>
-        <label class="fe-check"><input type="checkbox" name="active"${x.active !== false ? " checked" : ""} /> Active (shown in stock and ordering)</label>
-        <label class="lh-field"><span class="lh-label">Notes (optional)</span><textarea name="notes" rows="2" maxlength="1000">${esc(x.notes || "")}</textarea></label>
-        <p class="lh-error" role="alert" hidden></p>
-        <div class="lh-actions">
+
+        <footer class="pe-foot">
+          <p class="lh-error" role="alert" hidden></p>
+          <span class="inv-spacer"></span>
           <button type="button" class="lh-btn is-quiet" data-act="cancel">Cancel</button>
           <button type="submit" class="lh-btn is-primary">${isNew ? "Add product" : "Save"}</button>
-        </div>
+        </footer>
       </form>`, { editWording: tab === "products" });
     const form = dlg.querySelector("form");
     const err = dlg.querySelector(".lh-error");
@@ -2354,6 +2406,7 @@ export function mountInventory(container, { param = "", staff = null } = {}) {
       dlg.querySelectorAll('[data-role="shrow"]').forEach((el) => { el.style.display = sh ? "" : "none"; });
       dlg.querySelectorAll('[data-role="perrow"]').forEach((el) => { el.style.display = sh || mc ? "" : "none"; });
       dlg.querySelectorAll('[data-role="mcrow"]').forEach((el) => { el.style.display = mc ? "" : "none"; });
+      dlg.querySelector('[data-role="blrow"]').style.display = f.tracked.checked ? "" : "none";
       dlg.querySelector('[data-role="perunit"]').textContent = f.doseUnit.value.trim() || (mc ? "lines" : "mL");
       dlg.querySelector('[data-role="warnunit"]').textContent = f.doseUnit.value.trim() || "lines";
       dlg.querySelector('[data-role="perlbl"]').textContent = mc ? "Typical amount per treatment (optional)" : "Typical amount per use (optional)";
@@ -2369,7 +2422,7 @@ export function mountInventory(container, { param = "", staff = null } = {}) {
         : "The dose given is recorded and any leftover is logged as discarded.";
       dlg.querySelector('[data-role="packlbl"]').textContent = `How many ${unitPlural(unit)} in each ${ou}`;
       dlg.querySelector('[data-role="doselbl"]').textContent = mc ? `Lines or shots in each ${unit}`
-        : sh ? `Amount in each ${unit} (optional)` : `Amount in each ${unit} (injectables)`;
+        : `Amount in each ${unit} (optional)`;
       dlg.querySelector('[data-role="costlbl"]').textContent = `Cost per ${ou}, $ (optional)`;
       const each = dp > 0 ? ` (${+dp.toFixed(2)} ${du})` : "";
       const per = Number(f.perUse.value);
@@ -2406,6 +2459,25 @@ export function mountInventory(container, { param = "", staff = null } = {}) {
     const syncInv = () => { dlg.querySelector('[data-role="invoverrow"]').style.display = form.elements.investigate.value === "over" ? "" : "none"; };
     syncInv();
     form.elements.investigate.addEventListener("change", syncInv);
+    // Folded sections: one line saying what's set inside, so nothing needs opening to check it
+    const syncSums = () => {
+      const f = form.elements;
+      const set = (k, t) => { const el = dlg.querySelector(`[data-sum="${k}"]`); if (el) el.textContent = t; };
+      const ou = f.orderUnit.value.trim() || f.stockUnit.value.trim() || "item";
+      const alts = form.querySelectorAll("[data-alt]").length;
+      set("price", [f.cost.value && `${money(Number(f.cost.value))} per ${ou}`, f.price.value && `retail ${money(Number(f.price.value))}`,
+        f.supplierCode.value.trim() && `code ${f.supplierCode.value.trim()}`, alts && plural(alts, "other supplier")]
+        .filter(Boolean).join(" · ") || "Not set yet");
+      const cf = f.countFreq.value;
+      set("count", [cf === "never" ? "Not counted" : countText({ countFreq: cf, countDay: f.countDay.value, countWhere: f.countWhere.value }),
+        (f.reShelf.value || f.reJt.value) && "reorder alert on"].filter(Boolean).join(" · "));
+      set("where", [f.homePlace ? f.homePlace.options[f.homePlace.selectedIndex].text : "", f.shelfPos.value.trim(),
+        f.jtPos.value.trim() && `JT: ${f.jtPos.value.trim()}`].filter(Boolean).join(" · ") || MAIN_SHELF);
+      set("more", [f.barcode.value.trim() && "Barcode", f.notes.value.trim() && "Notes"].filter(Boolean).join(" · ") || "Nothing added");
+    };
+    syncSums();
+    form.addEventListener("input", syncSums);
+    form.addEventListener("change", syncSums);
     dlg.querySelector('[data-act="cancel"]').addEventListener("click", () => dlg.close());
 
     // A product with stock: batch & expiry is switched with its own window, so the stock is converted properly
@@ -2417,6 +2489,7 @@ export function mountInventory(container, { param = "", staff = null } = {}) {
         : "It has stock, so turning this on means entering the batch and expiry date of what's there now.";
       dlg.querySelector('[data-act="trk"]').textContent = x.tracked ? "Turn off…" : "Turn on…";
       form.elements.tracked.checked = !!x.tracked;
+      packHint();
     };
     syncTrk();
     const trkBtn = dlg.querySelector('[data-act="trk"]');
@@ -2434,10 +2507,11 @@ export function mountInventory(container, { param = "", staff = null } = {}) {
         dlg.querySelector('[data-role="alts"]').insertAdjacentHTML("beforeend", altRow());
         const rows = dlg.querySelectorAll("[data-alt]");
         rows[rows.length - 1].querySelector("select").focus();
+        syncSums();
         return;
       }
       const rm = e.target.closest('[data-act="alt-remove"]');
-      if (rm) rm.closest("[data-alt]").remove();
+      if (rm) { rm.closest("[data-alt]").remove(); syncSums(); }
     });
 
     form.addEventListener("submit", async (e) => {
