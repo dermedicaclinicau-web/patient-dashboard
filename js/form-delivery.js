@@ -251,6 +251,29 @@ export function previewPdf(p) {
   return showPdfPreview(() => p.blob(), { fileName: p.doc.fileName, fallbackHtml: p.doc.previewHtml });
 }
 
+// Downloads a saved form's PDF. If this device can't make the PDF, the preview window opens instead
+// (it shows the page the PDF is made from). Resolves with the file name, or "" if it fell back to the preview.
+export async function downloadFormPdf({ sub, ver, letterhead }) {
+  const p = await formPdf({ sub, ver, letterhead });
+  let blob;
+  try { blob = await p.blob(); }
+  catch (err) {
+    console.warn("PDF download failed, showing the preview instead:", err);
+    previewPdf(p);
+    return "";
+  }
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = p.doc.fileName;
+  a.rel = "noopener";
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 60000); // long enough for the browser to save it
+  return p.doc.fileName;
+}
+
 /* ---------- Send to printer ---------- */
 
 export async function sendToPrinter({ sub, ver, letterhead }) {

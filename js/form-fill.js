@@ -16,7 +16,7 @@ import { saveSubmission, getSubmission, listSubmissionsForPatient } from "./form
 import { confirmDialog } from "./dialog.js";
 import { showToast, formatDobLong, formatMobile } from "./utils.js";
 import { refreshPrinterStatus } from "./printer-status.js";
-import { queueDelivery, takeDelivery, openEmailComposer, sendToPrinter, deliveriesHtml, deliveryError } from "./form-delivery.js";
+import { queueDelivery, takeDelivery, openEmailComposer, sendToPrinter, deliveriesHtml, deliveryError, downloadFormPdf } from "./form-delivery.js";
 import { conditionPasses, visibleIds } from "./form-conditions.js";
 import { formGroup } from "./form-templates.js";
 import { highlightRecord, openDeleteRecordDialog } from "./records-view.js";
@@ -49,6 +49,7 @@ const BAR_ICONS = {
   print: ic('<polyline points="6 9 6 2 18 2 18 9"/><path d="M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2"/><rect x="6" y="14" width="12" height="8"/>'),
   mail: ic('<path d="M4 4h16c1.1 0 2 .9 2 2v12c0 1.1-.9 2-2 2H4c-1.1 0-2-.9-2-2V6c0-1.1.9-2 2-2z"/><polyline points="22,6 12,13 2,6"/>'),
   check: ic('<polyline points="20 6 9 17 4 12"/>'),
+  download: ic('<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/>'),
   send: ic('<line x1="22" y1="2" x2="11" y2="13"/><polygon points="22 2 15 22 11 13 2 9 22 2"/>'),
   hand: ic('<rect x="5" y="2" width="14" height="20" rx="2"/><line x1="12" y1="18" x2="12.01" y2="18"/>'),
   edit: ic('<path d="M12 20h9"/><path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z"/>'),
@@ -647,6 +648,7 @@ export async function mountFormFill(container, param, { staff, embedded = null }
             <button type="button" class="ff-btn" data-save="print">${BAR_ICONS.print}<span>Save &amp; print</span></button>
             <span data-printer-status></span>
             <button type="button" class="ff-btn" data-save="email">${BAR_ICONS.mail}<span>Save &amp; email</span></button>
+            <button type="button" class="ff-btn" data-save="download">${BAR_ICONS.download}<span>Save &amp; download</span></button>
             <button type="button" class="ff-btn is-primary" data-save="save">${BAR_ICONS.check}<span>Save</span></button>`}
           </div>
         </div>
@@ -1886,6 +1888,7 @@ export async function mountFormRecord(container, submissionId, { staff } = {}) {
             <button type="button" class="ff-btn" data-act="printer">${BAR_ICONS.send}<span>Send to printer</span></button>
             <span data-printer-status></span>
             <button type="button" class="ff-btn" data-act="print">${BAR_ICONS.print}<span>Print here</span></button>
+            <button type="button" class="ff-btn" data-act="download">${BAR_ICONS.download}<span>Download PDF</span></button>
             ${canMoveRecords() ? `<button type="button" class="ff-btn" data-act="move" title="Saved to the wrong patient? Move it">${BAR_ICONS.send}<span>Move</span></button>` : ""}
             ${isAdmin() && !sub.deleted ? `<a class="ff-btn" href="#/fill/${encodeURIComponent(sub.patientId)}/${encodeURIComponent(sub.templateId)}/edit/${encodeURIComponent(sub.id)}" title="Change the answers (Admins only)">${BAR_ICONS.edit}<span>Edit</span></a>` : ""}
             ${isAdmin() ? `<button type="button" class="ff-btn" data-act="${sub.deleted ? "restore" : "delete"}">${BAR_ICONS.trash}<span>${sub.deleted ? "Restore" : "Delete"}</span></button>` : ""}
@@ -2025,6 +2028,25 @@ export async function mountFormRecord(container, submissionId, { staff } = {}) {
 
   const emailFlow = async () => addEntry(await openEmailComposer({ sub, ver, letterhead, staff }));
 
+  const downloadBtn = root.querySelector('[data-act="download"]');
+  const downloadFlow = async () => {
+    if (!downloadBtn || downloadBtn.disabled) return;
+    downloadBtn.disabled = true;
+    downloadBtn.querySelector("span").textContent = "Preparing…";
+    try {
+      const name = await downloadFormPdf({ sub, ver, letterhead });
+      if (name) showToast("PDF downloaded");
+    } catch (err) {
+      console.error("Download PDF failed:", err);
+      showToast("Couldn't make the PDF. Try again.");
+    } finally {
+      if (downloadBtn.isConnected) {
+        downloadBtn.disabled = false;
+        downloadBtn.querySelector("span").textContent = "Download PDF";
+      }
+    }
+  };
+
   const printerFlow = async () => {
     if (printerBtn.disabled) return;
     printerBtn.disabled = true;
@@ -2046,6 +2068,7 @@ export async function mountFormRecord(container, submissionId, { staff } = {}) {
     if (e.target.closest('[data-act="email"]')) emailFlow();
     else if (e.target.closest('[data-act="printer"]')) printerFlow();
     else if (e.target.closest('[data-act="print"]')) window.print();
+    else if (e.target.closest('[data-act="download"]')) downloadFlow();
     else if (e.target.closest('[data-act="delete"], [data-act="restore"]')) {
       openDeleteRecordDialog({ sub, restore: !!sub.deleted, staff }).then((done) => {
         if (done && container.isConnected) mountFormRecord(container, submissionId, { staff });
@@ -2062,6 +2085,7 @@ export async function mountFormRecord(container, submissionId, { staff } = {}) {
   const next = takeDelivery(submissionId);
   if (next === "email") emailFlow();
   else if (next === "print") printerFlow();
+  else if (next === "download") downloadFlow();
 
   // Just saved in this tab: the Saved overlay
   const just = takeJustSaved(submissionId);
