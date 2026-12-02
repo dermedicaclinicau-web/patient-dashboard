@@ -2,7 +2,7 @@
 // Route: #/tasks/run/<taskId>            (from Task Manager)
 //        #/tasks/run/<taskId>/<patientId> (from the patient page's Email button)
 import { getTaskType, fetchStaffList, TASK_CHOICE_TYPES, parseAttachment } from "./task-types.js";
-import { printablePdf, savedFormPdf, previewSavedForm, docToPdf, showPdfPreview } from "./form-delivery.js";
+import { printablePdf, savedFormPdf, previewSavedForm, downloadSavedForm, docToPdf, showPdfPreview } from "./form-delivery.js";
 import { getSubmission, listSubmissionsForPatient } from "./form-submissions.js";
 import { getPatient, patientIds } from "./patients.js";
 import { mountFormFill } from "./form-fill.js";
@@ -753,7 +753,8 @@ export async function mountTaskRunner(container, { taskId, patientId = "", staff
       if (a.mode === "fill") {
         return `<div class="tr-att"><span class="tb-att${a.subId ? "" : " is-todo"}">${I.doc}${n}${a.subId ? " ✓" : ""}</span>
           <small class="muted">${a.subId ? `Filled in and saved to ${esc(st.patient.name)}'s record.` : "Needs filling in before sending."}</small>
-          ${a.subId ? `<button type="button" class="lh-btn is-quiet" data-attprev="${i}">Preview</button>` : ""}
+          ${a.subId ? `<button type="button" class="lh-btn is-quiet" data-attprev="${i}">Preview</button>
+            <button type="button" class="lh-btn is-quiet" data-attdl="${i}">Download</button>` : ""}
           <button type="button" class="lh-btn${a.subId ? " is-quiet" : " is-primary"}" data-attfill="${i}">${a.subId ? "Fill in again" : "Fill in now"}</button></div>`;
       }
       if (a.saved === null || a.saved === undefined) return `<div class="tr-att"><span class="tb-att">${I.doc}${n}</span><small class="muted">Looking for saved copies…</small></div>`;
@@ -764,7 +765,8 @@ export async function mountTaskRunner(container, { taskId, patientId = "", staff
       return `<div class="tr-att"><span class="tb-att">${I.doc}${n}</span>
         <select class="fb-select" data-attpick="${i}" aria-label="Which saved copy">${a.saved.map((s) =>
           `<option value="${esc(s.id)}"${s.id === a.subId ? " selected" : ""}>${esc(niceDate(s.recordDate))}${s.createdBy ? ` · ${esc(s.createdBy)}` : ""}</option>`).join("")}</select>
-        <button type="button" class="lh-btn is-quiet" data-attprev="${i}">Preview</button></div>`;
+        <button type="button" class="lh-btn is-quiet" data-attprev="${i}">Preview</button>
+        <button type="button" class="lh-btn is-quiet" data-attdl="${i}">Download</button></div>`;
     }).join("")}</div>`;
   }
 
@@ -823,10 +825,16 @@ export async function mountTaskRunner(container, { taskId, patientId = "", staff
       staff,
       embedded: {
         saveLabel: "Save and attach",
+        download: "Save, attach & download",
         onCancel: () => dlg.close(),
-        onSaved: async (subId) => {
+        onSaved: async (subId, kind) => {
           dlg.close();
           a.subId = subId;
+          if (kind === "download") {
+            downloadSavedForm(subId)
+              .then((name) => { if (name) showToast("PDF downloaded"); })
+              .catch((err) => { console.error("Download failed:", err); showToast("Saved and attached, but the PDF didn't download. Use Download on the attachment."); });
+          }
           try { const s = await getSubmission(subId); a.tags = (s && s.answers && s.answers.__tags) || null; }
           catch (err) { console.warn("Saved form not read back:", err); }
           if (a.mode === "saved") {
@@ -1032,6 +1040,18 @@ export async function mountTaskRunner(container, { taskId, patientId = "", staff
   attsBox.addEventListener("click", (e) => {
     const b = e.target.closest("[data-attfill]");
     if (b) { openFill(Number(b.dataset.attfill)); return; }
+    const dl = e.target.closest("[data-attdl]");
+    if (dl) {
+      const a = st.atts[Number(dl.dataset.attdl)];
+      if (!a || !a.subId) return;
+      dl.disabled = true;
+      dl.textContent = "Preparing…";
+      downloadSavedForm(a.subId)
+        .then((name) => { if (name) showToast("PDF downloaded"); })
+        .catch((err) => { console.error(err); showToast(err.message || "Couldn't download. Try again."); })
+        .finally(() => { if (dl.isConnected) { dl.disabled = false; dl.textContent = "Download"; } });
+      return;
+    }
     const pv = e.target.closest("[data-attprev]");
     if (pv) {
       const a = st.atts[Number(pv.dataset.attprev)];

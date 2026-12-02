@@ -640,6 +640,7 @@ export async function mountFormFill(container, param, { staff, embedded = null }
           <span class="ff-progress" data-role="progress" hidden></span>
           <div class="ff-bar-actions">${embedded ? `
             <button type="button" class="ff-btn is-quiet" data-act="emb-cancel">Cancel</button>
+            ${embedded.download ? `<button type="button" class="ff-btn" data-save="download">${BAR_ICONS.download}<span>${esc(embedded.download)}</span></button>` : ""}
             <button type="button" class="ff-btn is-primary" data-save="save">${BAR_ICONS.check}<span>${esc(embedded.saveLabel || "Save")}</span></button>` : editing ? `
             <a class="ff-btn is-quiet" href="${exitHref}">Cancel</a>
             <button type="button" class="ff-btn is-primary" data-save="save">${BAR_ICONS.check}<span>Save changes</span></button>` : `
@@ -1716,7 +1717,7 @@ export async function mountFormFill(container, param, { staff, embedded = null }
       finishDraft();
       // Any other tab with this patient's form open checks its consents again
       announceSaved({ type: "form-saved", patientId: patient.id, templateId: tid, category: tpl.category, submissionId: id });
-      if (embedded) { embedded.onSaved(id); return; }
+      if (embedded) { embedded.onSaved(id, kind); return; }
       if (tabMode) {
         window.name = "";   // this tab is an ordinary tab again
         if (kind === "save") { showTabDone(); return; }

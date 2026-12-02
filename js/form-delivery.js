@@ -514,6 +514,17 @@ export async function savedFormPdf(submissionId) {
   const payload = await pdfPayload(await formPdf({ sub, ver, letterhead }));
   return payload.pdf ? { name: payload.fileName, pdf: payload.pdf } : { name: payload.fileName, html: payload.html };
 }
+// Downloads a saved form's PDF (Task Manager attachments)
+export async function downloadSavedForm(submissionId) {
+  const sub = await getSubmission(submissionId);
+  if (!sub) throw new Error("The saved form couldn't be found.");
+  const [ver, letterhead] = await Promise.all([
+    getFormVersion(sub.templateId, sub.version),
+    getLetterhead().catch(() => DEFAULT_LETTERHEAD),
+  ]);
+  if (!ver) throw new Error(`Couldn't open "${sub.templateName}".`);
+  return downloadFormPdf({ sub, ver, letterhead });
+}
 
 // Shows a saved form's PDF exactly as it will be attached (Task Manager)
 export async function previewSavedForm(submissionId) {
