@@ -5,7 +5,7 @@
 import { formatCalc } from "./form-calc.js";
 import { visibleIds } from "./form-conditions.js";
 import { esc, normaliseField, patientParts, INLINE_TYPES, fieldStyle, imageSizing, textBlockHtml, clinicianParts, tableCols, tableHeadAlign,
-specialistParts, specialistBlockHtml, spanUnits, tableColWidths, tableSums, fmtCol, fmtInv, isNumCol, tableInvoice, buttonHref, payStatus,
+specialistParts, specialistBlockHtml, spanUnits, tableColWidths, tableSums, fmtCol, fmtInv, isNumCol, tableInvoice, buttonHref, payStatus, tableCellAlign,
  } from "./form-fields.js";
 import { cleanRichHtml, richText } from "./rich-html.js";
 import { markSummary } from "./marking-sets.js";
@@ -309,12 +309,12 @@ function answer(f, v, sig, inline, x, blank = false) {
         if (c.type === "number") {
           return esc(c.prefix || c.decimals ? fmtCol(c, x) : typeof x === "number" ? String(+x.toFixed(4)) : String(x));
         }
-        return esc(String(x));
+        return esc(String(x)).replace(/\n/g, "<br>");
       };
       const g = gridStart(f, cols);
       const sums = tableSums(f, rows.map((r) => r.cells), x && x.disc, x && x.pays);
       return `${g.open}${g.head}${rows.map((r) => `<tr>${cols.map((c, i) => `<td style="height:${g.h}px;${
-        isNumCol(c) ? "text-align:right;" : ""}">${cellText(c, r.cells[i])}</td>`).join("")}</tr>`).join("")}${
+        `text-align:${tableCellAlign(f, c)};vertical-align:middle;`}">${cellText(c, r.cells[i])}</td>`).join("")}</tr>`).join("")}${
         pdfTotalRow(f, cols, sums)}</table>${pdfInv(f, sums)}`;
     }
     case "calculation":

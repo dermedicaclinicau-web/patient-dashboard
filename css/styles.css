@@ -16061,3 +16061,16 @@ body:not(.scan-app) .dkx-doc { top: calc(var(--topbar-h) + var(--recbar-h, 0px) 
 @media (max-width: 560px) {
   .fe-tpay-row { grid-template-columns: minmax(0, 1fr) 7rem auto; grid-template-areas: "m m x" "d a ."; }
 }
+
+/* Table text cells wrap onto more lines */
+.fe-table textarea.fe-twrap { display: block; width: 100%; resize: none; overflow: hidden; font: inherit;
+  line-height: 1.4; white-space: pre-wrap; overflow-wrap: anywhere; }
+
+/* Table "Cell text" setting: lined up across, and in the middle of the row */
+.fe-table.ca-left td, .fe-table.ca-center td, .fe-table.ca-right td { vertical-align: middle; }
+.fe-table.ca-left td, .fe-table.ca-left td .fe-tcell, .fe-table.ca-left td .fe-tcalc { text-align: left; text-align-last: left; }
+.fe-table.ca-center td, .fe-table.ca-center td .fe-tcell, .fe-table.ca-center td .fe-tcalc { text-align: center; text-align-last: center; }
+.fe-table.ca-right td, .fe-table.ca-right td .fe-tcell, .fe-table.ca-right td .fe-tcalc { text-align: right; text-align-last: right; }
+.fe-table.ca-left .fe-tnum { justify-content: flex-start; }
+.fe-table.ca-center .fe-tnum { justify-content: center; }
+.fe-table.ca-right .fe-tnum { justify-content: flex-end; }

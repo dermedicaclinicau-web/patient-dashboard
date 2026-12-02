@@ -202,7 +202,7 @@ export function tableRowHtml(f, live = true, removable = false) {
       case "date": return `<td><input class="fe-tcell" type="date"${a} /></td>`;
       case "dropdown": return `<td><select class="fe-tcell"${a}><option value=""></option>${
         c.options.map((o) => `<option value="${esc(o)}">${esc(o)}</option>`).join("")}</select></td>`;
-      default: return `<td><input class="fe-tcell" type="text" maxlength="500"${a} /></td>`;
+      default: return `<td><textarea class="fe-tcell fe-twrap" rows="1" maxlength="500"${a}></textarea></td>`;
     }
   }).join("");
   const rm = live && f.addRows === true
@@ -382,6 +382,10 @@ export function tableSums(f, rows, discIn = null, pays = null) {
 // Works out every row's Calculated cells and the totals on a live form. Returns the totals.
 export function tableRecalc(f, w) {
   if (!f || f.type !== "table" || !w) return null;
+  w.querySelectorAll("textarea.fe-twrap").forEach((t) => { // wrapped text: the box grows to fit
+    t.style.height = "auto";
+    t.style.height = t.scrollHeight ? `${t.scrollHeight}px` : "";
+  });
   const cols = tableCols(f);
   const rows = [...w.querySelectorAll("tbody tr")].map((tr) => {
     const vals = {}, ticks = {};
@@ -578,6 +582,11 @@ function tableInvHtml(f, live = false) {
 export const TABLE_HEAD_ALIGNS = ["auto", "left", "center", "right"];
 export function tableHeadAlign(f, c) {
   const a = TABLE_HEAD_ALIGNS.includes(f && f.headAlign) ? f.headAlign : "auto";
+  return a !== "auto" ? a : isNumCol(c) ? "right" : "left";
+}
+// How the text in a table's cells lines up: the table's setting, or automatic (numbers right, the rest left)
+export function tableCellAlign(f, c) {
+  const a = TABLE_HEAD_ALIGNS.includes(f && f.cellAlign) ? f.cellAlign : "auto";
   return a !== "auto" ? a : isNumCol(c) ? "right" : "left";
 }
 const LAYOUT_TYPES = ["single_choice", "checkboxes", "checkbox_notes"];
@@ -1133,6 +1142,7 @@ export function cleanField(f) {
       out.addRows = f.addRows === true;
       out.maxRows = int(f.maxRows, out.rows, 50, Math.max(out.rows, 10));
       out.headAlign = pick(f.headAlign, TABLE_HEAD_ALIGNS, "auto");
+      out.cellAlign = pick(f.cellAlign, TABLE_HEAD_ALIGNS, "auto");
       out.rowHeight = pick(f.rowHeight, TABLE_ROW_HEIGHTS, "normal");
       break;
     }
@@ -1469,7 +1479,8 @@ export function renderField(f, ctx = {}) {
       const fixed = ws.some((w) => w !== null);
       let body = "";
       for (let r = 0; r < rows; r++) body += tableRowHtml(f, live, false);
-      return head + `<div class="fe-table-wrap"><table class="fe-table rh-${tableRowHeight(f)}${fixed ? " is-fixed" : ""}"><thead><tr>${
+      return head + `<div class="fe-table-wrap"><table class="fe-table rh-${tableRowHeight(f)}${fixed ? " is-fixed" : ""}${
+        TABLE_HEAD_ALIGNS.includes(f.cellAlign) && f.cellAlign !== "auto" ? ` ca-${f.cellAlign}` : ""}"><thead><tr>${
         cols.map((c, i) => `<th${isNumCol(c) ? ' class="is-num"' : ""} style="text-align:${tableHeadAlign(f, c)};${
           ws[i] !== null ? `width:${ws[i]}%;` : ""}">${esc(c.label || `Column ${i + 1}`)}${
           c.type === "number" && c.unit.trim() ? ` <small>(${esc(c.unit)})</small>` : ""}</th>`).join("")}${
@@ -1901,6 +1912,9 @@ function typeSettings(f, ctx = {}) {
             : "Add a Number or Calculated column first."}</small></div>` +
         setting("Column headings", choose("headAlign", [["auto", "Automatic (numbers on the right)"], ["left", "Left"], ["center", "Centre"], ["right", "Right"]],
           TABLE_HEAD_ALIGNS.includes(f.headAlign) ? f.headAlign : "auto")) +
+        setting("Cell text", choose("cellAlign", [["auto", "Automatic (numbers on the right)"], ["left", "Left"], ["center", "Centre"], ["right", "Right"]],
+          TABLE_HEAD_ALIGNS.includes(f.cellAlign) ? f.cellAlign : "auto"),
+          "Left, Centre or Right also lines cells up in the middle of the row. Long text wraps onto more lines.") +
         setting("Row height", choose("rowHeight", [["compact", "Compact"], ["normal", "Normal"], ["tall", "Tall"], ["xl", "Extra tall"]], tableRowHeight(f)),
           "Tall and Extra tall leave room for writing by hand on printed forms.") +
         setting(f.addRows ? "Starting rows" : "Rows", `<input class="fe-input" type="number" min="1" max="30" data-k="rows" data-num="" value="${rows}" />`) +
