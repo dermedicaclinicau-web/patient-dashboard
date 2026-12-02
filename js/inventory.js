@@ -476,6 +476,7 @@ export function mountInventory(container, { param = "", staff = null } = {}) {
     reqQuick: "",                       // Requests: a summary card used as a filter ("", approval, urgent, waiting, jt)
     reqCfg: { notifyIds: [], urgentOnly: false, approverId: "", approverName: "" },   // who approves order requests
     sel: new Set(), pq: "", pcat: "", psup: "",  pcount: "",
+    pquick: "", pfold: new Set(),   // Products: the quick filter chip, and the category groups folded away
     counts: [], invs: [], lastCounts: new Map(), open: [], bases: new Map(),
     quick: false, qv: new Map(),   // Stock → Update digital count: on/off, and what's been typed ("productId|loc" → "12")
     dockets: null,   // Purchase orders: scanned dockets not yet received (loaded when the tab opens)
@@ -832,52 +833,76 @@ export function mountInventory(container, { param = "", staff = null } = {}) {
     return when + where;
   };
   
+  // Products: the quick filter chips
+  const P_QUICK = [
+    ["", "All", (p) => p.active],
+    ["nosup", "No supplier", (p) => p.active && !productSuppliers(p).length],
+    ["nocount", "Not counted", (p) => p.active && (p.countFreq || "never") === "never"],
+    ["tracked", "Batch & expiry", (p) => p.active && p.tracked],
+    ["inactive", "Inactive", (p) => !p.active],
+  ];
+  const pQuick = () => (P_QUICK.find(([k]) => k === st.pquick) || P_QUICK[0])[2];
+  const CAT_TONE = { retail: "rose", general: "slate", injectable: "violet", treatment: "teal" };
+  const USAGE_TAG = { kit: "In kits", shared: "Shared once opened", machine: "Fitted to a machine" };
+  const initials = (s) => String(s || "").replace(/[^A-Za-z0-9 ]/g, " ").trim().split(/\s+/).slice(0, 2)
+    .map((w) => w[0] || "").join("").toUpperCase() || "?";
+  // A menu button (More ▾, Supplier ▾…): its items are shown under it, or above it in the bulk bar
+  const ppMenu = (label, items, cls = "ff-btn", pos = "") => `<span class="pp-menu">
+    <button type="button" class="${cls}" data-ppmenu aria-expanded="false">${label} ▾</button>
+    <span class="pp-pop${pos}" role="menu" hidden>${items.map(([attr, l]) =>
+      `<button type="button" role="menuitem" ${attr}>${esc(l)}</button>`).join("")}</span></span>`;
+
   function productRows() {
     const q = st.pq.trim().toLowerCase();
-    return st.products.filter((p) => (st.showInactive || p.active)
+    const quick = pQuick();
+    return st.products.filter((p) => quick(p)
       && (!st.pcat || p.category === st.pcat)
       && (!st.psup || (st.psup === "none" ? !productSuppliers(p).length : suppliesProduct(p, st.psup)))
-      && (!st.pcount || (st.pcount === "never" ? (p.countFreq || "never") === "never" : (p.countFreq || "never") !== "never"))
       && (!q || `${p.name} ${p.brand} ${p.supplierCode} ${suppliersText(p)}`.toLowerCase().includes(q)));
   }
 
   function renderProducts() {
+    const inQuick = st.products.filter(pQuick());
+    const chip = (name, v, label, n, tone = "") => `<label class="pp-chip${tone}">
+      <input type="radio" name="${name}" value="${esc(v)}" data-f="${name}"${v === st[name] ? " checked" : ""} />
+      <span>${esc(label)}<em>${n}</em></span></label>`;
     body.innerHTML = `
-      <div class="inv-tools">
-        <label class="ib-search inv-find">${SEARCH}<input type="search" data-f="pq" placeholder="Search products, codes or suppliers" value="${esc(st.pq)}" aria-label="Search products" /></label>
-        <select class="fb-select" data-f="pcat" aria-label="Category"><option value="">All categories</option>${INV_CATEGORIES.map((c) =>
-          `<option value="${c.key}"${st.pcat === c.key ? " selected" : ""}>${esc(c.label)}</option>`).join("")}</select>
-        <select class="fb-select" data-f="psup" aria-label="Supplier">
+      <div class="pp-top">
+        <label class="ib-search pp-find">${SEARCH}<input type="search" data-f="pq" placeholder="Search products, codes or suppliers" value="${esc(st.pq)}" aria-label="Search products" /></label>
+        <select class="fb-select pp-sup" data-f="psup" aria-label="Supplier">
           <option value="">Any supplier</option>
           <option value="none"${st.psup === "none" ? " selected" : ""}>No supplier yet</option>
           ${st.suppliers.map((s) => `<option value="${esc(s.id)}"${st.psup === s.id ? " selected" : ""}>${esc(s.name)}</option>`).join("")}
         </select>
-        <select class="fb-select" data-f="pcount" aria-label="Opening count">
-          <option value="">Any count</option>
-          <option value="set"${st.pcount === "set" ? " selected" : ""}>Counted</option>
-          <option value="never"${st.pcount === "never" ? " selected" : ""}>Not counted</option>
-        </select>
-        <label class="fe-check"><input type="checkbox" data-f="showInactive"${st.showInactive ? " checked" : ""} /> Show inactive</label>
         <span class="inv-spacer"></span>
-        ${canManage && st.bases.size ? `<button type="button" class="ff-btn" data-act="base-all">Check against base counts</button>` : ""}
-        ${canManage ? `<button type="button" class="ff-btn" data-act="invoice-links">Invoice links</button>
-          <button type="button" class="ff-btn" data-act="export-products">Export CSV</button>
+        ${canManage ? `${ppMenu("More", [
+            ...(st.bases.size ? [['data-act="base-all"', "Check against base counts"]] : []),
+            ['data-act="invoice-links"', "Invoice links"],
+            ['data-act="export-products"', "Export CSV"],
+          ], "ff-btn", " is-right")}
           <button type="button" class="ff-btn is-primary" data-act="import-products">Import products</button>` : ""}
       </div>
-      ${canManage ? `<div class="inv-bulk" data-role="bulk" hidden>
-        <strong data-role="selcount"></strong>
-        <button type="button" class="lh-btn is-primary" data-bulk="main">Set main supplier</button>
-        <button type="button" class="lh-btn" data-bulk="alt">Add other suppliers</button>
-        <button type="button" class="lh-btn" data-bulk="remove">Remove a supplier</button>
-        <button type="button" class="lh-btn" data-bulk="category">Change category</button>
-        <button type="button" class="lh-btn" data-bulk="count">Opening count</button>
-        <button type="button" class="lh-btn" data-bulk="start">Set starting stock</button>
-        <button type="button" class="lh-btn" data-bulk="rebuild">Base count &amp; rebuild</button>
-        <button type="button" class="lh-btn" data-bulk="active">Make active</button>
-        <button type="button" class="lh-btn" data-bulk="inactive">Make inactive</button>
-        <button type="button" class="lh-btn is-quiet" data-bulk="clear">Clear selection</button>
+      <div class="pp-filters">
+        <div class="pp-chips" role="radiogroup" aria-label="Category">
+          ${chip("pcat", "", "All categories", inQuick.length)}
+          ${INV_CATEGORIES.map((c) => chip("pcat", c.key, c.label, inQuick.filter((p) => p.category === c.key).length)).join("")}
+        </div>
+        <div class="pp-chips" role="radiogroup" aria-label="Show">
+          ${P_QUICK.map(([k, l, fn]) => chip("pquick", k, l, st.products.filter(fn).length,
+            k === "nosup" || k === "nocount" ? " is-warn" : "")).join("")}
+        </div>
+      </div>
+      ${canManage ? `<div class="pp-bulk" data-role="bulk" hidden>
+        <strong data-role="selcount"></strong><span class="pp-bulk-sep" aria-hidden="true"></span>
+        ${ppMenu("Supplier", [['data-bulk="main"', "Set main supplier"], ['data-bulk="alt"', "Add other suppliers"],
+          ['data-bulk="remove"', "Remove a supplier"]], "pp-bb", " is-up")}
+        <button type="button" class="pp-bb" data-bulk="category">Category</button>
+        <button type="button" class="pp-bb" data-bulk="count">Opening count</button>
+        ${ppMenu("Stock", [['data-bulk="start"', "Set starting stock"], ['data-bulk="rebuild"', "Base count & rebuild"]], "pp-bb", " is-up")}
+        ${ppMenu("Active", [['data-bulk="active"', "Make active"], ['data-bulk="inactive"', "Make inactive"]], "pp-bb", " is-up")}
+        <button type="button" class="pp-bb is-clear" data-bulk="clear" aria-label="Clear selection" title="Clear selection">×</button>
       </div>` : ""}
-      <div data-role="plist"></div>`;
+      <div class="pp-plist" data-role="plist"></div>`;
     drawProductList();
   }
 
@@ -889,27 +914,61 @@ export function mountInventory(container, { param = "", staff = null } = {}) {
     const shown = new Set(rows.map((p) => p.id));
     [...st.sel].forEach((id) => { if (!shown.has(id)) st.sel.delete(id); });
 
-    const line = (p) => `
-      <div class="inv-prow${p.active ? "" : " is-off"}">
-        <span class="inv-name inv-name-pick">${canManage
-          ? `<input type="checkbox" class="inv-pick" data-pick="${esc(p.id)}" aria-label="Select ${esc(p.name)}" />` : ""}
-          <span><strong>${esc(p.name)}${p.active ? "" : ' <em class="inv-off">Inactive</em>'}</strong>
-          <small>${esc([packText(p), suppliersText(p) || "No supplier yet", p.supplierCode && `Code ${p.supplierCode}`, countText(p),
-            st.bases.has(p.id) && `Base count ${niceDate(st.bases.get(p.id).dateKey)}`].filter(Boolean).join(" · "))}</small></span></span>
-          <span class="inv-price">${esc([p.cost !== null && `Cost ${money(p.cost)} / ${p.orderUnit}`, p.price !== null && `Retail ${money(p.price)}`].filter(Boolean).join(" · "))}</span>
-        ${p.tracked ? '<span class="inv-flag is-info">Batch &amp; expiry</span>' : "<span></span>"}
-        ${canManage ? `<button type="button" class="lh-btn" data-edit-product="${esc(p.id)}">Edit</button>` : "<span></span>"}
+    const countShort = (p) => countText(p).replace(/^Counted /, "").replace(/^./, (c) => c.toUpperCase());
+    const hrow = `<div class="pp-row pp-hrow" aria-hidden="true">${canManage ? "<span></span>" : ""}<span></span>
+      <span>Product</span><span>Supplier</span><span>Opening count</span><span>Price</span>${canManage ? "<span></span>" : ""}</div>`;
+    const line = (p) => {
+      const sups = productSuppliers(p);
+      const main = sups.length ? (supplierOf(sups[0].supplierId) || {}).name || "Unknown supplier" : "";
+      const b = st.bases.get(p.id);
+      const tags = [
+        USAGE_TAG[p.usage] && ["info", USAGE_TAG[p.usage]],
+        p.tracked && ["teal", "Batch & expiry"],
+        b && ["", `Base count ${niceDate(b.dateKey)}`],
+        p.supplierCode && ["", `Code ${p.supplierCode}`],
+        !p.active && ["off", "Inactive"],
+      ].filter(Boolean);
+      const cnt = countShort(p);
+      const open = canManage ? `data-edit-product="${esc(p.id)}" title="Edit ${esc(p.name)}"` : `data-product="${esc(p.id)}"`;
+      const price = [p.cost !== null && `${money(p.cost)} <em>/ ${esc(p.orderUnit)}</em>`, p.price !== null && `Retail ${money(p.price)}`].filter(Boolean);
+      return `<div class="pp-row${p.active ? "" : " is-off"}">
+        ${canManage ? `<label class="pp-pick"><input type="checkbox" data-pick="${esc(p.id)}" aria-label="Select ${esc(p.name)}" /></label>` : ""}
+        <span class="pp-av is-${CAT_TONE[p.category] || "slate"}" aria-hidden="true">${esc(initials(p.name))}</span>
+        <div class="pp-main">
+          <button type="button" class="pp-name" ${open}>${esc(p.name)}</button>
+          <span class="pp-sub">${esc([p.brand, packText(p)].filter(Boolean).join(" · "))}</span>
+          ${tags.length ? `<span class="pp-tags">${tags.map(([t, l]) => `<span class="pp-tag${t ? ` is-${t}` : ""}">${esc(l)}</span>`).join("")}</span>` : ""}
+        </div>
+        <div class="pp-col"><small>Supplier</small>${main
+          ? `<span>${esc(main)}${sups.length > 1 ? ` <em class="pp-more">+${sups.length - 1}</em>` : ""}</span>`
+          : '<span class="pp-warn">No supplier yet</span>'}</div>
+        <div class="pp-col"><small>Opening count</small>${cnt
+          ? `<span class="pp-pill is-on">${esc(cnt)}</span>` : '<span class="pp-pill">Not counted</span>'}</div>
+        <div class="pp-col pp-price"><small>Price</small>${price.length ? `<span>${price.join("<br>")}</span>` : '<span class="pp-none">—</span>'}</div>
+        ${canManage ? `<button type="button" class="ib-tool pp-edit" data-edit-product="${esc(p.id)}" aria-label="Edit ${esc(p.name)}" title="Edit">${PENCIL}</button>` : ""}
       </div>`;
+    };
 
     box.innerHTML = rows.length
-      ? `${canManage ? `<label class="fe-check inv-pickall"><input type="checkbox" data-pickall /> Select all ${rows.length} shown</label>` : ""}
+      ? `${canManage ? `<label class="fe-check pp-all"><input type="checkbox" data-pickall /> Select all ${rows.length} shown</label>`
+          : `<p class="pp-all muted">${esc(plural(rows.length, "product"))}</p>`}
         ${INV_CATEGORIES.map((c) => {
           const items = rows.filter((p) => p.category === c.key);
-          return items.length ? `<section class="inv-group"><h3>${canManage
-            ? `<input type="checkbox" class="inv-pick" data-pickcat="${c.key}" aria-label="Select all ${esc(c.label)}" />` : ""}${esc(c.label)}<em>${items.length}</em></h3>
-            <div class="inv-plist">${items.map(line).join("")}</div></section>` : "";
+          if (!items.length) return "";
+          const folded = st.pfold.has(c.key);
+          return `<section class="pp-group${folded ? " is-folded" : ""}">
+            <div class="pp-gh">
+              ${canManage ? `<input type="checkbox" class="pp-gpick" data-pickcat="${c.key}" aria-label="Select all ${esc(c.label)}" />` : ""}
+              <button type="button" class="pp-gt" data-pfold="${c.key}" aria-expanded="${!folded}">
+                <span class="pp-dot is-${CAT_TONE[c.key]}" aria-hidden="true"></span>${esc(c.label)}<em>${items.length}</em>
+                <span class="pp-chev" aria-hidden="true"></span></button>
+            </div>
+            ${folded ? "" : `<div class="pp-list${canManage ? "" : " is-view"}">${hrow}${items.map(line).join("")}</div>`}
+          </section>`;
         }).join("")}`
-      : `<div class="tm-empty">${st.products.length ? "No products match." : "No products yet."}</div>`;
+      : `<div class="tm-empty">${st.products.length
+          ? 'No products match.<div class="tm-empty-act"><button type="button" class="ff-btn" data-act="pp-clear">Clear filters</button></div>'
+          : "No products yet."}</div>`;
     syncPick();
   }
 
@@ -918,7 +977,7 @@ export function mountInventory(container, { param = "", staff = null } = {}) {
     const rows = productRows();
     body.querySelectorAll("[data-pick]").forEach((cb) => {
       cb.checked = st.sel.has(cb.dataset.pick);
-      cb.closest(".inv-prow").classList.toggle("is-picked", cb.checked);
+      cb.closest(".pp-row").classList.toggle("is-picked", cb.checked);
     });
     const setBox = (cb, ids) => {
       const n = ids.filter((id) => st.sel.has(id)).length;
@@ -5533,6 +5592,26 @@ export function mountInventory(container, { param = "", staff = null } = {}) {
   /* ---------- Events ---------- */
   root.addEventListener("click", (e) => {
     if ((tab === "receive" || tab === "dockets") && body.contains(e.target)) return;   // these screens handle their own clicks
+    // Products: More ▾ and the bulk menus (any other click closes them, and their items carry on below)
+    const ppm = e.target.closest("[data-ppmenu]");
+    body.querySelectorAll(".pp-pop").forEach((m) => {
+      if (ppm && m === ppm.nextElementSibling) return;
+      m.hidden = true;
+      m.previousElementSibling.setAttribute("aria-expanded", "false");
+    });
+    if (ppm) {
+      const m = ppm.nextElementSibling;
+      m.hidden = !m.hidden;
+      ppm.setAttribute("aria-expanded", String(!m.hidden));
+      return;
+    }
+    const pf = e.target.closest("[data-pfold]");
+    if (pf) {
+      if (st.pfold.has(pf.dataset.pfold)) st.pfold.delete(pf.dataset.pfold); else st.pfold.add(pf.dataset.pfold);
+      drawProductList();
+      return;
+    }
+    if (e.target.closest('[data-act="pp-clear"]')) { st.pq = ""; st.pcat = ""; st.psup = ""; st.pquick = ""; renderProducts(); return; }
     if (e.target.closest('[data-act="set-kit"]')) { openSetKit(); return; }
     if (e.target.closest('[data-act="kit-from-shelf"]')) { openSetKit("", "shelf"); return; }
     const tm = e.target.closest("[data-tumove]");
@@ -5676,7 +5755,9 @@ export function mountInventory(container, { param = "", staff = null } = {}) {
     if (k === "poFilter") { st.poFilter = t.value; renderOrders(); return; }
     if (k === "flagged" || k === "showInactive") st[k] = t.checked;
     else st[k] = t.value;
-    if (["showInactive", "pq", "pcat", "psup", "pcount"].includes(k)) drawProductList(); else renderStockList();
+    if (k === "pquick") renderProducts();   // the category counts follow the quick filter
+    else if (["showInactive", "pq", "pcat", "psup", "pcount"].includes(k)) drawProductList();
+    else renderStockList();
   });
 
   // Requests: Enter or Space opens a request up, from the keyboard
