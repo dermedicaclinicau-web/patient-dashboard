@@ -16048,8 +16048,16 @@ body:not(.scan-app) .dkx-doc { top: calc(var(--topbar-h) + var(--recbar-h, 0px) 
 .fe-tpst.is-unpaid { background: #fee2e2; color: #b91c1c; }
 
 
-/* Invoice payments: method · date · amount */
-.fe-tpay-row { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
-.fe-tpay-row [data-pm] { flex: 1 1 9rem; min-width: 0; }
-.fe-tpay-row .fe-tpay-date { flex: 0 0 9.5rem; width: 9.5rem; }
-.fe-tpay-row .fe-tinv-din { flex: 0 1 8rem; }
+/* Invoice payments: method · date · amount on one line */
+.fe-tinv:has([data-tpay]) { width: min(100%, 30rem); max-width: 100%; }
+.fe-tpay-row { display: grid; grid-template-columns: minmax(6rem, 1fr) 9.5rem 7rem auto;
+  grid-template-areas: "m d a x"; align-items: center; gap: 6px; }
+.fe-tpay-row > * { min-width: 0; }
+.fe-tpay-row [data-pm] { grid-area: m; width: 100%; }
+.fe-tpay-row .fe-tpay-date { grid-area: d; width: 100%; }
+.fe-tpay-row .fe-tinv-din { grid-area: a; display: flex; align-items: center; gap: 4px; }
+.fe-tpay-row .fe-tinv-din input { width: 100%; min-width: 0; }
+.fe-tpay-row [data-tpayrm], .fe-tpay-row .fe-tpay-sp { grid-area: x; }
+@media (max-width: 560px) {
+  .fe-tpay-row { grid-template-columns: minmax(0, 1fr) 7rem auto; grid-template-areas: "m m x" "d a ."; }
+}
