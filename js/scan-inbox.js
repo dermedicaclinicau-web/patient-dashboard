@@ -13,7 +13,7 @@ const KINDS = [
   ["billing", "Billing sheet"], ["consent", "Consent"], ["rx", "Prescription"], ["treatment", "Treatment record"],
 ];
 const NOT_RECORD = ["Blank page", "Scanned twice", "Not a patient record", "Other"];
-const TABS = ["today", "mine", "followups", "all"];
+const TABS = ["today", "mine", "followups", "filed", "all"];
 
 const svg = (p) => `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${p}</svg>`;
 const IC = {
@@ -84,7 +84,7 @@ export async function mountScanInbox(container, { param = "", staff = null } = {
 
   async function load() {
     try {
-      const res = await api("list", { day: st.day });
+      const res = await api("list", { day: st.day, withFiled: st.tab === "filed" });
       if (!root.isConnected) return;
       if (res.problem) { st.error = res.problem; render(); return; }
       st.data = res; st.error = "";
@@ -128,7 +128,7 @@ export async function mountScanInbox(container, { param = "", staff = null } = {
     const isToday = st.day === todayKey();
     const nBook = myOpen("book").length, nTask = myOpen("task").length;
     const tabs = [["today", "Today", 0], ["mine", "To file", mine.length], ["followups", "Follow-ups", nBook + nTask],
-      ...(canAll ? [["all", "Everyone", c.needsAll || 0]] : [])];
+      ["filed", "Filed", 0], ...(canAll ? [["all", "Everyone", c.needsAll || 0]] : [])];
     root.innerHTML = `<div class="si-wrap">
       <header class="si-head">
         <span class="si-logo">${IC.inbox}</span>
@@ -155,7 +155,7 @@ export async function mountScanInbox(container, { param = "", staff = null } = {
           <span class="si-ti is-acc">${IC.calPlus}</span><strong>${nBook}</strong><span>${nBook === 1 ? "Appointment" : "Appointments"} to book</span></button>
         <button type="button" class="si-tile" data-tab="followups">
           <span class="si-ti is-mut">${IC.list}</span><strong>${nTask}</strong><span>${nTask === 1 ? "Task" : "Tasks"}</span></button>
-        <button type="button" class="si-tile" data-tab="today" data-today="1">
+        <button type="button" class="si-tile" data-tab="filed">
           <span class="si-ti is-ok">${IC.check}</span><strong>${isToday ? c.filed || 0 : "–"}</strong><span>Filed by itself today</span></button>
       </div>
       <div class="si-bar">
@@ -171,6 +171,8 @@ export async function mountScanInbox(container, { param = "", staff = null } = {
         <span class="si-sp"></span>
         ${st.tab === "today" ? `<span class="si-stat">${plural(c.scanned || 0, "scan")} · ${c.filed || 0} filed by itself${
           c.followUps ? ` · ${plural(c.followUps, "follow-up")}` : ""}</span>` : ""}
+        ${st.tab === "filed" && d.filed ? `<span class="si-stat">${d.filed.length} in the last 7 days · ${
+          d.filed.filter((x) => x.filedBy === "Scan Inbox").length} by itself</span>` : ""}
       </div>
       ${st.tab === "followups" ? fuHtml() : `<div class="si-list">${rowsHtml()}</div>`}` : ""}
     </div>`;
@@ -181,13 +183,16 @@ export async function mountScanInbox(container, { param = "", staff = null } = {
   function scanList() {
     const d = st.data || {};
     if (st.tab === "mine") return d.mine || [];
+    if (st.tab === "filed") return d.filed || [];
     if (st.tab === "all") return d.all || [];
     return d.items || [];
   }
   function rowsHtml() {
+    if (st.tab === "filed" && !(st.data && st.data.filed)) return '<div class="si-empty"><span class="si-spin"></span></div>';
     const list = scanList();
     if (!list.length) {
       const msg = st.tab === "mine" ? ["All clear", "There's nothing for you to file."]
+        : st.tab === "filed" ? ["Nothing filed in the last 7 days", "Scans filed by themselves, or by someone, show up here."]
         : st.tab === "all" ? ["All clear", "Every scan has been filed."]
         : st.day === todayKey() ? ["Nothing scanned yet today", "Scans show up here about a minute after the ScanSnap scanner saves them."]
         : ["Nothing scanned that day", ""];
@@ -199,7 +204,8 @@ export async function mountScanInbox(container, { param = "", staff = null } = {
     const r = it.read || {};
     const name = it.patientName || r.patientName;
     const reading = it.status === "reading";
-    const time = st.tab === "today" ? fmtTime(it.created) : `${fmtDay(dayOfIso(it.created))}<br>${fmtTime(it.created)}`;
+    const at = st.tab === "filed" && it.filedAt ? it.filedAt : it.created;   // Filed tab: when it was filed
+    const time = st.tab === "today" ? fmtTime(at) : `${fmtDay(dayOfIso(at))}<br>${fmtTime(at)}`;
     let title, subline = "", right;
     if (reading) {
       title = '<span class="si-muted">Reading the scan…</span>';
@@ -217,9 +223,10 @@ export async function mountScanInbox(container, { param = "", staff = null } = {
       if (r.nextAppts && r.nextAppts.length) chips.push(`${r.nextAppts.length} to book`);
       if (r.tasks && r.tasks.length) chips.push(plural(r.tasks.length, "task"));
       if (r.quotes && r.quotes.length) chips.push("Quote");
-      subline = chips.length ? chips.map((x) => `<span class="si-chip">${esc(x)}</span>`).join("")
-        : `${esc(it.kindName)}${it.filedBy && it.filedBy !== "Scan Inbox" ? ` · filed by ${esc(first(it.filedBy))}` : ""}`;
-      right = '<span class="si-pill is-ok">Filed</span>';
+      const self = it.filedBy === "Scan Inbox";
+      subline = `${esc(it.kindName)}${it.recordDate ? ` · ${esc(fmtDay(it.recordDate))}` : ""}${
+        !self && it.filedBy ? ` · by ${esc(first(it.filedBy))}` : ""}${chips.map((x) => `<span class="si-chip">${esc(x)}</span>`).join("")}`;
+      right = `<span class="si-pill is-ok">${self ? "Filed by itself" : "Filed"}</span>`;
     } else if (it.status === "paper") {
       title = esc(name || "Treatment record");
       subline = `${esc(it.kindName || "Scan")} · in Paper records, for the products used`;
@@ -368,7 +375,8 @@ export async function mountScanInbox(container, { param = "", staff = null } = {
       st.tab = tab.dataset.tab;
       if (tab.dataset.today) st.day = todayKey();
       history.replaceState(null, "", `#/scan-inbox${st.tab === "today" ? "" : `/${st.tab}`}`);
-      if (tab.dataset.today) load(); else render();
+      render();
+      if (tab.dataset.today || (st.tab === "filed" && !(st.data && st.data.filed))) load();
       return;
     }
     const sc = t.closest("[data-scope]");
