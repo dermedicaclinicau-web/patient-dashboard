@@ -16553,3 +16553,57 @@ body:not(.scan-app) .dkx-doc { top: calc(var(--topbar-h) + var(--recbar-h, 0px) 
 .sa-use svg{width:22px;height:22px;flex:none}
 .sa-use span{flex:1}
 .sa-use b{font-size:1.5rem;line-height:1}
+
+/* ===================== Patient page → Opportunities (patient-opportunities.js) ===================== */
+.oppx { position: relative; overflow: hidden; margin: 0 0 14px; padding: 14px 16px 16px 20px;
+  border-radius: var(--radius, 14px); border: 1px solid #fde3c8;
+  background: linear-gradient(135deg, #fff7ed 0%, #fdf2f8 55%, #f5f3ff 100%);
+  box-shadow: 0 1px 2px rgba(15,23,42,.04), 0 10px 24px -14px rgba(234,88,12,.35); }
+.oppx::before { content: ''; position: absolute; inset: 0 auto 0 0; width: 4px;
+  background: linear-gradient(#f59e0b, #ec4899, #8b5cf6); }
+.oppx[hidden] { display: none; }
+.oppx.is-in { animation: oppx-in .35s ease-out both; }
+@keyframes oppx-in { from { opacity: 0; transform: translateY(-6px); } to { opacity: 1; transform: none; } }
+
+.oppx-head { display: flex; align-items: center; gap: 10px 12px; flex-wrap: wrap; margin-bottom: 12px; }
+.oppx-ico { width: 34px; height: 34px; border-radius: 10px; display: grid; place-items: center; color: #fff;
+  background: linear-gradient(135deg, #f59e0b, #ec4899); box-shadow: 0 4px 10px -4px rgba(236,72,153,.6); }
+.oppx-title { margin: 0; font-size: 18px; font-weight: 700; color: #1e293b; }
+.oppx-pills { display: flex; gap: 6px; flex-wrap: wrap; }
+.oppx-pill { font-size: 12px; font-weight: 600; padding: 3px 10px; border-radius: 999px; white-space: nowrap;
+  background: #fff; border: 1px solid #e2e8f0; color: #475569; }
+.oppx-pill--money { background: #f5f3ff; border-color: #ddd6fe; color: #6d28d9; }
+.oppx-pill--dnc { background: #fef2f2; border-color: #fecaca; color: #b91c1c; }
+.oppx-pill--today { background: #ecfdf5; border-color: #a7f3d0; color: #047857; }
+.oppx-pill--today::before { content: ''; display: inline-block; width: 7px; height: 7px; margin-right: 6px;
+  border-radius: 50%; background: #10b981; vertical-align: 1px; animation: oppx-pulse 1.6s infinite; }
+@keyframes oppx-pulse { 0% { box-shadow: 0 0 0 0 rgba(16,185,129,.5); } 70% { box-shadow: 0 0 0 6px rgba(16,185,129,0); } 100% { box-shadow: 0 0 0 0 rgba(16,185,129,0); } }
+
+.oppx-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: 10px; }
+.oppx-card { --oppx-c: #f59e0b; display: flex; flex-direction: column; gap: 6px; padding: 12px 14px;
+  background: #fff; border: 1px solid #eef0f4; border-top: 3px solid var(--oppx-c); border-radius: 12px;
+  transition: opacity .18s, transform .18s; }
+.oppx-card--pkg { --oppx-c: #8b5cf6; }
+.oppx-card--od.is-late { --oppx-c: #ef4444; }
+.oppx-card.is-going { opacity: 0; transform: scale(.97); }
+.oppx-top { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+.oppx-kicker { font-size: 11px; font-weight: 700; letter-spacing: .06em; text-transform: uppercase; color: var(--oppx-c); }
+.oppx-badge { font-size: 11.5px; font-weight: 600; padding: 2px 8px; border-radius: 999px; background: #f1f5f9; color: #475569; white-space: nowrap; }
+.oppx-badge--warn { background: #fef3c7; color: #92400e; }
+.oppx-badge--hot { background: #fee2e2; color: #b91c1c; }
+.oppx-name { font-size: 15.5px; font-weight: 700; color: #0f172a; line-height: 1.3; }
+.oppx-meta { font-size: 13px; color: #64748b; }
+.oppx-meta b { color: #334155; font-weight: 600; }
+.oppx-chip { align-self: flex-start; font-size: 12px; font-weight: 600; padding: 2px 9px; border-radius: 999px;
+  background: #f5f3ff; color: #6d28d9; }
+.oppx-say { font-size: 13px; color: #334155; background: #f8fafc; border-left: 3px solid #cbd5e1; border-radius: 0 8px 8px 0; padding: 7px 10px; }
+.oppx-say::before { content: 'Say: '; font-weight: 700; color: var(--primary, #0f766e); }
+.oppx-foot { display: flex; gap: 6px; margin-top: 2px; }
+.oppx-btn { font: inherit; font-size: 12.5px; font-weight: 600; padding: 5px 10px; border-radius: 8px; cursor: pointer;
+  border: 1px solid #e2e8f0; background: #fff; color: #334155; }
+.oppx-btn:hover { background: #f8fafc; border-color: #cbd5e1; }
+.oppx-btn--ghost { margin-left: auto; border-color: transparent; color: #94a3b8; }
+.oppx-btn--ghost:hover { color: #475569; }
+
+@media (max-width: 640px) { .oppx { padding: 12px 12px 14px 16px; } .oppx-grid { grid-template-columns: 1fr; } }
+@media (prefers-reduced-motion: reduce) { .oppx.is-in, .oppx-pill--today::before { animation: none; } .oppx-card { transition: none; } }

@@ -1,5 +1,6 @@
 import { getPatient, updatePatient, patientIds, formatMedicare, formatMedicareExpiry, medicareExpired, medicareLooksRight } from "./patients.js";
 import { fetchDayAppointments, fetchPreconsult } from "./appointments.js";
+import { mountOpportunities } from './patient-opportunities.js';
 import { fetchOpenReminders, completeReminder } from "./reminders.js";
 import { openReminderDialog } from "./reminder-dialog.js";
 import { mountPersonalNotes } from "./personal-notes-view.js";
@@ -224,7 +225,7 @@ export async function mountPatientDashboard(container, patientId, { staff, onBac
   root.innerHTML = `<div class="patient-bar"><div class="skeleton sm"></div></div>`;
   container.replaceChildren(root);
   const cacheToken = startPageCache();   // sections share one read of each patient's records
-
+  const stopOpps = mountOpportunities(root, { patientId });   // starts loading now, appears above Pre-Consultation
   let patient = null;
   let todayAppts = [];
   let preData = null;
@@ -688,6 +689,7 @@ export async function mountPatientDashboard(container, patientId, { staff, onBac
     if (root.isConnected) return;   // still here (e.g. a hash change inside the page)
     stopListening();
     stopPageCache(cacheToken);
+    stopOpps();
     document.removeEventListener("click", closeBadgeMenus);
     window.removeEventListener("master-plan-updated", onPlanUpdated);
     window.removeEventListener("hashchange", onLeave);
