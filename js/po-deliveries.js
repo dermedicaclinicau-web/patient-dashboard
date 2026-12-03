@@ -54,7 +54,8 @@ export async function renderDeliveries(box, po, { labelOf = () => "Batch", canRe
           (r.receivedBy || (!r.historical && r.by)) ? ` · received by ${esc(r.receivedBy || r.by)}` : ""}${
           r.historical && r.by ? ` · recorded by ${esc(r.by)}` : ""}${
           !r.historical && r.receivedBy && r.by && r.receivedBy !== r.by ? ` · entered by ${esc(r.by)}` : ""}</span>
-        ${r.historical ? '<span class="inv-flag is-info">Before the portal</span>' : ""}
+        ${r.historical ? (po.historical ? '<span class="inv-flag is-info">Before the portal</span>'
+          : '<span class="inv-flag is-warn">Before the portal: undone, received properly since</span>') : ""}
         ${r.docketNo ? `<span class="inv-flag is-info">Docket ${esc(r.docketNo)}</span>` : ""}
         ${r.closed ? '<span class="inv-flag is-warn">Closed short</span>' : ""}
       </div>
@@ -65,7 +66,8 @@ export async function renderDeliveries(box, po, { labelOf = () => "Batch", canRe
             <td>${esc(plural(Number(l.arrived) || 0, l.orderUnit || "unit"))}${
               Number(l.packSize) > 1 ? ` <small class="muted">(${esc(plural((Number(l.arrived) || 0) * Number(l.packSize), l.stockUnit))})</small>` : ""}</td>
             <td>${(l.splits || []).length ? (l.splits || []).map((s) => `<div>${esc(splitText(l, s))}</div>`).join("")
-              : r.historical ? '<small class="muted">Recorded only, stock not changed</small>' : '<small class="muted">Not a stock item</small>'}</td></tr>`).join("")
+              : r.historical ? `<small class="muted">${po.historical ? "Recorded only, stock not changed"
+                : "Recorded only, then undone. The delivery below added the stock."}</small>` : '<small class="muted">Not a stock item</small>'}</td></tr>`).join("")
           || '<tr><td colspan="3"><small class="muted">Order closed without stock</small></td></tr>'}</tbody></table>
         ${docketHtml(r)}
       </div>
