@@ -16607,3 +16607,25 @@ body:not(.scan-app) .dkx-doc { top: calc(var(--topbar-h) + var(--recbar-h, 0px) 
 
 @media (max-width: 640px) { .oppx { padding: 12px 12px 14px 16px; } .oppx-grid { grid-template-columns: 1fr; } }
 @media (prefers-reduced-motion: reduce) { .oppx.is-in, .oppx-pill--today::before { animation: none; } .oppx-card { transition: none; } }
+
+/* Opportunities: the plan line, next step and what to say */
+.oppx-plan { margin: 0 0 14px; padding: 10px 14px; border-radius: 10px; background: rgba(255,255,255,.78);
+  border: 1px solid rgba(15,23,42,.06); font-size: 14px; line-height: 1.5; color: #374151; }
+.oppx-plan b { color: #111827; font-weight: 600; }
+.oppx-card { display: flex; flex-direction: column; }
+.oppx-name { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.oppx-stat { margin-top: 4px; font-size: 13.5px; color: #4b5563; }
+.oppx-stat b { color: #111827; font-weight: 600; }
+.oppx-sub { margin-top: 2px; font-size: 12.5px; color: #6b7280; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.oppx-chip { align-self: flex-start; margin-top: 6px; }
+.oppx-next { margin-top: 12px; padding: 9px 11px; border-radius: 9px; display: flex; flex-direction: column; gap: 2px;
+  background: color-mix(in srgb, var(--oppx-c, #8b5cf6) 9%, #fff); border-left: 3px solid var(--oppx-c, #8b5cf6); }
+.oppx-next span { font-size: 10.5px; font-weight: 700; letter-spacing: .06em; text-transform: uppercase; color: var(--oppx-c, #8b5cf6); }
+.oppx-next b { font-size: 14px; font-weight: 600; color: #111827; line-height: 1.35; }
+.oppx-words { margin-top: 8px; }
+.oppx-words summary { cursor: pointer; list-style: none; display: inline-flex; align-items: center; gap: 4px; font-size: 12.5px; color: #6b7280; }
+.oppx-words summary::-webkit-details-marker { display: none; }
+.oppx-words summary::after { content: "▾"; font-size: 10px; transition: transform .15s; }
+.oppx-words[open] summary::after { transform: rotate(180deg); }
+.oppx-words p { margin: 6px 0 0; padding: 8px 10px; border-radius: 8px; background: #f9fafb; font-size: 13px; line-height: 1.45; color: #374151; }
+.oppx-foot { margin-top: auto; padding-top: 12px; }
