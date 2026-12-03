@@ -6415,8 +6415,9 @@ export async function planFromBases({ products, allProducts, pos = [], bases, fe
 // said at the end of the day, and the opening count against what should have been there when it was counted.
 // Corrections (counts, starting stock, investigations) change digital, but not what should have been there.
 const LEDGER_FIX = ["count", "baseline", "investigation", "tracking"];
+const LEDGER_MOVED = ["move", "release", "place-move"];   // JT storage ⇄ Shelf (a room move nets 0 on the Shelf)
 const ledgerKind = (t) => (t === "receive" ? "received" : t === "sale" ? "sold" : REBUILD_USED.includes(t) ? "used"
-  : t === "writeoff" ? "wasted" : LEDGER_FIX.includes(t) ? "fix" : "other");
+  : t === "writeoff" ? "wasted" : LEDGER_MOVED.includes(t) ? "moved" : LEDGER_FIX.includes(t) ? "fix" : "other");
 
 // start: { shelf, jt } counted at the start of fromKey (null for a place = start from digital that day)
 export async function productLedger({ product, fromKey, start = null, invoiceRows = [], allProducts = [], pos = [], includePast = true }) {
@@ -6424,14 +6425,16 @@ export async function productLedger({ product, fromKey, start = null, invoiceRow
   if (!KEY_RE.test(fromKey || "") || fromKey > today) throw new Error("Choose a start day. It can't be in the future.");
   if (fromKey < addDaysKey(today, -730)) throw new Error("Choose a start day within the last two years.");
   const pid = product.id;
-  const [moves, cfg, salesSnap, recSnap, counts] = await Promise.all([
+  const [moves, cfg, salesSnap, salesByDay, recSnap, counts, docketSnap] = await Promise.all([
     listMoves({ productId: pid, max: 20000 }),
     getInvoiceSettings(),
     getDocs(query(collection(db, "inv_sales"), where("apptDate", ">=", fromKey))),
+    getDocs(query(collection(db, "inv_sales"), where("dateKey", ">=", fromKey))),   // billing sheet scans have no sale date
     includePast ? getDocs(query(collection(db, "inv_receipts"), where("historical", "==", true))) : Promise.resolve({ docs: [] }),
     listCounts({ from: fromKey }),
+    getDocs(query(collection(db, "scans"), where("kind", "==", "docket"))).catch(() => null),
   ]);
-  const blank = () => ({ received: 0, sold: 0, unsold: 0, used: 0, wasted: 0, other: 0, fix: 0 });
+  const blank = () => ({ received: 0, moved: 0, sold: 0, unsold: 0, used: 0, wasted: 0, other: 0, fix: 0 });
   const days = new Map();
   const dayOf = (k) => {
     if (!days.has(k)) days.set(k, { real: { shelf: blank(), jt: blank() }, digital: { shelf: 0, jt: 0 }, events: [], counts: {} });
@@ -6481,20 +6484,31 @@ export async function productLedger({ product, fromKey, start = null, invoiceRow
     });
   });
 
-  // 3. Invoice sales: ones a rebuild counted (saved without changing stock), and ones not taken off stock yet
+  // 3. Sales that sold but never came off digital: the Shelf was short when they sold, they were cleared without
+  //    changing stock, or a rebuild counted them. They still sold that day, so what should be there goes down.
   const recorded = new Set();
-  salesSnap.docs.forEach((s) => {
+  const SALE_SRC = { invoice: "invoice", manual: "by hand", scan: "billing sheet", pos: "checkout" };
+  const saleDocs = new Map();
+  [...salesSnap.docs, ...salesByDay.docs].forEach((s) => saleDocs.set(s.id, s));
+  saleDocs.forEach((s) => {
     recorded.add(s.id);
     const x = s.data() || {};
-    if (x.source !== "invoice" || x.deducted !== false || !KEY_RE.test(x.apptDate || "")) return;
-    const n = (Array.isArray(x.lines) ? x.lines : []).filter((l) => l.productId === pid).reduce((a, l) => a + (Number(l.qty) || 0), 0);
+    if (x.voided) return;
+    const date = KEY_RE.test(x.apptDate || "") ? x.apptDate : String(x.dateKey || "");
+    if (!KEY_RE.test(date) || date < fromKey) return;
+    const ls = (Array.isArray(x.lines) ? x.lines : []).filter((l) => l.productId === pid);
+    const n = ls.reduce((a, l) => a + Math.max(0, (Number(l.qty) || 0) - (Number(l.taken) || 0)), 0);
     if (!n) return;
-    const d = dayOf(x.apptDate);
-    d.real.shelf.sold -= n;
-    d.events.push({ at: null, kind: "sold", label: "Sold (invoice)", by: String(x.provider || ""),
-      note: [x.invoiceId && `Invoice ${x.invoiceId}`, x.patientName, "Counted when stock was rebuilt"].filter(Boolean).join(" · "),
-      lines: [{ loc: "shelf", delta: -n, batch: "" }], entered: "", timed: false });
+    const why = x.deducted === false ? "Counted when stock was rebuilt"
+      : ls.some((l) => Number(l.shortCounted) > 0) ? "Cleared without changing stock"
+      : "The Shelf showed none, so it never came off digital";
+    const d = dayOf(date);
+    d.real.shelf.unsold -= n;
+    d.events.push({ at: null, kind: "unsold", label: `Sold (${SALE_SRC[x.source] || "sale"})`, by: String(x.provider || x.by || ""),
+      note: [x.invoiceId && `Invoice ${x.invoiceId}`, x.patientName, why].filter(Boolean).join(" · "),
+      lines: [{ loc: "shelf", delta: -n, batch: "" }], entered: "", timed: false, offStock: true });
   });
+  
   const link = new Map((allProducts.length ? allProducts : [product]).filter((x) => x.active !== false).map((x) => [invoiceNameKey(x.name), x.id]));
   cfg.links.forEach((l) => link.set(invoiceNameKey(l.name), l.productId));
   const unsold = new Map();
@@ -6543,7 +6557,7 @@ export async function productLedger({ product, fromKey, start = null, invoiceRow
     LOCATIONS.forEach(({ key: loc }) => {
       const r = d ? d.real[loc] : blank();
       const begin = should[loc];
-      should[loc] = begin + r.received + r.sold + r.unsold + r.used + r.wasted + r.other;
+      should[loc] = begin + r.received + r.moved + r.sold + r.unsold + r.used + r.wasted + r.other;
       dig[loc] += d ? d.digital[loc] : 0;
       const c = d && d.counts[loc];
       let count = null;
@@ -6559,7 +6573,23 @@ export async function productLedger({ product, fromKey, start = null, invoiceRow
     });
     out.push(row);
   }
-  return { fromKey, days: out, startAt, source, digitalStart };
+  // Leads for "Where the difference changed": orders still waiting, and dockets scanned but not received
+  const waiting = (pos || []).filter((po) => ["sent", "part"].includes(po.status)).map((po) => {
+    const n = po.lines.filter((l) => l.productId === pid)
+      .reduce((a, l) => a + Math.max(0, l.qty - l.received) * Math.max(1, l.packSize), 0);
+    return n ? { id: po.id, number: po.number, left: plural(n, product.stockUnit) } : null;
+  }).filter(Boolean);
+  const dockets = !docketSnap ? [] : docketSnap.docs.map((x) => x.data() || {})
+    .filter((x) => !["received", "transferred", "deleted"].includes(x.status))
+    .map((x) => {
+      const ls = (Array.isArray(x.lines) ? x.lines : []).filter((l) => !l.skip && l.productId === pid);
+      return ls.length ? {
+        date: KEY_RE.test(x.docketDate || "") ? x.docketDate : String(x.dateKey || ""),
+        qty: ls.reduce((a, l) => a + (Number(l.qty) || 0), 0), unit: String(ls[0].unit || ""), supplier: String(x.supplierName || ""),
+      } : null;
+    })
+    .filter((x) => x && (!x.date || x.date >= addDaysKey(fromKey, -14)));
+  return { fromKey, days: out, startAt, source, digitalStart, waiting, dockets };
 }
 
 /* ===================== One product's sales, and the ones that never came off stock ===================== */

@@ -1948,7 +1948,7 @@ export function mountInventory(container, { param = "", staff = null } = {}) {
         return { at: e.at, html: `<li class="is-${e.kind}"><span class="inv-lg-t">${esc(timeOf(e.at)) || "—"}</span>
           <span><strong>${esc(e.label)}</strong> <b class="inv-lg-n ${n < 0 ? "is-neg" : "is-pos"}">${sgn(n) || "0"}</b>${
             e.kind === "fix" ? ' <span class="inv-flag">Digital corrected</span>' : ""}${
-            e.kind === "unsold" ? ' <span class="inv-flag is-warn">Not taken off stock yet</span>' : ""}${
+            e.kind === "unsold" ? ` <span class="inv-flag is-warn">${e.offStock ? "Never came off digital" : "Not taken off stock yet"}</span>` : ""}${
             e.undone ? ' <span class="inv-flag">Undone</span>' : ""}${
             e.entered ? ` <span class="inv-flag is-info">Entered ${esc(niceDate(e.entered))}</span>` : ""}
             <small>${esc([e.note, e.by].filter(Boolean).join(" · "))}</small></span></li>` };
@@ -1999,10 +1999,55 @@ export function mountInventory(container, { param = "", staff = null } = {}) {
       const first = diffs[0] || null;
       const fc = first ? first.locs[loc].count : null;
 
-      // Movement columns only when something happened in them
-      const has = (k) => d.days.some((x) => (k === "sold" ? x.locs[loc].sold + x.locs[loc].unsold : x.locs[loc][k]));
-      const cols = [["received", "In"], ["sold", "Sold"], ["used", "Used"], ["wasted", "Written off"], ["other", "Other"]].filter(([k]) => has(k));
+      // Delivered, Moved and Sold always show (so "nothing came in" is plain to see); the rest only when used
+      const has = (k) => d.days.some((x) => x.locs[loc][k]);
+      const cols = [["received", "Delivered"], ["moved", "Moved"], ["sold", "Sold"], ["used", "Used"], ["wasted", "Written off"], ["other", "Other"]]
+        .filter(([k]) => ["received", "moved", "sold"].includes(k) || has(k));
       const span = 6 + cols.length;
+
+      // Where the difference changed: each opening count whose difference isn't the same as the count before it
+      const jumps = [];
+      let prevC = null;
+      d.days.forEach((x) => {
+        const c = x.locs[loc].count;
+        if (!c) return;
+        const was = prevC ? prevC.c.diff : 0;
+        if (c.diff !== was) jumps.push({ from: prevC, to: { key: x.key, c }, change: c.diff - was });
+        prevC = { key: x.key, c };
+      });
+      const jumpAt = new Map(jumps.map((j) => [j.to.key, j.change]));
+      // What was recorded between the two counts (split the same way as Should be: timed entries by their time, the rest after)
+      const between = (j) => d.days.filter((x) => (!j.from || x.key >= j.from.key) && x.key <= j.to.key).flatMap((x) => x.events.filter((e) => {
+        if (!e.lines.some((l) => l.loc === loc)) return false;
+        if (j.from && x.key === j.from.key && e.timed && e.at < j.from.c.at) return false;
+        if (x.key === j.to.key && !(e.timed && e.at < j.to.c.at)) return false;
+        return true;
+      }));
+      const KIND = { received: "delivered", moved: "moved", sold: "sold", unsold: "sold (never off digital)", used: "used",
+        wasted: "written off", other: "other", fix: "digital corrected" };
+      const focusHtml = !jumps.length ? "" : `<div class="inv-lg-focus"><h4>Where the difference changed <small>(biggest first)</small></h4><ol>${
+        jumps.map((j, i) => ({ j, i })).sort((a, b) => Math.abs(b.j.change) - Math.abs(a.j.change)).slice(0, 6).map(({ j, i }) => {
+          const sums = {};
+          between(j).forEach((e) => {
+            sums[e.kind] = (sums[e.kind] || 0) + e.lines.filter((l) => l.loc === loc).reduce((a, l) => a + l.delta, 0);
+          });
+          const rec = Object.entries(sums).filter(([, n]) => n).map(([k, n]) => `${KIND[k] || k} ${sgn(n)}`).join(", ") || "nothing";
+          const back = i > 0 && jumps[i - 1].change === -j.change;
+          const hint = back ? `This cancels the ${sgn(jumps[i - 1].change)} before it, so one of those two counts was probably wrong.`
+            : j.change > 0 ? "More was there than recorded. Look for a delivery not received in the portal, stock moved from JT storage without recording it, a return put back, or an earlier count that was too low."
+            : "Less was there than recorded. Look for a sale or treatment not recorded (or recorded on another product), stock taken into a kit or moved without recording it, or an earlier count that was too high.";
+          const leads = j.change > 0 ? [
+            ...d.dockets.filter((k) => !k.date || k.date <= j.to.key).map((k) => `Docket${k.supplier ? ` from ${k.supplier}` : ""}${
+              k.date ? ` dated ${niceDate(k.date)}` : ""}: ${k.qty}${k.unit ? ` ${k.unit}` : ""}, not received yet`),
+            ...d.waiting.map((po) => `${po.number} is still waiting for ${po.left}`),
+          ].slice(0, 3) : [];
+          return `<li class="is-${j.change > 0 ? "up" : "down"}"><b>${sgn(j.change)}</b>
+            <div><strong>${j.from ? `Between ${esc(dayLabel(j.from.key))} and ${esc(dayLabel(j.to.key))}` : `Before ${esc(dayLabel(j.to.key))}`}</strong>
+              <small>Counted ${j.from ? `${j.from.c.counted} → ` : ""}${j.to.c.counted} · recorded in between: ${esc(rec)}</small>
+              <small>${esc(hint)}</small>
+              ${leads.map((t) => `<small class="inv-lg-lead">${esc(t)}</small>`).join("")}
+              <button type="button" class="rc-link" data-jump="${j.to.key}" data-from="${j.from ? j.from.key : ""}">Show these days</button></div></li>`;
+        }).join("")}</ol></div>`;
       const cell = (L, k) => (k === "sold"
         ? `${sgn(L.sold + L.unsold)}${L.unsold ? '<small title="Not taken off stock yet">*</small>' : ""}` : sgn(L[k]));
 
@@ -2016,13 +2061,14 @@ export function mountInventory(container, { param = "", staff = null } = {}) {
         flush();
         const c = L.count;
         const isOpen = s.open.has(x.key);
-        rows.push(`<tr class="inv-lg-row${c && c.diff ? " is-diff" : ""}${isOpen ? " is-open" : ""}" data-day="${x.key}">
+        rows.push(`<tr class="inv-lg-row${c && c.diff ? " is-diff" : ""}${jumpAt.has(x.key) ? " is-jump" : ""}${isOpen ? " is-open" : ""}" data-day="${x.key}">
           <td>${esc(dayLabel(x.key))}</td><td>${fmtN(L.start)}</td>
           ${cols.map(([k]) => `<td>${cell(L, k)}</td>`).join("")}
-          <td><strong>${fmtN(L.end)}</strong></td>
+          <td><strong${L.end < 0 ? ' class="rp-neg" title="Less than 0: more went out than was recorded coming in"' : ""}>${fmtN(L.end)}</strong></td>
           <td class="${L.digital !== L.end ? "is-off" : ""}">${fmtN(L.digital)}${L.fix ? ` <small>(${sgn(L.fix)} fixed)</small>` : ""}</td>
           <td>${c ? c.counted : ""}</td>
-          <td>${c ? `<span class="inv-rb-chg is-${c.diff < 0 ? "neg" : c.diff > 0 ? "pos" : "zero"}">${c.diff ? sgn(c.diff) : "✓"}</span>` : ""}</td></tr>
+          <td>${c ? `<span class="inv-rb-chg is-${c.diff < 0 ? "neg" : c.diff > 0 ? "pos" : "zero"}">${c.diff ? sgn(c.diff) : "✓"}</span>` : ""}${
+            jumpAt.has(x.key) ? `<small class="inv-lg-chg">${sgn(jumpAt.get(x.key))} here</small>` : ""}</td></tr>
           ${isOpen ? `<tr class="inv-lg-detail"><td colspan="${span}">${eventsHtml(x, loc)}</td></tr>` : ""}`);
       });
       flush();
@@ -2032,7 +2078,8 @@ export function mountInventory(container, { param = "", staff = null } = {}) {
         <div class="inv-lg-sum">
           ${pill(d.source[loc] === "counted" ? "counted at the start" : "digital at the start", fmtN(d.startAt[loc]))}
           ${pill("delivered", sgn(tot("received")) || "0")}
-          ${pill(unsoldN ? `sold (${unsoldN} not off stock)` : "sold", sgn(tot("sold") + tot("unsold")) || "0")}
+          ${tot("moved") ? pill("moved (JT storage ⇄ Shelf)", sgn(tot("moved"))) : ""}
+          ${pill(unsoldN ? `sold (${unsoldN} never off digital)` : "sold", sgn(tot("sold") + tot("unsold")) || "0")}
           ${tot("used") ? pill("used", sgn(tot("used"))) : ""}
           ${tot("wasted") ? pill("written off", sgn(tot("wasted"))) : ""}
           ${tot("other") ? pill("other", sgn(tot("other"))) : ""}
@@ -2048,12 +2095,18 @@ export function mountInventory(container, { param = "", staff = null } = {}) {
                ? ` · If digital was wrong from the start, <button type="button" class="rc-link" data-act="from-count" data-day="${first.key}">start from this count instead</button>.` : ""}`
           : counted ? "Every opening count in this period matched what should have been there. 👍" : "No opening counts in this period."}
           ${gap ? ` Digital is ${sgn(gap)} against what should be there now.` : ""}</p>
+        ${focusHtml}
         <div class="inv-lg-scroll"><table class="inv-table inv-lg-table">
           <thead><tr><th>Day</th><th>Start</th>${cols.map(([, l]) => `<th>${esc(l)}</th>`).join("")}
             <th>Should be</th><th>Digital</th><th>Counted</th><th>Difference</th></tr></thead>
-          <tbody>${rows.join("")}</tbody></table></div>
-        <small class="fe-note">Start is the start of the day. Difference compares the opening count with what should have been there when it was counted.
-          Corrections (counts, starting stock, investigations) change Digital but not Should be.${unsoldN ? " * includes invoice sales not taken off stock yet." : ""}</small>`;
+          <tbody>${rows.join("")}</tbody>
+          <tfoot><tr><td>Total</td><td>${fmtN(d.startAt[loc])}</td>${cols.map(([k]) =>
+            `<td>${(k === "sold" ? sgn(tot("sold") + tot("unsold")) : sgn(tot(k))) || "0"}</td>`).join("")}
+            <td>${fmtN(last.end)}</td><td>${fmtN(last.digital)}</td><td></td><td></td></tr></tfoot></table></div>
+        <small class="fe-note">Start is the start of the day. Delivered is stock received; Moved is stock moved between JT storage and the Shelf.
+          Difference compares the opening count with what should have been there when it was counted.
+          Corrections (counts, starting stock, investigations) change Digital but not Should be.${unsoldN
+            ? " * includes sales that never came off digital (the Shelf showed none, or they were cleared without changing stock)." : ""}</small>`;
     }
     box.addEventListener("click", (e) => {
       if (e.target.closest('[data-act="close"]')) { dlg.close(); return; }
@@ -2076,6 +2129,7 @@ export function mountInventory(container, { param = "", staff = null } = {}) {
       const j = e.target.closest("[data-jump]");
       if (j) {
         s.open.add(j.dataset.jump);
+        if (j.dataset.from) s.open.add(j.dataset.from);
         draw();
         const row = box.querySelector(`[data-day="${j.dataset.jump}"]`);
         if (row) row.scrollIntoView({ behavior: "smooth", block: "center" });

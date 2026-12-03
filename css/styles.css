@@ -16659,3 +16659,20 @@ body:not(.scan-app) .dkx-doc { top: calc(var(--topbar-h) + var(--recbar-h, 0px) 
   .pt-tabs.inv-tabs a { height: 40px; padding: 0 .8rem; border-radius: 10px; }
   .pt-tabs.inv-tabs a::after { bottom: 0; }
 }
+
+/* Inventory → Day by day: where the difference changed */
+.inv-lg-focus{margin:0 0 12px;padding:12px 14px;border:1px solid #e5e7eb;border-radius:12px;background:#f8fafc}
+.inv-lg-focus h4{margin:0 0 8px;font-size:14px}
+.inv-lg-focus h4 small{font-weight:400;color:#64748b}
+.inv-lg-focus ol{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:8px}
+.inv-lg-focus li{display:flex;gap:12px;align-items:flex-start;padding:8px 10px;border-radius:10px;background:#fff;border:1px solid #eef0f3}
+.inv-lg-focus li > b{flex:none;min-width:48px;padding:4px 8px;border-radius:999px;text-align:center;font-size:13px}
+.inv-lg-focus li.is-up > b{background:#dcfce7;color:#166534}
+.inv-lg-focus li.is-down > b{background:#fee2e2;color:#b91c1c}
+.inv-lg-focus li div{display:flex;flex-direction:column;gap:2px;min-width:0}
+.inv-lg-focus small{font-size:12.5px;color:#475569}
+.inv-lg-focus .inv-lg-lead{color:#92400e}
+.inv-lg-focus .rc-link{align-self:flex-start;margin-top:2px}
+.inv-lg-table tr.is-jump td{box-shadow:inset 0 2px 0 #f59e0b}
+.inv-lg-chg{display:block;font-size:11px;font-weight:600;color:#92400e}
+.inv-lg-table tfoot td{position:sticky;bottom:0;font-weight:600;background:#f8fafc;border-top:2px solid #cbd5e1}
