@@ -3,7 +3,7 @@ import {
   PO_STATUS, REQ_STATUS, LOCATIONS, locLabel, plural, unitPlural, lowAt, suggestOrder, reqNumber, batchName,
   getPo, savePo, renumberPo, markPoSent, cancelPo, poTotals, lineFromProduct, cleanPoLine, supplierSnapshot,
   listProducts, listSuppliers, listRequests, supplierTerms, suppliesProduct, suggestOrderFor, dayKey, productSuppliers,
-  recordPastReceipt, getBaseline, syncReceivedRequests, fillPoTemplate, PO_ORDER_TAG_RE, amendPo,
+  recordPastReceipt, getBaseline, syncReceivedRequests, fillPoTemplate, PO_ORDER_TAG_RE, amendPo, undoPastReceipt,
   savePoEmail, listPoEmails, PO_MAX_QTY,
 } from "./inventory-api.js";
 import { renderDeliveries } from "./po-deliveries.js";
@@ -234,6 +234,10 @@ export async function mountPurchaseOrder(container, { id, staff } = {}) {
     if (can("inventory.history") && (po.status === "draft" || (po.status === "sent" && nothingIn))) {
       acts.splice(Math.max(0, acts.length - 1), 0,
         `<button type="button" class="ff-btn" data-act="past">${I.check}<span>Already received</span></button>`);
+    }
+    // Recorded as received before the portal, but it really arrived after: back to Waiting for delivery
+    if (po.historical && canOrder && can("inventory.history")) {
+      acts.push(`<button type="button" class="ff-btn" data-act="unpast">${I.doc}<span>It arrived after the portal started…</span></button>`);
     }
     $('[data-role="acts"]').innerHTML = acts.join("");
   }
@@ -972,6 +976,54 @@ export async function mountPurchaseOrder(container, { id, staff } = {}) {
       }
     });
   }
+    // Admin: recorded as received before the portal, but it really arrived after. Back to Waiting for delivery,
+  // then received with the date it arrived (its stock is added then).
+  function unpastDialog() {
+    const dlg = openDialog("inv-dlg", `
+      <form class="lh-form" novalidate>
+        <div class="lh-dialog-head"><h3>Did ${esc(po.number)} arrive after the portal started?</h3>
+          <p>It was recorded as received before the portal, so its stock was never added. This puts it back to
+            <strong>Waiting for delivery</strong>. Next, set <strong>Date received</strong> to the day it arrived and press
+            <strong>Receive stock</strong>. Its stock is added that day, and opening counts done since are corrected.</p></div>
+        <label class="lh-field"><span class="lh-label">Why</span>
+          <input name="why" maxlength="300" placeholder="e.g. Delivered 21 Nov, recorded the wrong way" autocomplete="off" /></label>
+        <p class="lh-error" role="alert" hidden></p>
+        <div class="lh-actions">
+          <button type="button" class="lh-btn is-quiet" data-act="cancel">Cancel</button>
+          <button type="submit" class="lh-btn is-primary">Undo, then receive it</button>
+        </div>
+      </form>`);
+    const form = dlg.querySelector("form");
+    const err = dlg.querySelector(".lh-error");
+    let busy = false;
+    dlg.querySelector('[data-act="cancel"]').addEventListener("click", () => { if (!busy) dlg.close(); });
+    dlg.addEventListener("cancel", (e) => { if (busy) e.preventDefault(); });
+    form.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      err.hidden = true;
+      busy = true;
+      const btn = form.querySelector('[type="submit"]');
+      btn.disabled = true;
+      btn.textContent = "Saving…";
+      try {
+        await undoPastReceipt(po.id, form.elements.why.value, staff);
+        busy = false;
+        dlg.close();
+        showToast("Back to waiting for delivery. Set the date it arrived, then press Receive stock.");
+        location.hash = `#/inventory/receive/${encodeURIComponent(po.id)}`;
+      } catch (ex) {
+        console.error("Undo received before the portal failed:", ex);
+        busy = false;
+        err.textContent = ex && ex.code === "permission-denied" ? "Only an Admin with the Received before the portal tick can do this."
+          : ex && ex.message && !ex.code ? ex.message : "Couldn't save. Try again.";
+        err.hidden = false;
+        btn.disabled = false;
+        btn.textContent = "Undo, then receive it";
+      }
+    });
+    form.elements.why.focus();
+  }
+  
   /* ---------- Changing a sent order ---------- */
   async function startAmend() {
     try { const fresh = await getPo(id); if (fresh) po = fresh; } catch (err) { console.warn("PO not refreshed:", err); }
@@ -1170,6 +1222,7 @@ export async function mountPurchaseOrder(container, { id, staff } = {}) {
     else if (act === "resend") sendDialog(true);
     else if (act === "mark-sent") markSentDialog();
     else if (act === "past") pastDialog();
+    else if (act === "unpast") unpastDialog();
     else if (act === "cancel") cancelDialog();
     else if (act === "amend") startAmend();
     else if (act === "amend-discard") discardAmend();

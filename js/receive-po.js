@@ -3,7 +3,7 @@
 //   #/inventory/receive/<poId> → docket photo, what arrived, where it went (Shelf | JT storage, batch, expiry)
 import {
   LOCATIONS, PO_STATUS, getPo, listPos, listProducts, listReceipts, receivePo, uploadDocket,
-  syncReceivedRequests, plural, unitPlural, locLabel, expiryState, batchName, PO_MAX_QTY, getPlaces, orderedPlaces,
+  syncReceivedRequests, plural, unitPlural, locLabel, expiryState, batchName, PO_MAX_QTY, getPlaces, orderedPlaces, dayKey,
 } from "./inventory-api.js";
 import { can } from "./perms.js";
 import {
@@ -333,7 +333,7 @@ export async function mountReceivePo(root, poId, staff, opts = {}) {
   const recHtml = (r) => `<div class="rcv-rec"><div>
       <strong>${esc(niceDate(r.receivedAt ? new Date(r.receivedAt) : r.at))}</strong>${
         (r.receivedBy || (!r.historical && r.by)) ? ` · received by ${esc(r.receivedBy || r.by)}` : ""}${
-        r.historical ? " · before the portal" : ""}${
+        r.historical ? (po.historical ? " · before the portal" : " · recorded before the portal, then undone") : ""}${
         r.docketNo ? ` · Docket ${esc(r.docketNo)}` : ""}${r.closed ? " · <em>order closed</em>" : ""}
       <small>${esc((r.lines || []).map((x) => `${x.arrived} × ${x.name}${x.extra ? " (extra)" : ""}`).join(", "))}</small>
       ${r.note ? `<small>${esc(r.note)}</small>` : ""}</div>
@@ -370,6 +370,9 @@ export async function mountReceivePo(root, poId, staff, opts = {}) {
         <div data-role="lines">${po.lines.map(lineHtml).join("")}</div>
         <div data-role="extras"></div>
         ${open ? `<div class="rcv-foot">
+          <label class="lh-field rcv-date"><span class="lh-label">Date received</span>
+            <input type="date" data-role="recdate" value="${dayKey()}" max="${dayKey()}" min="${esc(po.orderDate || "")}" />
+            <small class="muted" data-role="rechint">Today. Change it if this was delivered on an earlier day.</small></label>
           <label class="lh-field"><span class="lh-label">Note (optional)</span>
             <textarea data-role="note" rows="2" maxlength="1000" placeholder="e.g. One box damaged, replacement coming"></textarea></label>
           <label class="rcv-close"><input type="checkbox" data-role="close" />
@@ -460,6 +463,21 @@ export async function mountReceivePo(root, poId, staff, opts = {}) {
       : `<img src="${docketUrl}" alt="Docket" data-act="zoom" />`}
       <button type="button" class="rcv-link" data-act="clear-docket">Remove</button>`;
   }
+
+  // Date received: an earlier day says what happens to it
+  const keyText = (k) => niceDate(new Date(`${k}T12:00:00`));
+  const syncRecDate = () => {
+    const rd = $('[data-role="recdate"]'), hint = $('[data-role="rechint"]');
+    if (!rd || !hint) return;
+    const v = rd.value, today = dayKey();
+    hint.textContent = !/^\d{4}-\d{2}-\d{2}$/.test(v) ? "Choose the day it was delivered."
+      : v > today ? "It can't be in the future."
+      : v < today ? `Dated ${keyText(v)}. It's added to stock as received that day, and opening counts done after that day are corrected.`
+      : "Today. Change it if this was delivered on an earlier day.";
+    hint.classList.toggle("is-late", v < today);
+  };
+  const recDateEl = $('[data-role="recdate"]');
+  if (recDateEl) recDateEl.addEventListener("input", syncRecDate);
 
   ["cam", "file"].forEach((role) => {
     const inp = $(`[data-role="${role}"]`);
@@ -559,6 +577,10 @@ export async function mountReceivePo(root, poId, staff, opts = {}) {
     const extraPicked = extras.map((l) => ({ l, s: state.get(l.key) })).filter((x) => x.s.arrived > 0);
     const close = $('[data-role="close"]').checked;
     if (!picked.length && !extraPicked.length && !close) return toast("Enter what arrived first, or tick “Nothing more is coming”.", true);
+    const rd = $('[data-role="recdate"]');
+    const receivedDate = rd ? rd.value : dayKey();
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(receivedDate) || receivedDate > dayKey()) return toast("Check the date received. It can't be in the future.", true);
+    if (po.orderDate && receivedDate < po.orderDate) return toast("The date received can't be before the order date.", true);
 
     for (const { l, s } of [...picked, ...extraPicked]) {
       if (!l.productId) continue;
@@ -616,6 +638,7 @@ export async function mountReceivePo(root, poId, staff, opts = {}) {
         receivedBy: fromDocket ? fromDocket.receivedBy : "",
         receivedByUid: fromDocket ? fromDocket.receivedByUid : "",
         receivedAt: fromDocket ? fromDocket.receivedAt : "",
+        receivedDate,
       }, staff);
       if (fromDocket && fromDocket.scanId) {
         linkDocketReceipt(fromDocket.scanId, res.receiptId).catch((err) => console.warn("Docket scan not linked to the delivery:", err));
@@ -631,7 +654,10 @@ export async function mountReceivePo(root, poId, staff, opts = {}) {
       }
       let done = [];
       try { done = await syncReceivedRequests(res.requestIds, staff); } catch (err) { console.warn("Requests not updated", err); }
-      toast(`${res.status === "received" ? `${res.number} is fully received` : "Delivery received"}.${
+      const bd = res.backdated || {};
+      toast(`${res.status === "received" ? `${res.number} is fully received` : "Delivery received"}${
+        res.late ? `, dated ${keyText(res.late)}` : ""}.${
+        bd.lines ? ` ${bd.lines} count line${bd.lines === 1 ? "" : "s"} corrected${bd.closed ? `, ${bd.closed} investigation${bd.closed === 1 ? "" : "s"} closed` : ""}.` : ""}${
         done.length ? ` ${done.length} request${done.length === 1 ? "" : "s"} marked Received.` : ""}`);
       if (docketUrl) URL.revokeObjectURL(docketUrl);
       if (opts.onDone) { opts.onDone(res, done); return; }
@@ -800,6 +826,9 @@ export async function mountReceivePo(root, poId, staff, opts = {}) {
     if (nt && pre.note) nt.value = pre.note;
     if (pre.photoUrl) uploaded = { path: pre.photoPath || "", url: pre.photoUrl, type: "image" };
     const when = pre.receivedAt ? new Date(pre.receivedAt) : null;
+    // Received on the docket on an earlier day: the date follows it
+    const rdEl = $('[data-role="recdate"]');
+    if (rdEl && when && !isNaN(when) && dayKey(when) < rdEl.value) { rdEl.value = dayKey(when); syncRecDate(); }
     const fill = $('[data-role="fillnote"]');
     if (fill) fill.innerHTML = `<p class="rcv-banner is-info">Filled in from the scanned docket${
       pre.docketNumber ? ` ${esc(pre.docketNumber)}` : ""}${pre.receivedBy ? ` · received by ${esc(pre.receivedBy)}` : ""}${

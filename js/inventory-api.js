@@ -1637,6 +1637,28 @@ export async function recordPastReceipt(poId, { sentDate = "", receivedDate, rec
   return result;
 }
 
+// Admin: an order recorded as "received before the portal" that actually arrived after the portal started.
+// It goes back to Waiting for delivery (nothing received yet), so it can be received properly, dated the day it arrived.
+// The earlier record stays in its history. Stock isn't changed here.
+export async function undoPastReceipt(poId, reason, staff) {
+  const why = clip(reason, 300);
+  if (why.length < 3) throw new Error("Add a reason, e.g. It arrived after the portal started.");
+  const by = who(staff);
+  const ref = doc(db, "inv_pos", poId);
+  await runTransaction(db, async (tx) => {
+    const s = await tx.get(ref);
+    if (!s.exists()) throw new Error("This purchase order no longer exists.");
+    const po = normalisePo(s);
+    if (!po.historical) throw new Error("This order wasn't recorded as received before the portal. Reload to see it.");
+    tx.update(ref, {
+      lines: po.lines.map((l) => ({ ...l, received: 0 })), status: "sent", historical: false, receivedDate: "",
+      receivedAt: null, lastReceivedAt: null, updatedAt: serverTimestamp(), updatedBy: by,
+      events: arrayUnion({ at: new Date().toISOString(), by, action: "“Received before the portal” undone",
+        note: `${why} · Back to waiting for delivery, to be received with the date it arrived`.slice(0, 300) }),
+    });
+  });
+}
+
 /* ===================== Receiving deliveries ===================== */
 
 // Shrink a photo before upload (iPad photos are 3–5 MB). PDFs, and anything the browser can't decode, go up as they are.
@@ -1689,6 +1711,11 @@ export async function receivePo(poId, receipt, staff) {
   const poRef = doc(db, "inv_pos", poId);
   const recRef = doc(collection(db, "inv_receipts"));
   const docketNo = clip(receipt.docketNo, 60);
+  // Received on an earlier day (a delivery entered late): dated that day, and opening counts done since are corrected
+  const today = dayKey();
+  const recDay = KEY_RE.test(receipt.receivedDate || "") ? receipt.receivedDate : today;
+  if (recDay > today) throw new Error("The date received can't be in the future.");
+  const late = recDay < today ? recDay : "";
   const docket = receipt.docket && receipt.docket.url
     ? { path: clip(receipt.docket.path, 300), url: String(receipt.docket.url).slice(0, 2000), type: receipt.docket.type === "pdf" ? "pdf" : "image" }
     : null;
@@ -1727,6 +1754,7 @@ export async function receivePo(poId, receipt, staff) {
     if (!["sent", "part"].includes(po.status)) {
       throw new Error(`This order is ${PO_STATUS[po.status].toLowerCase()}, so stock can't be received on it.`);
     }
+    if (late && po.orderDate && late < po.orderDate) throw new Error("The date received can't be before the order date.");
 
     const work = [];
     for (const r of receipt.lines || []) {
@@ -1823,7 +1851,8 @@ export async function receivePo(poId, receipt, staff) {
       tx.set(doc(collection(db, "inv_moves")), {
         type: "receive", productId: p.id, productName: p.name, unit: p.stockUnit,
         lines: w.splits.map((s) => ({ loc: s.loc, place: s.place || "", batch: s.batch, expiry: s.expiry, delta: s.qty })),
-        reason: "Delivery", note: docketNo ? `Docket ${docketNo}` : "", ref: po.number, poId,
+        reason: "Delivery", note: [late && `Received ${late}`, docketNo && `Docket ${docketNo}`].filter(Boolean).join(" · "),
+        ref: po.number, poId, ...(late ? { effectiveDate: late } : {}),
         by, byUid, at: serverTimestamp(),
       });
     });
@@ -1832,8 +1861,8 @@ export async function receivePo(poId, receipt, staff) {
         type: "receive", productId: x.productId, productName: x.name, unit: x.unit,
         lines: x.splits.map((s) => ({ loc: s.loc, place: s.place || "", batch: s.batch, expiry: s.expiry, delta: s.qty })),
         reason: "Delivery: extra, not ordered",
-        note: [docketNo && `Docket ${docketNo}`, x.text && `Docket line: ${x.text}`].filter(Boolean).join(" · ").slice(0, 500),
-        ref: po.number, poId, extra: true, by, byUid, at: serverTimestamp(),
+        note: [late && `Received ${late}`, docketNo && `Docket ${docketNo}`, x.text && `Docket line: ${x.text}`].filter(Boolean).join(" · ").slice(0, 500),
+        ref: po.number, poId, extra: true, ...(late ? { effectiveDate: late } : {}), by, byUid, at: serverTimestamp(),
       });
     });
 
@@ -1859,7 +1888,7 @@ export async function receivePo(poId, receipt, staff) {
         at, by,
         action: !work.length && !receipt.close ? "Extra items received"
           : status === "part" ? "Partially received" : allIn ? "Received" : "Closed short",
-        note: [docketNo && `Docket ${docketNo}`, summary].filter(Boolean).join(" · ").slice(0, 300),
+        note: [late && `Received ${late}`, docketNo && `Docket ${docketNo}`, summary].filter(Boolean).join(" · ").slice(0, 300),
       }),
     });
 
@@ -1868,7 +1897,13 @@ export async function receivePo(poId, receipt, staff) {
       docketNo, note: clip(receipt.note, 1000), docket, closed: !!receipt.close && !allIn,
       scanId: clip(receipt.scanId, 40),
       receivedBy: clip(receipt.receivedBy, 120), receivedByUid: clip(receipt.receivedByUid, 60),
-      receivedAt: typeof receipt.receivedAt === "string" ? receipt.receivedAt.slice(0, 30) : "",
+      receivedAt: (() => {
+        const at = typeof receipt.receivedAt === "string" ? receipt.receivedAt.slice(0, 30) : "";
+        if (!late) return at;
+        const d = at ? new Date(at) : null;
+        return d && !isNaN(d) && dayKey(d) === late ? at : `${late}T12:00:00`;
+      })(),
+      receivedDate: recDay,
       lines: [
         ...work.map((w) => ({
           key: w.line.key, productId: w.line.productId, name: w.line.name, arrived: w.arrived,
@@ -1883,9 +1918,18 @@ export async function receivePo(poId, receipt, staff) {
     });
 
     tx.set(doc(collection(db, "notify_outbox")), outboxDoc("stock.arrived", { receiptId: recRef.id, poId }, byUid));
-    result = { receiptId: recRef.id, status, number: po.number, requestIds: po.requestIds, extras: extraWork.length };
+    result = { receiptId: recRef.id, status, number: po.number, requestIds: po.requestIds, extras: extraWork.length, late,
+      // Received late: each batch put away, for correcting the opening counts done since
+      applied: late ? puts.flatMap((w, i) => w.splits.map((sp, k) => ({
+        saleId: `${recRef.id}:${i}:${k}`, productId: w.productId, date: late, loc: sp.loc,
+        rows: [{ batch: sp.batch, expiry: sp.expiry, place: sp.place || "", taken: sp.qty }],
+      }))) : [] };
   });
   pingNotify();
+  result.backdated = result.applied.length
+    ? await backdateCounts(result.applied, staff, { kind: "received" })
+      .catch((err) => { console.warn("Counts not corrected:", err); return { lines: 0, closed: 0, skipped: [], failed: 1 }; })
+    : { lines: 0, closed: 0, skipped: [], failed: 0 };
   return result;
 }
 
@@ -4105,6 +4149,8 @@ export const INV_OUTCOMES = {
     help: "Written off before the count, but recorded afterwards. Closed automatically when it was recorded." },
   "late-add": { label: "Added before the count", adjust: false, system: true,
     help: "Stock added before the count, but recorded afterwards. Closed automatically when it was recorded." },
+  "late-receive": { label: "Delivered before the count", adjust: false, system: true,
+    help: "Delivered before the count, but received in the portal afterwards. Closed automatically when it was received." },
    baseline: { label: "Starting stock set", adjust: false, system: true,
     help: "Closed when the starting stock was set from an opening count." },
 };
@@ -5317,6 +5363,13 @@ export async function backdateCounts(applied, staff, { kind = "sale", before = n
       fixed: "Corrected: added before the count, recorded later", closed: "Closed: added before the count, recorded later",
       what: "added before the count", count: "Corrected for stock added after the count",
     },
+    // A delivery received in the portal after the count, but on the shelf before it: digital goes up
+    received: {
+      outcome: "late-receive", add: true, line: "Delivered before the count; received later",
+      inv: "It was delivered before the count, but received in the portal afterwards. Stock wasn't changed.",
+      fixed: "Corrected: delivered before the count, received later", closed: "Closed: delivered before the count, received later",
+      what: "delivered before the count", count: "Corrected for a delivery received after the count",
+    },
     // Returns put stock back, so the count's digital goes UP instead of down
     return: {
       outcome: "late-return", line: "Returned before the count; recorded later", add: true,
@@ -6269,6 +6322,7 @@ export async function rebuildPlan({ fromKey, products, allProducts, counted, pos
     const r = d.data() || {};
     if (String(r.receivedAt || "").slice(0, 10) < fromKey) return;
     const po = pos.find((x) => x.id === r.poId);
+    if (po && !po.historical) return;   // undone: it's been received properly since
     (Array.isArray(r.lines) ? r.lines : []).forEach((l) => {
       if (!want.has(l.productId)) return;
       const line = po ? po.lines.find((x) => x.key === l.key) : null;
@@ -6470,6 +6524,7 @@ export async function productLedger({ product, fromKey, start = null, invoiceRow
     const k = String(r.receivedAt || "").slice(0, 10);
     if (!KEY_RE.test(k) || k < fromKey) return;
     const po = pos.find((x) => x.id === r.poId);
+    if (po && !po.historical) return;   // undone: it's been received properly since
     (Array.isArray(r.lines) ? r.lines : []).forEach((l) => {
       if (l.productId !== pid) return;
       const line = po ? po.lines.find((x) => x.key === l.key) : null;

@@ -16676,3 +16676,7 @@ body:not(.scan-app) .dkx-doc { top: calc(var(--topbar-h) + var(--recbar-h, 0px) 
 .inv-lg-table tr.is-jump td{box-shadow:inset 0 2px 0 #f59e0b}
 .inv-lg-chg{display:block;font-size:11px;font-weight:600;color:#92400e}
 .inv-lg-table tfoot td{position:sticky;bottom:0;font-weight:600;background:#f8fafc;border-top:2px solid #cbd5e1}
+
+/* Receive delivery: Date received */
+.rcv-date input{max-width:200px}
+.rcv-date .is-late{color:#92400e;font-weight:600}

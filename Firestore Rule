@@ -463,7 +463,7 @@ service cloud.firestore {
                'digital', 'variance', 'recount', 'status', 'outcome', 'outcomeNote', 'applied',
                'closedAt', 'closedBy', 'closedByUid', 'events', 'updatedAt'])
           && (request.resource.data.status == resource.data.status
-            || (request.resource.data.status == 'closed' && request.resource.data.outcome in ['late-invoice', 'late-record', 'late-return'])));
+            || (request.resource.data.status == 'closed' && request.resource.data.outcome in ['late-invoice', 'late-record', 'late-return', 'late-receive'])));
       allow delete: if false;
     }
 
