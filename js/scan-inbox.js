@@ -111,6 +111,7 @@ export async function mountScanInbox(container, { param = "", staff = null } = {
   function headLine(d) {
     if (!d) return "";
     if (!d.on) return '<span class="si-live is-off"></span>Not switched on yet';
+    if (d.watcher === false) return '<span class="si-live is-warn"></span>The every-minute check isn\'t running, so new scans aren\'t being read';
     const last = d.lastCheck ? fmtTime(d.lastCheck) : "";
     if (d.open && (!d.lastCheck || Date.now() - Date.parse(d.lastCheck) > 5 * 60000)) {
       return `<span class="si-live is-warn"></span>${last ? `Hasn't checked the scan folder since ${esc(last)}` : "Hasn't checked the scan folder yet"}`;
@@ -143,6 +144,15 @@ export async function mountScanInbox(container, { param = "", staff = null } = {
       ${st.error ? `<div class="si-note is-bad">${esc(st.error)}</div>` : ""}
       ${d && d.lastError && (canFile || admin) ? `<div class="si-note is-warn">The last check stopped with a problem: ${esc(d.lastError.split("|")[1] || d.lastError)}. ${
         admin ? "Apps Script → Executions has the details." : "Let an Admin know."}</div>` : ""}
+      ${(() => {
+        if (d && d.watcher === false && (canFile || admin)) {
+          return `<div class="si-note is-warn">New scans aren't being read: the every-minute check isn't installed. ${
+            admin ? "In Apps Script, run <strong>installScanInbox</strong> once." : "Let an Admin know."}</div>`;
+        }
+        const stuck = ((d && d.items) || []).filter((x) => x.status === "reading" && !x.error && Date.now() - Date.parse(x.created) > 15 * 60000).length;
+        return stuck && (canFile || admin) ? `<div class="si-note is-warn">${plural(stuck, "scan")} ${stuck === 1 ? "has" : "have"} been waiting more than 15 minutes to be read. ${
+          admin ? "Check Apps Script → Executions." : "Let an Admin know."}</div>` : "";
+      })()}
       ${d && !d.on ? `<div class="si-off"><strong>ScanSnap isn't switched on yet.</strong>
         <span>Once it is, every sheet scanned on the ScanSnap scanner is read and filed here by itself. Scans from before then stay in Paper records.</span>
         ${admin ? '<button type="button" class="si-primary" data-act="settings">Switch it on</button>' : "<span>Ask an Admin to switch it on.</span>"}</div>` : ""}
@@ -210,8 +220,10 @@ export async function mountScanInbox(container, { param = "", staff = null } = {
     if (reading) {
       title = '<span class="si-muted">Reading the scan…</span>';
       const wait = it.nextTryAt > Date.now();
-      subline = it.error ? `<span class="si-bad">${esc(it.error)}</span>${wait ? ` · tries again at ${esc(fmtTime(it.nextTryAt))}` : ""}` : "Usually about a minute";
-      right = '<span class="si-pill is-mut"><span class="si-spin"></span>Reading</span>';
+      const late = !it.error && Date.now() - Date.parse(it.created) > 15 * 60000;
+      subline = it.error ? `<span class="si-bad">${esc(it.error)}</span>${wait ? ` · tries again at ${esc(fmtTime(it.nextTryAt))}` : ""}`
+        : late ? `<span class="si-warn">Waiting since ${esc(fmtTime(it.created))}. This is taking longer than it should.</span>` : "Usually about a minute";
+      right = late ? '<span class="si-pill is-warn">Stuck</span>' : '<span class="si-pill is-mut"><span class="si-spin"></span>Reading</span>';
     } else if (it.status === "needs") {
       title = name ? `“${esc(name)}”` : '<span class="si-muted">No name read</span>';
       subline = `${esc(it.kindName || "Scan")} · <span class="si-warn">${esc(it.reasonText)}${it.reason === "unread" && it.error ? `: ${esc(it.error)}` : ""}</span>${
