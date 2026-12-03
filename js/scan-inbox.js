@@ -92,8 +92,11 @@ export async function mountScanInbox(container, { param = "", staff = null } = {
     } catch (err) {
       console.error("Scan Inbox not loaded:", err);
       if (!root.isConnected) return;
-      st.error = err && /FORBIDDEN/.test(String(err.message || err)) ? "Ask an Admin to tick a ScanSnap box for you in Staff."
-        : "Couldn't load ScanSnap. Check your connection.";
+      const code = String((err && (err.code || err.message)) || "");
+      st.error = /FORBIDDEN/.test(code) ? "Ask an Admin to tick a ScanSnap box for you in Staff."
+        : /UNAUTHORIZED/.test(code) ? "Your session has expired. Log out and back in."
+        : /INVALID_PIN/.test(code) ? "The live Apps Script doesn't recognise ScanSnap. An Admin needs to deploy a new version."
+        : `Couldn't load ScanSnap${code && !/^Couldn't/.test(code) ? ` (${code})` : ""}. Check your connection, or let an Admin know.`;
       render();
     }
   }
@@ -205,7 +208,7 @@ export async function mountScanInbox(container, { param = "", staff = null } = {
       right = '<span class="si-pill is-mut"><span class="si-spin"></span>Reading</span>';
     } else if (it.status === "needs") {
       title = name ? `“${esc(name)}”` : '<span class="si-muted">No name read</span>';
-      subline = `${esc(it.kindName || "Scan")} · <span class="si-warn">${esc(it.reasonText)}</span>${
+      subline = `${esc(it.kindName || "Scan")} · <span class="si-warn">${esc(it.reasonText)}${it.reason === "unread" && it.error ? `: ${esc(it.error)}` : ""}</span>${
         st.tab !== "mine" && it.assignedToName ? ` · with ${esc(first(it.assignedToName))}` : ""}${it.help ? ' · <span class="si-warn">help asked</span>' : ""}`;
       right = canFile ? '<span class="si-btn">File it</span>' : '<span class="si-pill is-warn">Needs filing</span>';
     } else if (it.status === "filed") {
@@ -496,6 +499,7 @@ function openScan(it, { canFile, onDone, types = [] }) {
 
   function sideHtml() {
     const reason = it.status === "needs" ? `<div class="si-banner is-warn">${IC.alert}<div><strong>${esc(it.reasonText || "Needs filing")}</strong>
+        ${it.reason === "unread" && it.error ? `<span>${esc(it.error)}</span>` : ""}
         ${it.help ? `<span>Help asked: “${esc(it.help)}”</span>` : ""}${it.assignedToName ? `<span>With ${esc(it.assignedToName)}</span>` : ""}</div></div>` : "";
     const readBox = `<details class="si-read" ${it.status === "needs" ? "open" : ""}><summary>What the portal read</summary>${readHtml(it.read)}</details>`;
     const hist = (it.history || []).length ? `<details class="si-read"><summary>History</summary><ul class="si-ul">${it.history.slice().reverse().map((h) =>
