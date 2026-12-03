@@ -486,6 +486,7 @@ export function mountInventory(container, { param = "", staff = null } = {}) {
     counts: [], invs: [], lastCounts: new Map(), open: [], bases: new Map(),
     quick: false, qv: new Map(),   // Stock → Update digital count: on/off, and what's been typed ("productId|loc" → "12")
     dockets: null,   // Purchase orders: scanned dockets not yet received (loaded when the tab opens)
+    poq: "", posup: "", poper: "all",   // Purchase orders: search, supplier and when it was ordered
     places: [], placesDraft: null,   // Inventory → Places: saved, and being changed
     levels: {}, flags: [],           // Room top-ups: each product's level per place, and rooms found empty on treatment records
     ru: { range: 7, place: "", who: "", dbl: false, data: null },   // Room usage: days shown, filters, and what was loaded
@@ -5797,45 +5798,171 @@ export function mountInventory(container, { param = "", staff = null } = {}) {
   }
 
   /* ---------- Purchase orders ---------- */
+  const PO_PERIODS = [["all", "Any time"], ["7", "Last 7 days"], ["30", "Last 30 days"], ["month", "This month"], ["last", "Last month"]];
+  // The order dates a period covers ("" = no limit)
+  function poRange(k) {
+    const now = new Date();
+    if (k === "7" || k === "30") return [dayKey(new Date(Date.now() - (Number(k) - 1) * 864e5)), ""];
+    if (k === "month") return [dayKey(new Date(now.getFullYear(), now.getMonth(), 1)), ""];
+    if (k === "last") return [dayKey(new Date(now.getFullYear(), now.getMonth() - 1, 1)), dayKey(new Date(now.getFullYear(), now.getMonth(), 0))];
+    return ["", ""];
+  }
+  const poWords = () => st.poq.trim().toLowerCase().split(/\s+/).filter(Boolean);
+  // Everything a search can find an order by
+  const poText = (po) => [po.number, po.supplier.name, po.createdBy, po.sentBy, po.internalNote,
+    ...po.requestIds.map((id) => reqNumber({ id })), ...po.lines.map((l) => `${l.name} ${l.supplierCode}`)].join(" ").toLowerCase();
+  // The search, supplier and period (not the status)
+  function poMatch(po, words) {
+    const [from, to] = poRange(st.poper);
+    return (!st.posup || po.supplierId === st.posup)
+      && (!from || (po.orderDate || "") >= from) && (!to || (po.orderDate || "") <= to)
+      && (!words.length || words.every((w) => poText(po).includes(w)));
+  }
+  // Text with the searched words highlighted
+  function markText(t, words) {
+    const s = String(t ?? "");
+    if (!words.length) return esc(s);
+    const re = new RegExp(words.map((w) => w.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|"), "gi");
+    let out = "", at = 0;
+    s.replace(re, (m, i) => { out += `${esc(s.slice(at, i))}<mark>${esc(m)}</mark>`; at = i + m.length; return m; });
+    return out + esc(s.slice(at));
+  }
+  const poDocketSet = () => new Set((st.dockets || []).map((d) => d.poId).filter(Boolean));
+
   function renderOrders() {
     // Orders with a docket linked but not yet received (loaded once, then the list is drawn again)
     if (st.dockets === null) {
       st.dockets = [];
       listWaitingDockets()
-        .then((list) => { st.dockets = list; if (root.isConnected && tab === "orders") renderOrders(); })
+        .then((list) => { st.dockets = list; if (root.isConnected && tab === "orders") drawPoList(); })
         .catch((err) => console.warn("Scanned dockets not loaded:", err));
     }
-    const dkLinked = new Set(st.dockets.map((d) => d.poId).filter(Boolean));
-    const n = (s) => st.pos.filter((p) => p.status === s).length;
-    const segF = (name, items, cur, key) => seg(name, items, cur).replace(new RegExp(`name="${name}"`, "g"), `name="${name}" data-f="${key}"`);
-    const f = st.poFilter;
-    const rows = st.pos.filter((p) => f === "all" || p.status === f);
+    const sups = st.suppliers.filter((s) => st.pos.some((po) => po.supplierId === s.id));
     body.innerHTML = `
       <div class="inv-tools">
-        ${segF("po-f", [["sent", "Waiting for delivery", n("sent")], ["part", "Partially received", n("part")],
-          ["received", "Received"], ["cancelled", "Cancelled"], ["all", "All"], ["draft", "Drafts", n("draft")]], f, "poFilter")}
+        <div data-role="poseg"></div>
         <span class="inv-spacer"></span>
         ${canMove ? '<button type="button" class="btn-primary" data-act="new-po">+ New purchase order</button>' : ""}
       </div>
-      ${rows.length ? `<div class="po-list">${rows.map((po) => {
-        const bits = [
-          `Ordered ${niceDate(po.orderDate)}`,
-          po.historical ? `received ${niceDate(po.receivedDate)} (before the portal)`
-            : po.sentDate ? `sent ${niceDate(po.sentDate)}`
-            : po.sentAt ? `sent ${when(po.sentAt)}` : "",
-          `${po.lines.length} item${po.lines.length === 1 ? "" : "s"}`,
-          po.requestIds.length && `${po.requestIds.length} request${po.requestIds.length === 1 ? "" : "s"}`,
-          po.createdBy && `by ${po.createdBy}`,
-        ].filter(Boolean);
-        return `<a class="po-row" href="#/inventory/po/${encodeURIComponent(po.id)}">
-          <span class="inv-name"><strong>${esc(po.number)} · ${esc(po.supplier.name)}</strong><small>${esc(bits.join(" · "))}</small></span>
-          <span class="rq-status is-${dkLinked.has(po.id) && ["sent", "part"].includes(po.status) ? "dk" : po.status}">${
-            esc(deliveryStatus(po, dkLinked.has(po.id)))}</span>
-          </a>`;
-      }).join("")}</div>`
-        : `<div class="tm-empty">${f === "draft" ? "No drafts. Create one from Requests → By supplier, or with + New purchase order." : "Nothing here."}</div>`}`;
+      <div class="po-find">
+        <label class="ib-search po-find-q">${SEARCH}<input type="search" data-f="poq" value="${esc(st.poq)}"
+          placeholder="Search PO number, supplier, product or code" aria-label="Search purchase orders" autocomplete="off" /></label>
+        <select class="fb-select" data-f="posup" aria-label="Supplier"><option value="">All suppliers</option>${sups.map((s) =>
+          `<option value="${esc(s.id)}"${s.id === st.posup ? " selected" : ""}>${esc(s.name)}</option>`).join("")}</select>
+        <select class="fb-select" data-f="poper" aria-label="Ordered">${PO_PERIODS.map(([v, l]) =>
+          `<option value="${v}"${v === st.poper ? " selected" : ""}>${esc(l)}</option>`).join("")}</select>
+        <span class="muted po-find-n" data-role="pocount"></span>
+        <button type="button" class="rc-link" data-act="po-clear" hidden>Clear</button>
+      </div>
+      <div data-role="polist"></div>`;
+    drawPoList();
   }
 
+  function drawPoList() {
+    const box = body.querySelector('[data-role="polist"]');
+    if (!box) return;
+    hidePoPeek();
+    const words = poWords();
+    const dk = poDocketSet();
+    const base = st.pos.filter((po) => poMatch(po, words));
+    const f = st.poFilter;
+    const rows = base.filter((po) => f === "all" || po.status === f);
+
+    // The status pills, counted with the search and filters
+    const n = (s) => base.filter((p) => p.status === s).length;
+    const segBox = body.querySelector('[data-role="poseg"]');
+    if (segBox) {
+      segBox.innerHTML = seg("po-f", [["sent", "Waiting for delivery", n("sent")], ["part", "Partially received", n("part")],
+        ["received", "Received", n("received")], ["cancelled", "Cancelled", n("cancelled")], ["all", "All", base.length],
+        ["draft", "Drafts", n("draft")]], f).replace(/name="po-f"/g, 'name="po-f" data-f="poFilter"');
+    }
+    const filtered = !!(words.length || st.posup || st.poper !== "all");
+    const cnt = body.querySelector('[data-role="pocount"]');
+    if (cnt) cnt.textContent = filtered ? `Showing ${rows.length} of ${st.pos.filter((po) => f === "all" || po.status === f).length}` : "";
+    const clr = body.querySelector('[data-act="po-clear"]');
+    if (clr) clr.hidden = !filtered;
+
+    // Under each order: its first items (the ones that match the search, when searching for a product)
+    const itemsLine = (po) => {
+      const hit = words.length ? po.lines.filter((l) => words.some((w) => `${l.name} ${l.supplierCode}`.toLowerCase().includes(w))) : [];
+      const list = hit.length ? hit : po.lines;
+      if (!list.length) return "";
+      return `<span class="po-items">${hit.length ? "<em>Has</em>" : ""}${list.slice(0, 3).map((l) =>
+        `${markText(l.name, words)} <b>× ${l.qty}</b>`).join(" · ")}${list.length > 3 ? ` <b>+${list.length - 3} more</b>` : ""}</span>`;
+    };
+
+    box.innerHTML = rows.length ? `<div class="po-list">${rows.map((po) => {
+      const arrived = po.lines.reduce((a, l) => a + Math.min(l.received, l.qty), 0);
+      const ordered = po.lines.reduce((a, l) => a + l.qty, 0);
+      const bits = [
+        `Ordered ${niceDate(po.orderDate)}`,
+        po.historical ? `received ${niceDate(po.receivedDate)} (before the portal)`
+          : po.sentDate ? `sent ${niceDate(po.sentDate)}`
+          : po.sentAt ? `sent ${when(po.sentAt)}` : "",
+        po.status === "part" ? `${arrived} of ${ordered} arrived` : `${po.lines.length} item${po.lines.length === 1 ? "" : "s"}`,
+        po.requestIds.length && `${po.requestIds.length} request${po.requestIds.length === 1 ? "" : "s"}`,
+        po.createdBy && `by ${po.createdBy}`,
+      ].filter(Boolean);
+      const linked = dk.has(po.id) && ["sent", "part"].includes(po.status);
+      return `<a class="po-row" href="#/inventory/po/${encodeURIComponent(po.id)}" data-poid="${esc(po.id)}">
+        <span class="inv-name"><strong>${markText(`${po.number} · ${po.supplier.name}`, words)}</strong>
+          <small>${esc(bits.join(" · "))}</small>${itemsLine(po)}</span>
+        <span class="rq-status is-${linked ? "dk" : po.status}">${esc(deliveryStatus(po, dk.has(po.id)))}</span>
+        </a>`;
+    }).join("")}</div>`
+      : `<div class="tm-empty">${filtered
+        ? 'No purchase orders match.<div class="tm-empty-act"><button type="button" class="ff-btn" data-act="po-clear">Clear search and filters</button></div>'
+        : f === "draft" ? "No drafts. Create one from Requests → By supplier, or with + New purchase order." : "Nothing here."}</div>`;
+  }
+
+  // Hovering an order (screens with a mouse): a card with every item, next to the pointer
+  let poPeekEl = null, poPeekTimer = null;
+  function hidePoPeek() {
+    clearTimeout(poPeekTimer);
+    if (poPeekEl) { poPeekEl.remove(); poPeekEl = null; }
+  }
+  function poPeekHtml(po, linked) {
+    const t = poTotals(po);
+    const got = (l) => Math.min(l.received, l.qty);
+    const showGot = !["draft", "cancelled"].includes(po.status);
+    const MAX = 12;
+    const foot = [
+      t.subtotal ? `<span>Total <b>${esc(money(t.total))}</b>${t.missing ? " (some prices missing)" : ""}</span>` : "",
+      po.expectedDate ? `<span>Needed by <b>${esc(niceDate(po.expectedDate))}</b></span>` : "",
+      (po.extras || []).length ? `<span>${po.extras.length} extra item${po.extras.length === 1 ? "" : "s"} received</span>` : "",
+      po.internalNote ? `<span>Note: ${esc(po.internalNote.length > 90 ? `${po.internalNote.slice(0, 90)}…` : po.internalNote)}</span>` : "",
+    ].filter(Boolean);
+    return `<div class="po-peek-h"><div><strong>${esc(po.number)}</strong><small>${esc(po.supplier.name || "No supplier")}</small></div>
+        <span class="rq-status is-${linked && ["sent", "part"].includes(po.status) ? "dk" : po.status}">${esc(deliveryStatus(po, linked))}</span></div>
+      ${po.lines.length ? `<table class="po-peek-t"><thead><tr><th>Item</th><th>Qty</th><th>For</th>${showGot ? "<th>Arrived</th>" : ""}</tr></thead><tbody>
+        ${po.lines.slice(0, MAX).map((l) => `<tr>
+          <td><span class="po-peek-name">${esc(l.name || "Unnamed item")}</span>${l.supplierCode ? `<small>Code ${esc(l.supplierCode)}</small>` : ""}</td>
+          <td>${esc(plural(l.qty, l.orderUnit))}${l.packSize > 1 ? `<small>${esc(plural(l.qty * l.packSize, l.stockUnit))}</small>` : ""}</td>
+          <td>${esc(locLabel(l.loc))}</td>
+          ${showGot ? `<td><span class="po-peek-bar${got(l) >= l.qty ? " is-done" : ""}"><i style="width:${Math.round((got(l) / Math.max(1, l.qty)) * 100)}%"></i></span>
+            <small>${got(l)} of ${l.qty}</small></td>` : ""}</tr>`).join("")}
+        </tbody></table>` : '<p class="po-peek-more">No items yet.</p>'}
+      ${po.lines.length > MAX ? `<p class="po-peek-more">+${po.lines.length - MAX} more item${po.lines.length - MAX === 1 ? "" : "s"}. Open the order to see them all.</p>` : ""}
+      ${foot.length ? `<div class="po-peek-f">${foot.join("")}</div>` : ""}`;
+  }
+  function showPoPeek(row, mouseX) {
+    const po = st.pos.find((p) => p.id === row.dataset.poid);
+    if (!po || !row.isConnected) return;
+    hidePoPeek();
+    const el = document.createElement("div");
+    el.className = "po-peek";
+    el.setAttribute("role", "tooltip");
+    el.innerHTML = poPeekHtml(po, poDocketSet().has(po.id));
+    document.body.appendChild(el);
+    const r = row.getBoundingClientRect();
+    const w = el.offsetWidth, h = el.offsetHeight;
+    const below = r.bottom + 8, above = r.top - h - 8;
+    el.style.left = `${Math.max(12, Math.min(mouseX - 40, window.innerWidth - w - 12))}px`;
+    el.style.top = `${below + h <= window.innerHeight - 8 ? below : above >= 8 ? above : Math.max(8, window.innerHeight - h - 8)}px`;
+    poPeekEl = el;
+    requestAnimationFrame(() => el.classList.add("is-on"));
+  }
+  
   function pickSupplier({ title, withLow = false }) {
     return new Promise((resolve) => {
       const act = st.suppliers.filter((s) => s.active);
@@ -6204,6 +6331,7 @@ export function mountInventory(container, { param = "", staff = null } = {}) {
     const mk = e.target.closest("[data-mkpo]");
     if (mk) { makePoFrom(mk.dataset.mkpo); return; }
     if (e.target.closest('[data-act="new-po"]')) { newPo(); return; }
+    if (e.target.closest('[data-act="po-clear"]')) { st.poq = ""; st.posup = ""; st.poper = "all"; renderOrders(); return; }
     // Requests: the ⋯ menu (any other click closes it), bulk, "Make a purchase order…", and opening a request up
     const rqMore = e.target.closest("[data-rqmore]");
     body.querySelectorAll(".rq2-acts .inv-pd-more").forEach((m) => { if (!rqMore || m !== rqMore.nextElementSibling) m.hidden = true; });
@@ -6316,7 +6444,7 @@ export function mountInventory(container, { param = "", staff = null } = {}) {
       renderRequests();
       return;
     }
-    if (k === "poFilter") { st.poFilter = t.value; renderOrders(); return; }
+    if (["poFilter", "poq", "posup", "poper"].includes(k)) { st[k] = t.value; drawPoList(); return; }
     if (k === "flagged" || k === "showInactive") st[k] = t.checked;
     else st[k] = t.value;
     if (k === "pquick") renderProducts();   // the category counts follow the quick filter
@@ -6339,6 +6467,36 @@ export function mountInventory(container, { param = "", staff = null } = {}) {
     if (next) { next.focus(); next.select(); }
     else { const save = body.querySelector('[data-act="quick-save"]'); if (save && !save.disabled) save.focus(); }
   });
+
+  // Purchase orders: resting the mouse on an order shows its items (screens with a mouse only)
+  let poHover = null, poMouseX = 0;
+  body.addEventListener("mousemove", (e) => { if (tab === "orders") poMouseX = e.clientX; });
+  body.addEventListener("mouseover", (e) => {
+    if (tab !== "orders" || !window.matchMedia("(hover: hover)").matches) return;
+    const row = e.target.closest && e.target.closest(".po-row[data-poid]");
+    if (!row || row === poHover) return;
+    poHover = row;
+    poMouseX = e.clientX;
+    clearTimeout(poPeekTimer);
+    poPeekTimer = setTimeout(() => { if (poHover === row) showPoPeek(row, poMouseX); }, 200);
+  });
+  body.addEventListener("mouseout", (e) => {
+    const row = e.target.closest && e.target.closest(".po-row[data-poid]");
+    if (!row || row.contains(e.relatedTarget)) return;
+    poHover = null;
+    hidePoPeek();
+  });
+  // Scrolling or leaving the page hides it (and once Inventory has closed, these stop listening)
+  const onPoAway = () => {
+    if (!root.isConnected) {
+      window.removeEventListener("scroll", onPoAway, true);
+      window.removeEventListener("hashchange", onPoAway);
+    }
+    poHover = null;
+    hidePoPeek();
+  };
+  window.addEventListener("scroll", onPoAway, true);
+  window.addEventListener("hashchange", onPoAway);
 
   load();
 }

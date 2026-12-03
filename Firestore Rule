@@ -1511,7 +1511,7 @@ match /inv_count_drafts/{id} {
     // Only the line amounts change (no lines added or removed), stamped with who did it.
     match /inv_sales/{id} {
       allow read: if isStaff();
-      allow create: if invUse() && request.resource.data.byUid == request.auth.uid
+      allow create: if invSell() && request.resource.data.byUid == request.auth.uid
         && request.resource.data.lines is list
         && request.resource.data.lines.size() > 0 && request.resource.data.lines.size() <= 40
         && request.resource.data.voided == false;
