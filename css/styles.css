@@ -16629,3 +16629,26 @@ body:not(.scan-app) .dkx-doc { top: calc(var(--topbar-h) + var(--recbar-h, 0px) 
 .oppx-words[open] summary::after { transform: rotate(180deg); }
 .oppx-words p { margin: 6px 0 0; padding: 8px 10px; border-radius: 8px; background: #f9fafb; font-size: 13px; line-height: 1.45; color: #374151; }
 .oppx-foot { margin-top: auto; padding-top: 12px; }
+
+/* Inventory → Room usage */
+.ru-day{margin-top:18px}
+.ru-day h4{display:flex;align-items:center;gap:8px;margin:0 0 8px;font-size:14px;color:#334155}
+.ru-day h4 em{font-style:normal;padding:1px 8px;border-radius:999px;background:#f1f5f9;color:#64748b;font-size:12px}
+.ru-cards{display:grid;grid-template-columns:repeat(auto-fill,minmax(340px,1fr));gap:12px}
+.ru-card{border:1px solid #e5e7eb;border-radius:16px;background:#fff;overflow:hidden}
+.ru-card-h{display:flex;align-items:center;gap:12px;padding:12px 14px;border-bottom:1px solid #f1f5f9}
+.ru-card-t{flex:1;min-width:0;display:flex;flex-direction:column}
+.ru-card-t small{color:#64748b;font-size:12.5px}
+.ru-photo{flex:none;width:56px;height:56px;border-radius:12px;overflow:hidden;border:1px solid #e5e7eb;background:#0b1414}
+.ru-photo img{display:block;width:100%;height:100%;object-fit:cover}
+.ru-lines{list-style:none;margin:0;padding:4px 0}
+.ru-line{display:flex;align-items:flex-start;gap:12px;padding:10px 14px}
+.ru-line + .ru-line{border-top:1px solid #f8fafc}
+.ru-line.is-dbl{background:#fef2f2}
+.ru-line.is-undone{opacity:.55}
+.ru-line.is-undone strong{text-decoration:line-through}
+.ru-qty{flex:none;min-width:76px;font-size:14px;font-weight:700;color:#0f766e}
+.ru-main{flex:1;min-width:0;display:flex;flex-direction:column;gap:4px}
+.ru-tags{display:flex;flex-wrap:wrap;gap:4px}
+.ru-why{font-size:12.5px;color:#b91c1c}
+@media (max-width:640px){.ru-cards{grid-template-columns:1fr}}

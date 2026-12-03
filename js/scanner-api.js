@@ -151,13 +151,13 @@ export async function readForQueue(kind, base64, products, rxProducts) {
 }
 
 /* ---------- Record usage: the products in a photo, and how many of each ---------- */
-// For now this uses the billing sheet reader's "in the photo" part, with every product sent (not only Retail).
+// Read with op "use" (Apps Script scanUse_), so staff without Scanner ticks can use it. Every product is sent.
 // → [{ productId ("" when it isn't on the list), count, text, conf }]
 export async function readConsumables(base64, products) {
   let res;
   try {
     res = await scanCall({
-      action: "scanner", op: "billing", mime: "image/jpeg", image: base64,
+      action: "scanner", op: "use", mime: "image/jpeg", image: base64,
       products: stableList(products).map((p) => ({ id: p.id, name: p.name, brand: p.brand || "" })),
     });
   } catch (err) {

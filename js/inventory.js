@@ -18,7 +18,7 @@ import {
 import { getPlaces, savePlaces, orderedPlaces, placeName, placedQty, newPlaceId, PLACE_KINDS, MAIN_SHELF,
   getTopUpLevels, saveTopUpLevels, topUpPlan, topUpFlags, topUpPlace,
   isMachineProduct, machineLeft, machinePlan, machineAlert,
-  PRODUCT_PHOTO_MAX, addProductPhoto, removeProductPhoto, moveProductPhoto } from "./inventory-api.js";
+  PRODUCT_PHOTO_MAX, addProductPhoto, removeProductPhoto, moveProductPhoto, listMovesBetween, listUsageBetween } from "./inventory-api.js";
 import { chooseVialDialog } from "./consumables-field.js";
 import { searchPatients } from "./task-runner.js";
 import { openSetKitDialog, openKitFromShelfDialog } from "./kit-admin.js";
@@ -65,6 +65,7 @@ const TAB_ICONS = {
 TAB_ICONS.dockets = '<path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6"/><path d="m9 15 2 2 4-4"/>';
 TAB_ICONS.places = '<path d="M20 10c0 6-8 12-8 12s-8-6-8-12a8 8 0 0 1 16 0z"/><circle cx="12" cy="10" r="3"/>';
 TAB_ICONS.topups = '<path d="M3 21h18"/><path d="M6 21V4a1 1 0 0 1 1-1h10a1 1 0 0 1 1 1v17"/><path d="M12 15V8"/><path d="m9 11 3-3 3 3"/>';
+TAB_ICONS.roomuse = '<path d="M9 5H7a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V7a2 2 0 0 0-2-2h-2"/><rect x="9" y="3" width="6" height="4" rx="1"/><path d="m9 14 2 2 4-4"/>';
 // Inventory → Places: one icon per kind of place
 const PL_SVG = {
   room: '<path d="M3 21h18"/><path d="M6 21V4a1 1 0 0 1 1-1h10a1 1 0 0 1 1 1v17"/><path d="M14 12h.01"/>',
@@ -77,7 +78,7 @@ let PLACE_NAMES = new Map();
 const tabIcon = (k) => (TAB_ICONS[k]
   ? `<svg class="inv-tab-ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${TAB_ICONS[k]}</svg>`
   : "");
-const TABS = [["stock", "Stock"], ["topups", "Room top-ups"], ["kits", "Kits"], ["investigations", "Investigations"], ["billing", "Billing check"], ["requests", "Requests"],
+const TABS = [["stock", "Stock"], ["topups", "Room top-ups"], ["roomuse", "Room usage"], ["kits", "Kits"], ["investigations", "Investigations"], ["billing", "Billing check"], ["requests", "Requests"],
   ["receive", "Pending delivery"], ["dockets", "Dockets"], ["orders", "Purchase orders"], ["products", "Products"], ["places", "Places"], ["services", "Service links"],
   ["suppliers", "Suppliers"], ["activity", "Activity"], ["notifications", "Notifications"]];
 const niceDate = (key) => {
@@ -423,7 +424,7 @@ export function mountInventory(container, { param = "", staff = null } = {}) {
   const showInv = canMove || can("inventory.count") || can("menu.reports");
   const TAB_OK = {
     stock: canView, kits: showKits, investigations: showInv, billing: showInv, requests: canRequest || canMove, receive: canReceive,
-    orders: canMove, dockets: canView || canReceive, products: canView, places: canView, topups: canPlaceMove, services: canManage, suppliers: canView, activity: canView, notifications: canManage,
+    orders: canMove, dockets: canView || canReceive, products: canView, places: canView, topups: canPlaceMove, roomuse: canView, services: canManage, suppliers: canView, activity: canView, notifications: canManage,
   };
   const tabs = TABS.filter(([k]) => TAB_OK[k]);
   const noAccess = () => {
@@ -487,6 +488,7 @@ export function mountInventory(container, { param = "", staff = null } = {}) {
     dockets: null,   // Purchase orders: scanned dockets not yet received (loaded when the tab opens)
     places: [], placesDraft: null,   // Inventory → Places: saved, and being changed
     levels: {}, flags: [],           // Room top-ups: each product's level per place, and rooms found empty on treatment records
+    ru: { range: 7, place: "", who: "", dbl: false, data: null },   // Room usage: days shown, filters, and what was loaded
   };
   const supplierOf = (id) => st.suppliers.find((s) => s.id === id) || null;
   // "Merz Aesthetics / Medical Supplies Co" (main first)
@@ -591,6 +593,7 @@ export function mountInventory(container, { param = "", staff = null } = {}) {
     else if (tab === "products") renderProducts();
     else if (tab === "places") renderPlaces();
     else if (tab === "topups") renderTopups();
+    else if (tab === "roomuse") renderRoomUse();
     else if (tab === "suppliers") renderSuppliers();
     else if (tab === "notifications") {
       if (canManage) renderNotifications(body, { staff });
@@ -2417,6 +2420,200 @@ export function mountInventory(container, { param = "", staff = null } = {}) {
       showToast(errText(err, "Couldn't save. Try again."));
       if (btn.isConnected) { btn.disabled = false; btn.textContent = "Move 1 spare in"; }
     }
+  }
+
+  /* ---------- Room usage: everything recorded with Record usage, by room and day ---------- */
+  const RU_RANGES = [["1", "Today"], ["7", "Last 7 days"], ["30", "Last 30 days"]];
+  const ruTime = (d) => (d ? d.toLocaleTimeString("en-AU", { hour: "numeric", minute: "2-digit" }) : "");
+  const ruDay = (k) => {
+    if (k === dayKey()) return "Today";
+    if (k === dayKey(new Date(Date.now() - 864e5))) return "Yesterday";
+    const [y, m, d] = k.split("-").map(Number);
+    return new Date(y, m - 1, d).toLocaleDateString("en-AU", { weekday: "long", day: "numeric", month: "short" });
+  };
+  const ruPlace = (m) => m.placeName || placeName(st.places, m.place);
+
+  async function renderRoomUse() {
+    body.innerHTML = '<div class="skeleton" style="height:320px;border-radius:14px"></div>';
+    const from = new Date();
+    from.setHours(0, 0, 0, 0);
+    from.setDate(from.getDate() - (st.ru.range - 1));
+    const to = new Date(Date.now() + 60000);
+    try {
+      const [moves, usage] = await Promise.all([
+        listMovesBetween(from, to, ["room-use", "undo"]),
+        listUsageBetween(from, to).catch((err) => { console.warn("Treatment records not loaded:", err); return null; }),
+      ]);
+      const undone = new Set(moves.filter((m) => m.type === "undo").map((m) => String(m.undoOf || "")));
+      st.ru.data = { usage, list: moves.filter((m) => m.type === "room-use" && m.at).map((m) => ({ ...m, undone: undone.has(m.id) })) };
+      if (root.isConnected && tab === "roomuse") drawRoomUse();
+    } catch (err) {
+      console.error("Room usage failed:", err);
+      if (root.isConnected) body.innerHTML = `<div class="tm-empty is-error">${esc(errText(err, "Couldn't load room usage. Try again."))}</div>`;
+    }
+  }
+
+  // Possible double (only entries that came off stock): the same product is on a treatment record that day and staff
+  // weren't asked about it, or it was recorded in the same room within 2 hours. → Map(move id → why)
+  function ruDoubles({ list, usage }) {
+    const out = new Map();
+    const live = list.filter((m) => !m.undone && m.deducted !== false);
+    if (usage) {
+      const used = new Map();   // "day|productId" → { n, places }
+      usage.forEach((u) => {
+        const day = /^\d{4}-\d{2}-\d{2}$/.test(u.recordDate || "") ? u.recordDate : u.at ? dayKey(u.at) : "";
+        (u.lines || []).forEach((l) => {
+          if (!(Number(l.total) > 0)) return;
+          const k = `${day}|${l.productId}`;
+          const x = used.get(k) || { n: 0, places: new Set() };
+          x.n++;
+          if (l.wantPlace) x.places.add(l.wantPlace);
+          (l.rows || []).forEach((r) => { if (r.place) x.places.add(r.place); });
+          used.set(k, x);
+        });
+      });
+      live.forEach((m) => {
+        if (Number(m.treated) > 0) return;   // staff were asked, and said it's extra
+        const x = used.get(`${dayKey(m.at)}|${m.productId}`);
+        if (x) out.set(m.id, `Also on ${plural(x.n, "treatment record")} that day${x.places.has(m.place) ? " in this room" : ""}`);
+      });
+    }
+    live.forEach((m) => {
+      if (out.has(m.id)) return;
+      const twin = live.find((o) => o.id !== m.id && o.productId === m.productId && o.place === m.place
+        && Math.abs(o.at - m.at) < 2 * 3600e3);
+      if (twin) out.set(m.id, `Also recorded at ${ruTime(twin.at)}${twin.by ? ` by ${twin.by}` : ""}`);
+    });
+    return out;
+  }
+
+  function drawRoomUse() {
+    const d = st.ru.data;
+    if (!d) return;
+    const dbl = ruDoubles(d);
+    const live = d.list.filter((m) => !m.undone);
+    const ids = [...new Set(d.list.map((m) => m.place))];
+    const rooms = [
+      ...orderedPlaces(st.places.filter((x) => ids.includes(x.id))).map((x) => [x.id, x.name]),
+      ...ids.filter((id) => !st.places.some((x) => x.id === id)).map((id) => [id, ruPlace(d.list.find((m) => m.place === id))]),
+    ];
+    const people = [...new Set(d.list.map((m) => m.by).filter(Boolean))].sort((a, b) => a.localeCompare(b, "en-AU"));
+    const rows = d.list.filter((m) => (!st.ru.place || m.place === st.ru.place) && (!st.ru.who || m.by === st.ru.who)
+      && (!st.ru.dbl || dbl.has(m.id)));
+    const taken = live.filter((m) => m.deducted !== false)
+      .reduce((a, m) => a + Math.max(0, (Number(m.qty) || 0) - (Number(m.short) || 0)), 0);
+    const stat = (n, label, tone = "") => `<div class="tu-stat${n && tone ? ` is-${tone}` : ""}"><b>${n}</b><span>${esc(label)}</span></div>`;
+
+    // By day, then each save (same place and person, within 3 minutes) as one card
+    const days = [];
+    rows.forEach((m) => {
+      const k = dayKey(m.at);
+      let day = days[days.length - 1];
+      if (!day || day.key !== k) { day = { key: k, cards: [] }; days.push(day); }
+      const c = day.cards[day.cards.length - 1];
+      const prev = c && c.moves[c.moves.length - 1];
+      if (prev && prev.place === m.place && prev.byUid === m.byUid && Math.abs(prev.at - m.at) < 3 * 60e3) c.moves.push(m);
+      else day.cards.push({ moves: [m] });
+    });
+
+    const line = (m) => {
+      const why = !m.undone && dbl.get(m.id);
+      const tags = [
+        m.undone && ["", "Undone"],
+        why && ["bad", "Possible double"],
+        m.deducted === false && ["info", "Logged only: same as a treatment record"],
+        m.deducted !== false && Number(m.treated) > 0 && ["info", "Extra: on top of the treatment record"],
+        Number(m.fromMain) > 0 && ["warn", `${m.fromMain} from the ${MAIN_SHELF}`],
+        Number(m.short) > 0 && ["warn", `${m.short} weren't in stock`],
+      ].filter(Boolean);
+      return `<li class="ru-line${m.undone ? " is-undone" : why ? " is-dbl" : ""}">
+        <span class="ru-qty">${esc(plural(m.qty, m.unit))}</span>
+        <span class="ru-main"><strong>${esc(m.productName || "")}</strong>
+          ${tags.length ? `<span class="ru-tags">${tags.map(([t, l]) => `<span class="inv-flag${t ? ` is-${t}` : ""}">${esc(l)}</span>`).join("")}</span>` : ""}
+          ${why ? `<small class="ru-why">${esc(why)}</small>` : ""}</span>
+        ${canManage && !m.undone ? `<button type="button" class="lh-btn is-quiet" data-ruundo="${esc(m.id)}">Undo</button>` : ""}
+      </li>`;
+    };
+    const card = (c) => {
+      const m = c.moves[0];
+      const pl = st.places.find((x) => x.id === m.place);
+      const kind = pl ? pl.kind : "room";
+      const photo = c.moves.map((x) => x.photo).find((p) => p && p.url);
+      return `<article class="ru-card">
+        <header class="ru-card-h">
+          <span class="tu-ic is-${kind}">${tuIcon(PL_SVG[kind] || PL_SVG.room)}</span>
+          <div class="ru-card-t"><strong>${esc(ruPlace(m))}</strong>
+            <small>${esc([ruTime(m.at), m.by].filter(Boolean).join(" · "))}</small></div>
+          ${photo ? `<a class="ru-photo" href="${esc(photo.url)}" target="_blank" rel="noopener" title="Open the photo">
+            <img src="${esc(photo.url)}" alt="Photo taken" loading="lazy" /></a>` : ""}
+        </header>
+        <ul class="ru-lines">${c.moves.map(line).join("")}</ul>
+      </article>`;
+    };
+
+    body.innerHTML = `
+      <div class="tu-hero"><h3>Room usage</h3>
+        <p class="muted">Everything recorded with <strong>Scanner → Record usage</strong>, newest first. <strong>Possible double</strong>
+          means the same product is also on a treatment record that day, or was recorded in the same room within 2 hours.
+          ${canManage ? "Undo puts it back where it came from." : ""}</p></div>
+      <div class="tu-stats">
+        ${stat(live.length, live.length === 1 ? "Entry" : "Entries")}
+        ${stat(taken, "Items taken off stock")}
+        ${stat(live.filter((m) => m.deducted === false).length, "Logged only")}
+        ${stat(dbl.size, dbl.size === 1 ? "Possible double" : "Possible doubles", "bad")}
+      </div>
+      <div class="inv-tools">
+        ${seg("ru-range", RU_RANGES, String(st.ru.range)).replace(/name="ru-range"/g, 'name="ru-range" data-ru="range"')}
+        <select class="fb-select" data-ru="place" aria-label="Room or machine"><option value="">All rooms and machines</option>${
+          rooms.map(([id, n]) => `<option value="${esc(id)}"${st.ru.place === id ? " selected" : ""}>${esc(n)}</option>`).join("")}</select>
+        <select class="fb-select" data-ru="who" aria-label="Recorded by"><option value="">Everyone</option>${
+          people.map((n) => `<option value="${esc(n)}"${st.ru.who === n ? " selected" : ""}>${esc(n)}</option>`).join("")}</select>
+        <label class="fe-check"><input type="checkbox" data-ru="dbl"${st.ru.dbl ? " checked" : ""} /> Possible doubles only</label>
+      </div>
+      ${d.usage ? "" : '<p class="inv-hint is-warn">Treatment records couldn\'t be loaded, so only entries recorded twice in a room are checked for doubles.</p>'}
+      ${days.length ? days.map((x) => `<section class="ru-day"><h4>${esc(ruDay(x.key))}
+          <em>${x.cards.reduce((a, c) => a + c.moves.length, 0)}</em></h4>
+          <div class="ru-cards">${x.cards.map(card).join("")}</div></section>`).join("")
+        : `<div class="tm-empty">${d.list.length ? "Nothing matches." : "Nothing recorded with Record usage in this period."}</div>`}`;
+  }
+
+  // Manage inventory: undo one entry. Stock goes back where it came from (logged only: just marked Undone).
+  function roomUndo(m) {
+    const dlg = openDialog("inv-dlg", `
+      <form class="lh-form" novalidate>
+        <div class="lh-dialog-head"><h3>Undo this room usage?</h3>
+          <p>${esc(plural(m.qty, m.unit))} · ${esc(m.productName || "")} in ${esc(ruPlace(m))} · ${esc(when(m.at))}${m.by ? ` by ${esc(m.by)}` : ""}.</p>
+          <p>${m.deducted === false ? "It was only logged, so stock doesn't change. It's marked Undone."
+            : "It goes back where it came from (the room, or the Main shelf), and it's marked Undone."}</p></div>
+        <label class="lh-field"><span class="lh-label">Why</span>
+          <input name="why" maxlength="300" placeholder="e.g. Recorded twice" /></label>
+        <p class="lh-error" role="alert" hidden></p>
+        <div class="lh-actions">
+          <button type="button" class="lh-btn is-quiet" data-act="cancel">Cancel</button>
+          <button type="submit" class="lh-btn is-primary">Undo room usage</button>
+        </div>
+      </form>`);
+    const form = dlg.querySelector("form");
+    const err = dlg.querySelector(".lh-error");
+    dlg.querySelector('[data-act="cancel"]').addEventListener("click", () => dlg.close());
+    form.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      err.hidden = true;
+      const btn = form.querySelector('[type="submit"]');
+      btn.disabled = true;
+      try {
+        await undoMove(m, form.elements.why.value, staff);
+        dlg.close();
+        showToast(m.deducted === false ? "Room usage undone." : "Room usage undone. It's back where it came from.");
+        load();
+      } catch (ex) {
+        console.error("Room usage undo failed:", ex);
+        err.textContent = errText(ex, "Couldn't undo it. Try again.");
+        err.hidden = false;
+        btn.disabled = false;
+      }
+    });
+    form.elements.why.focus();
   }
 
   /* ---------- Suppliers ---------- */
@@ -5905,6 +6102,12 @@ export function mountInventory(container, { param = "", staff = null } = {}) {
       return;
     }
     if (e.target.closest('[data-act="pp-clear"]')) { st.pq = ""; st.pcat = ""; st.psup = ""; st.pquick = ""; renderProducts(); return; }
+    const ruUndo = e.target.closest("[data-ruundo]");
+    if (ruUndo) {
+      const m = st.ru.data && st.ru.data.list.find((x) => x.id === ruUndo.dataset.ruundo);
+      if (m) roomUndo(m);
+      return;
+    }
     if (e.target.closest('[data-act="kit-from-shelf"]')) { openSetKit("", "shelf"); return; }
     if (e.target.closest('[data-act="set-kit"]')) { openSetKit(); return; }
     const kset = e.target.closest("[data-ktset]");
@@ -6006,6 +6209,9 @@ export function mountInventory(container, { param = "", staff = null } = {}) {
   body.addEventListener("input", (e) => {
     if (tab === "receive" || tab === "dockets") return;
     const t = e.target;
+    // Room usage: days shown (loads again), room, person, possible doubles only
+    if (t.dataset.ru === "range") { st.ru.range = Number(t.value) || 7; st.ru.data = null; renderRoomUse(); return; }
+    if (t.dataset.ru) { st.ru[t.dataset.ru] = t.type === "checkbox" ? t.checked : t.value; drawRoomUse(); return; }
     // Stock → Update digital count
     if (t.dataset.qc !== undefined) {
       const v = t.value.trim();

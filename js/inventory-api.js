@@ -156,7 +156,10 @@ export async function saveTopUpLevels(productId, levels, staff) {
 // left out once that room has been topped up with that product since. [{ place, productId, n, at }]
 export async function topUpFlags(days = 7) {
   const from = new Date(Date.now() - days * 864e5), to = new Date(Date.now() + 60000);
-  const [usage, moves] = await Promise.all([listUsageBetween(from, to), listMovesBetween(from, to, ["place-move", "room-use"]).catch(() => [])]);
+  const [usage, all] = await Promise.all([listUsageBetween(from, to), listMovesBetween(from, to, ["place-move", "room-use", "undo"]).catch(() => [])]);
+  // Room usage that was undone doesn't count
+  const undone = new Set(all.filter((m) => m.type === "undo").map((m) => String(m.undoOf || "")));
+  const moves = all.filter((m) => m.type !== "undo").map((m) => (undone.has(m.id) ? { ...m, undone: true } : m));
   const lastIn = new Map();
   moves.forEach((m) => (m.lines || []).forEach((l) => {
     if (!(Number(l.delta) > 0) || !l.place || !m.at) return;
@@ -251,6 +254,7 @@ export async function recordRoomUse(product, { place, placeName: pname = "", qty
     tx.set(mRef, {
       type: "room-use", productId: product.id, productName: String(pd.name || product.name), unit, lines,
       place, placeName: clip(pname, 60), qty: n, deducted: !!deduct, short: deduct ? left : 0, fromMain,
+      treated: Math.max(0, parseInt(treated, 10) || 0),   // on treatment records today when it was saved (staff were asked)
       reason: deduct ? "Used in a room" : "Logged only",
       note: clip([room, `${plural(n, unit)} used`,
         !deduct ? `Already on ${plural(treated, "treatment record")} today, so stock wasn't changed` : "",

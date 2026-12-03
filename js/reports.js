@@ -1196,10 +1196,31 @@ function useEvents(usage, byId) {
   }));
   return out;
 }
+// Products recorded with Record usage (Inventory → Room usage). Undone ones, and "Logged only" ones
+// (already on a treatment record, so counted above), are left out.
+function roomUseEvents(moves, undos, byId) {
+  const undone = new Set(undos.map((m) => String(m.undoOf || "")));
+  return moves.filter((m) => m.type === "room-use" && m.deducted !== false && !undone.has(m.id)).map((m) => {
+    const p = byId.get(m.productId);
+    const n = Number(m.qty) || 0;
+    const unit = (p && p.stockUnit) || m.unit || "item";
+    const room = m.placeName || m.place || "Room";
+    return {
+      at: m.at, productId: m.productId, productName: m.productName || (p && p.name) || "Product",
+      kit: false, dosed: false, shared: false, room: true,
+      amount: n, unit, plain: true, items: n, itemUnit: unit, waste: 0, wasteUnit: "", short: 0,
+      by: m.by || "", patient: `${room} · Record usage`, patientId: "",
+      detail: "Record usage", submissionId: "", usageId: "", corrected: false,
+      batch: [...new Set((m.lines || []).map((l) => l.batch).filter(Boolean))].join(", "),
+      value: mul(perItem(p), n),
+    };
+  }).filter((e) => e.amount > 0);
+}
+
 const useAmount = (e) => (e.shared
   ? `${plural(e.amount, "use")}${e.dose ? ` (${fmt(e.dose)} ${e.doseUnit})` : ""}${e.opened ? ` · opened ${plural(e.opened, e.itemUnit)}` : ""}`
   : e.dosed ? `${amt(e.amount, e.unit, false)} (${plural(+fmt(e.items), e.itemUnit)})` : amt(e.amount, e.unit, e.plain));
-const treatments = (ev) => new Set(ev.map((e) => e.submissionId || `${e.patientId}|${e.at && e.at.getTime()}`)).size;
+const treatments = (ev) => new Set(ev.filter((e) => !e.room).map((e) => e.submissionId || `${e.patientId}|${e.at && e.at.getTime()}`)).size;
 
 function mountUsage(body, staff) {
   const canCorrect = can("inventory.manage");
@@ -1209,8 +1230,14 @@ function mountUsage(body, staff) {
     findPlaceholder: "Filter: product, staff or patient",
     empty: "No products recorded on treatment forms in these dates.",
     async load(r) {
-      const [products, usage] = await Promise.all([listProducts(), listUsageBetween(r.from, r.to)]);
-      return useEvents(usage, new Map(products.map((p) => [p.id, p])))
+      const soon = new Date(Date.now() + 864e5);   // an Undo done after these dates still counts
+      const [products, usage, roomMoves, undos] = await Promise.all([
+        listProducts(), listUsageBetween(r.from, r.to),
+        listMovesBetween(r.from, r.to, ["room-use"]).catch(() => []),
+        listMovesBetween(r.from, soon, ["undo"]).catch(() => []),
+      ]);
+      const byId = new Map(products.map((p) => [p.id, p]));
+      return useEvents(usage, byId).concat(roomUseEvents(roomMoves, undos, byId))
         .sort((a, b) => (b.at ? b.at.getTime() : 0) - (a.at ? a.at.getTime() : 0));
     },
     searchText: (e) => [e.productName, e.by, e.patient, e.detail, e.batch].join(" "),
@@ -1242,7 +1269,7 @@ function mountUsage(body, staff) {
       <td>${esc(e.batch || "—")}</td><td>${esc(e.by || "—")}</td>
       <td>${e.submissionId ? `<a href="#/form-record/${encodeURIComponent(e.submissionId)}">${esc(e.patient || "Treatment record")}</a>` : esc(e.patient || "—")}</td>
       <td>${esc(moneyOrDash(e.value))}</td>
-      ${canCorrect ? `<td>${e.shared ? "" : `<button type="button" class="lh-btn" data-correct="${esc(e.usageId)}">Correct</button>`}</td>` : ""}</tr>`,
+      ${canCorrect ? `<td>${e.shared || e.room ? "" : `<button type="button" class="lh-btn" data-correct="${esc(e.usageId)}">Correct</button>`}</td>` : ""}</tr>`,
     csvHead: ["Date", "Product", "Amount", "Unit", "Syringes / items", "Discarded", "Batch / Lot", "Staff", "Patient", "Form", "Saved short",
       "Corrected", "Value ($)"],
     csvRow: (e) => [e.at ? dayKey(e.at) : "", e.productName, +fmt(e.amount), e.unit, e.kit ? "" : +fmt(e.items),
