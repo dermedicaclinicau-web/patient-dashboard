@@ -300,6 +300,12 @@ service cloud.firestore {
         && request.resource.data.stock.shelf == 0 && request.resource.data.stock.jt == 0;
       allow update: if (invManage() && !request.resource.data.diff(resource.data).affectedKeys().hasAny(['stock', 'stockAt']))
         || ((invSell() || invReport() || invRefund()) && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['stock', 'stockAt']));
+      // Checkout to room or device: anyone on staff can lower the Shelf total, nothing else
+      allow update: if isStaff()
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['stock', 'stockAt'])
+        && request.resource.data.stock.diff(resource.data.stock).affectedKeys().hasOnly(['shelf'])
+        && request.resource.data.stock.shelf is number
+        && request.resource.data.stock.shelf <= resource.data.stock.shelf;
       allow delete: if false;
     }
 
@@ -308,6 +314,11 @@ service cloud.firestore {
       allow read: if isStaff();
       allow create, update: if (invSell() || invReport() || invRefund()) && request.resource.data.qty is int && request.resource.data.qty >= 0
         && request.resource.data.get('place', '') is string && request.resource.data.get('place', '').size() <= 40;
+      // Checkout to room or device: anyone on staff can take stock off a batch, never add to it or change what it is
+      allow update: if isStaff()
+        && request.resource.data.qty is int && request.resource.data.qty >= 0
+        && request.resource.data.qty <= resource.data.qty
+        && !request.resource.data.diff(resource.data).affectedKeys().hasAny(['productId', 'loc', 'place', 'batch', 'expiry']);
       allow delete: if false;
     }
 
@@ -326,6 +337,8 @@ service cloud.firestore {
           || (invUse() && request.resource.data.type in ['use', 'sale', 'shared-open', 'vial-open', 'room-use'])
           || (invSell() && request.resource.data.type == 'sale')
           || (invRefund() && request.resource.data.type == 'return')
+          // Checkout to room or device: anyone on staff
+          || (isStaff() && request.resource.data.type == 'room-use')
           // Marking an opened container finished (missing at the count, or empty). No stock changes.
           || (isStaff() && request.resource.data.type == 'shared-finish'));
       allow update, delete: if false;
