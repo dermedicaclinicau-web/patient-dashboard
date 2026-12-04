@@ -99,12 +99,26 @@ async function build(c, from, to) {
   const team = { ticked: 0, manual: 0, confirmed: 0, foundDone: 0, notFound: 0, tasksDone: 0, skipped: 0, changes: 0, posted: 0,
     saves: 0, minutes: 0, made: counts() };
 
-  // One record per person per day: the 5-minute blocks they were working in, their first and last action, and what they did
+  // One record per person per day. mins: every minute of work (0–1439, Perth time). seo: the minutes in the SEO section.
+  // wpm: WordPress editing. Plus their first and last minute, and what they did.
   const dayRec = (x, day) => {
     let r = x.time.get(day);
-    if (!r) { r = { slots: new Set(), first: null, last: null, acts: 0, steps: 0, changes: 0, wp: 0, posts: 0, pages: new Set() }; x.time.set(day, r); }
+    if (!r) {
+      r = { mins: new Set(), seo: new Set(), wpm: new Set(), wpAt: [], first: null, last: null,
+        acts: 0, steps: 0, changes: 0, wp: 0, posts: 0, pages: new Set() };
+      x.time.set(day, r);
+    }
     return r;
   };
+  const addMin = (r, m, part = "") => {
+    if (!(m >= 0 && m < 1440)) return;
+    r.mins.add(m);
+    if (part) r[part].add(m);
+    r.first = r.first == null ? m : Math.min(r.first, m);
+    r.last = r.last == null ? m + 1 : Math.max(r.last, m + 1);
+  };
+  // The 5 minutes around something they did
+  const addBlock = (r, m, part = "") => { const s = Math.floor(m / 5) * 5; for (let k = s; k < s + 5; k++) addMin(r, k, part); };
   // An action at a time (or on a day, when the time isn't known or is for another day)
   const stamp = (x, at, what = "", page = "", dayIn = "") => {
     if (!x) return;
@@ -113,12 +127,7 @@ async function build(c, from, to) {
     const day = ok ? perthDay(d) : dayIn;
     if (!inRange(day)) return;
     const r = dayRec(x, day);
-    if (ok) {
-      const m = minOf(d);
-      r.slots.add(Math.floor(m / 5));
-      r.first = r.first == null ? m : Math.min(r.first, m);
-      r.last = r.last == null ? m : Math.max(r.last, m);
-    }
+    if (ok) addBlock(r, minOf(d));   // about 5 minutes for each thing they did
     r.acts++;
     if (what) r[what]++;
     if (page) r.pages.add(page);
@@ -287,23 +296,35 @@ async function build(c, from, to) {
     if (!x) continue;
     const real = e.kind !== "auto";   // an autosave counts towards time, not as a save
     stamp(x, e.at, real ? "wp" : "", pk(e.path, e.wpId), e.day);
+    if (e.source !== "portal") {   // for the WordPress editing time
+      const wd = tsDate(e.at);
+      if (wd && !isNaN(wd) && perthDay(wd) === e.day) dayRec(x, e.day).wpAt.push(minOf(wd));
+    }
     (e.source === "portal" ? x.site : x.wp).push(e);
     if (real) { onPage(x, e.path, e.source === "portal" ? "site" : "wp", e.day, e.title, e.wpId); team.saves++; }
   }
 
-  /* Time in the SEO section: the 5-minute blocks each person was using it */
-  for (const d of actS ? actS.docs : []) {
-    const a = d.data();
+  /* Time in the SEO section: each minute in use (days before the change: 5-minute blocks) */
+  const actDocs = actS ? actS.docs.map((d) => d.data()) : [];
+  const nameByUid = new Map();
+  actDocs.forEach((a) => { if (a.uid && String(a.name || "").trim()) nameByUid.set(a.uid, String(a.name).trim()); });
+  // The name they logged in with. If it isn't written the same way elsewhere ("Jasper" and "Jasper Lee"),
+  // it joins the one person with the same first name, so their time and their work stay on one card.
+  const whoTime = (a) => {
+    const n = String(a.name || "").trim() || nameByUid.get(a.uid) || "";
+    if (!pkey(n) || P.has(pkey(n))) return who(n);
+    const same = [...P.values()].filter((p) => firstWord(p.name) === firstWord(n));
+    return same.length === 1 ? same[0] : who(n);
+  };
+  for (const a of actDocs) {
     if (!inRange(a.day)) continue;
-    const x = who(a.name);
+    const x = whoTime(a);
     if (!x) continue;
     const r = dayRec(x, a.day);
+    for (const s of Array.isArray(a.mins) ? a.mins : []) addMin(r, Number(s), "seo");
     for (const s of Array.isArray(a.slots) ? a.slots : []) {
       const n = Number(s);
-      if (!(n >= 0 && n < 288)) continue;
-      r.slots.add(n);
-      r.first = r.first == null ? n * 5 : Math.min(r.first, n * 5);
-      r.last = r.last == null ? n * 5 + 5 : Math.max(r.last, n * 5 + 5);
+      if (n >= 0 && n < 288) addBlock(r, n * 5, "seo");
     }
   }
 
@@ -315,8 +336,24 @@ async function build(c, from, to) {
     const names = new Set((T.logs || []).map((l) => (l && typeof l === "object" ? pkey(l.by) : "")).filter(Boolean));
     for (const k of names) { const x = P.get(k); if (x) x.record[verdictOf(T)]++; }
   }
+  // WordPress editing: about 5 minutes for each save, plus the time between two saves up to 20 minutes apart
+  const WP_GAP = 20;
   for (const x of P.values()) {
-    x.minutes = [...x.time.values()].reduce((a, r) => a + r.slots.size * 5, 0);
+    x.activeDays = new Set(x.days.keys());
+    x.seoMin = 0;
+    x.wpMin = 0;
+    for (const [day, r] of x.time) {
+      const t = [...new Set(r.wpAt)].sort((a, b) => a - b);
+      t.forEach((m, i) => {
+        addBlock(r, m, "wpm");
+        const n = t[i + 1];
+        if (n != null && n - m <= WP_GAP) for (let k = m; k < n; k++) addMin(r, k, "wpm");
+      });
+      if (r.mins.size) x.activeDays.add(day);
+      x.seoMin += r.seo.size;
+      x.wpMin += r.wpm.size;
+    }
+    x.minutes = [...x.time.values()].reduce((a, r) => a + r.mins.size, 0);
     team.minutes += x.minutes;
   }
 
@@ -343,8 +380,8 @@ function flagsOf(x, R) {
   if (checked >= 5 && x.confirmed / checked >= 0.9) good.push(`${pct(x.confirmed, checked)}% of their ticked steps were confirmed on the website`);
   if (x.skips.length >= 3) bad.push(`Skipped ${x.skips.length} tasks: check the reasons below`);
   if (x.unticked >= 3) bad.push(`Undid ${x.unticked} ticks`);
-  if (R.listDays >= 5 && (x.ticked + x.manual) > 0 && x.days.size < R.listDays * 0.5) {
-    bad.push(`Active on ${x.days.size} of the ${R.listDays} days with a task list`);
+  if (R.listDays >= 5 && (x.ticked + x.manual) > 0 && x.activeDays.size < R.listDays * 0.5) {
+    bad.push(`Active on ${x.activeDays.size} of the ${R.listDays} days with a task list`);
   }
   if (x.record.worse >= 2) bad.push(`${x.record.worse} of their changes made things worse (last 6 months)`);
   if (x.record.helped >= 2) good.push(`${x.record.helped} of their changes helped (last 6 months)`);
@@ -473,7 +510,7 @@ export async function renderTeamReport(body, c) {
           const checked = x.confirmed + x.notFound, rv = R.reviews.get(x.key);
           return `<tr data-rp-go="${esc(x.key)}">
             <td><strong>${esc(x.name)}</strong>${x.role ? ` <span class="seo-note">${esc(x.role)}</span>` : ""}</td>
-            <td>${x.days.size}${R.listDays ? ` <span class="seo-note">of ${R.listDays}</span>` : ""}</td>
+            <td>${x.activeDays.size}${R.listDays ? ` <span class="seo-note">of ${R.listDays}</span>` : ""}</td>
             <td>${dur(x.minutes)}</td>
             <td>${x.ticked + x.manual}</td>
             <td>${x.confirmed}${checked ? ` <span class="seo-note">${pct(x.confirmed, checked)}%</span>` : ""}</td>
@@ -492,7 +529,7 @@ export async function renderTeamReport(body, c) {
       const lv = !n ? 0 : n < 3 ? 1 : n < 8 ? 2 : 3;
       const list = R.listSet.has(d);
       const r = x.time.get(d);
-      const t = r && r.slots.size ? ` · ${dur(r.slots.size * 5)} in SEO` : "";
+      const t = r && r.mins.size ? ` · ${dur(r.mins.size)} in SEO` : "";
       cells.push(`<i class="l${lv}${list ? "" : " is-off"}" title="${esc(fmtDay(d))}: ${n ? plural(n, "thing") + " done" : "nothing"}${t}${list ? "" : " · no task list"}"></i>`);
     }
     return `<div class="seo-rp-strip">${cells.join("")}</div>`;
@@ -506,8 +543,8 @@ export async function renderTeamReport(body, c) {
       const k = g === "day" ? day : g === "week" ? weekStart(day) : day.slice(0, 7);
       let a = out.get(k);
       if (!a) { a = { k, days: new Set(), mins: 0, steps: 0, changes: 0, wp: 0, posts: 0, pages: new Set(), first: null, last: null }; out.set(k, a); }
-      if (r.acts || r.slots.size) a.days.add(day);
-      a.mins += r.slots.size * 5;
+      if (r.acts || r.mins.size) a.days.add(day);
+      a.mins += r.mins.size;
       a.steps += r.steps; a.changes += r.changes; a.wp += r.wp; a.posts += r.posts;
       r.pages.forEach((p) => a.pages.add(p));
       if (r.first != null) a.first = a.first == null ? r.first : Math.min(a.first, r.first);
@@ -602,16 +639,17 @@ export async function renderTeamReport(body, c) {
     const rv = R.reviews.get(x.key);
     const rec = x.record;
     const recN = VERDICTS.reduce((a, k) => a + rec[k], 0) + rec.measuring;
-    const timeDays = [...x.time.values()].filter((r) => r.slots.size).length;
+    const timeDays = [...x.time.values()].filter((r) => r.mins.size).length;
     const wpSaves = x.wp.filter((e) => e.kind !== "auto").length;
     return `<article class="seo-card seo-rp-card" id="rp-${esc(x.key)}">
       <div class="seo-rp-ch"><div><h3>${esc(x.name)}</h3>
-        <span class="seo-note">${x.role ? esc(x.role) + " · " : ""}active on ${plural(x.days.size, "day")}${R.listDays ? ` (${R.listDays} days had a task list)` : ""}${
+        <span class="seo-note">${x.role ? esc(x.role) + " · " : ""}active on ${plural(x.activeDays.size, "day")}${R.listDays ? ` (${R.listDays} days had a task list)` : ""}${
           x.minutes ? ` · ${dur(x.minutes)} in SEO` : ""}</span></div>
         <span class="seo-sp"></span>${rv && REVIEW[rv.status] ? `<span class="seo-pr-pill is-${REVIEW[rv.status][1]}">${REVIEW[rv.status][0]}</span>` : ""}</div>
       ${stripHtml(x)}
       <div class="seo-rp-tiles">
-        ${tileOf("Time in SEO", dur(x.minutes), timeDays ? `about ${dur(Math.round(x.minutes / timeDays))} a day, on ${plural(timeDays, "day")}` : "")}
+        ${tileOf("Time in SEO", dur(x.minutes), timeDays ? `about ${dur(Math.round(x.minutes / timeDays))} a day · SEO section ${dur(x.seoMin)}${
+          x.wpMin ? ` · WordPress about ${dur(x.wpMin)}` : ""}` : "")}
         ${tileOf("Website saves", savesOf(x), savesOf(x) ? `${x.site.length} from the portal · ${wpSaves} in WordPress` : "")}
         ${tileOf("Pages worked on", x.pages.size, "")}
         ${tileOf("Steps ticked", x.ticked, x.manual ? `+ ${x.manual} marked done (can't be checked)` : "")}
@@ -652,9 +690,11 @@ export async function renderTeamReport(body, c) {
         <span class="seo-seg">${GRANS.map(([k, l]) => `<button type="button" class="${ui.gran === k ? "on" : ""}" data-rp-gran="${k}">${l}</button>`).join("")}</span></div>` : ""}
       ${list.map(cardHtml).join("")}
       <div class="seo-card seo-rp-how"><h3>How it's worked out</h3><ul>
-        <li><strong>Time in SEO</strong>: 5-minute blocks when the person had the SEO section open and was using it (tapping, typing, scrolling or moving the mouse
-          in the last 5 minutes), plus the times they saved or ticked something, including saves made straight in WordPress. Reading or writing somewhere
-          else (Google Docs, Canva, Meta) isn't counted, so use it as a guide, not a timesheet.</li>
+        <li><strong>Time in SEO</strong>: each minute the person had the SEO section showing and had used it in the last 3 minutes
+          (tapping, typing, scrolling or moving the mouse), about 5 minutes for each tick, change or save, and WordPress editing:
+          about 5 minutes for each save made straight in WordPress, plus the time between two saves up to 20 minutes apart.
+          Long WordPress sessions with one save at the end, and work in other places (Google Docs, Canva, Meta), aren't fully counted,
+          so use it as a guide, not a timesheet. Days before 5 Dec 2026 were counted in 5-minute blocks and read a little high.</li>
         <li><strong>Start – finish</strong>: the first and last block of work that day. The span includes breaks.</li>
         <li><strong>Website saves</strong>: pages and posts saved from the portal (the Website tab, + New WebContent, Site health fixes, Advisor changes), and
           pages saved straight in WordPress or Elementor with the person's own login. WordPress saves are read each night. Autosaves count towards time only.</li>
@@ -662,7 +702,7 @@ export async function renderTeamReport(body, c) {
           Steps the check found already done, with nobody ticking them, aren't credited to anyone.</li>
         <li><strong>Not found</strong>: ticked, but not on the website two nights running. Usually the change wasn't published, or was made on the wrong page.</li>
         <li><strong>Did their changes help?</strong>: from Results, 28 days after each change, allowing for the season. Some changes take longer than that to show.</li>
-        <li><strong>Days active</strong>: days with at least one tick, skip, comment, change, website save or Social action.</li>
+        <li><strong>Days active</strong>: days with time in SEO, or at least one tick, skip, comment, change, website save or Social action.</li>
         <li>Use these numbers to start a conversation, not as a score. A month with few ticks can still be a good month if the work was big.</li>
       </ul></div>`;
   }
