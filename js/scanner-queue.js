@@ -1,7 +1,8 @@
 // Scanner: each photo is read and saved in the background, so staff can take the next one straight away.
 // Photos stay on this device (IndexedDB) until they're saved, so locking the iPad or closing the app never loses one.
-// Prescriptions and billing sheets are saved (or sent to be checked). Dockets, photos it couldn't sort, and ones it
-// couldn't read are kept under Ready to check for the person who took them.
+// Prescriptions and billing sheets are saved (or sent to be checked). In the Scan app, delivery dockets are saved and
+// internal transfers from JT storage are moved to the Shelf when every line is clear. Dockets in the Scanner, photos it
+// couldn't sort, and ones it couldn't read are kept under Ready to check for the person who took them.
 import { auth } from "./firebase-config.js";
 import { preparePhoto, readAuto, readForQueue, setScanJob, newScanJobId, parkScan, openScanJob, finishScanJob, scanDayOf } from "./scanner-api.js";
 import { autoRx, autoBilling, autoDocket } from "./scanner-rx-auto.js";

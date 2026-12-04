@@ -7,7 +7,8 @@ import { db, auth } from "./firebase-config.js";
 import { doc, getDoc, setDoc, collection, serverTimestamp } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
 import { reviewRx, findRxPatient, rxScanExists, saveRxScan, staffList,
   startReview, reviewBilling, findBooking, earlierScans, saveBillingScan,
-  reviewDocket, rankPos, listOpenPos, matchStaff, saveDocketScan, markDocketTransferred, findDocketByJob } from "./scanner-api.js";
+  reviewDocket, rankPos, listOpenPos, matchStaff, saveDocketScan, markDocketTransferred, findDocketByJob,
+  claimDocketMove, releaseDocketMove } from "./scanner-api.js";
 import { rxProductList } from "./rx-products.js";
 import { dayKey, listAllLots, findJtLot, transferFromJt, listReleases } from "./inventory-api.js";
 import { callApi } from "./appointments.js";
@@ -180,7 +181,8 @@ export async function autoDocket({ photo, result, products, staff, jobId = "" })
     });
     const saved = await saveDocketScan({
       photo, result, review, lines, po, jobId,
-      receivedBy: byName, receivedByUid: who ? who.id : String((staff && staff.uid) || ""), receivedAt: at, note: "",
+      receivedBy: byName, receivedAt: at, note: "",
+      receivedByUid: who ? who.id : String((staff && (staff.uid || staff.id)) || (auth.currentUser && auth.currentUser.uid) || ""),
     }, staff);
     id = saved.id;
   }
@@ -226,15 +228,27 @@ async function autoTransfer(scanId, review, products, staff, byName) {
   const waiting = await listReleases(100)
     .then((list) => list.filter((r) => r.status === "pending" && pids.has(r.productId))).catch(() => []);
   const note = `Moved by itself from the scanned docket${byName ? ` · Scanned by ${byName}` : ""}`;
+  const claim = await claimDocketMove(scanId);
+  if (claim !== "ok") {
+    return { why: claim === "done" ? "it was already moved to the Shelf"
+      : claim === "started" ? "a move for this docket was started before. Check JT storage and the Shelf before moving it"
+      : "it's no longer waiting" };
+  }
   let res;
   try {
-    res = await transferFromJt(go, { scanId, note, approve: waiting.length > 0 }, staff);
+    try {
+      res = await transferFromJt(go, { scanId, note, approve: waiting.length > 0 }, staff);
+    } catch (err) {
+      // Not allowed to approve JT requests: nothing moved (rolled back), so it's moved without approving them
+      if (!(err && err.code === "permission-denied" && waiting.length)) throw err;
+      res = await transferFromJt(go, { scanId, note, approve: false }, staff);
+    }
   } catch (err) {
-    // Not allowed to approve JT requests: nothing moved (rolled back), so it's moved without approving them
-    if (!(err && err.code === "permission-denied" && waiting.length)) throw err;
-    res = await transferFromJt(go, { scanId, note, approve: false }, staff);
+    await releaseDocketMove(scanId).catch(() => {});   // nothing moved, so it can be tried again
+    throw err;
   }
-  await markDocketTransferred(scanId, res).catch((err) => console.warn("Scan not marked as transferred:", err));
+  await markDocketTransferred(scanId, res).catch((err) =>
+    console.error("Stock moved, but the docket wasn't marked as moved. It won't be moved again by itself:", err));
   (res.releases || []).forEach((r) => callApi({ action: "inventory", op: "notifyReleaseUpdate", releaseId: r.id })
     .catch((err) => console.warn("Release email failed:", err)));
   return { moved: res };

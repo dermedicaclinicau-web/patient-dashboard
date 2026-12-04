@@ -2,7 +2,7 @@
 // matched to the product list here, then saved: the scan (Firestore: scans, photo in Storage) and,
 // in the same transaction, the sale that takes the products off the Shelf.
 import { db, auth } from "./firebase-config.js";
-import { collection, doc, setDoc, getDoc, getDocs, query, where, updateDoc, serverTimestamp, runTransaction } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
+import { collection, doc, setDoc, getDoc, getDocs, query, where, updateDoc, serverTimestamp, runTransaction, deleteField } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
 import { getStorage, ref as sRef, uploadBytes, getDownloadURL } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-storage.js";
 import { callApi } from "./appointments.js";
 import { dayKey, listPos } from "./inventory-api.js";
@@ -611,7 +611,7 @@ export function reviewDocket(result, products) {
   if (review.stockFrom === "jt" || review.transferType === "transfer" || jtWords) {
     review.lines.forEach((l) => { if (l.qty > 0) l.fromJt = true; });
   }
-  if (review.stockFrom) review.formType = "dermedica";
+  if (review.stockFrom === "jt") review.formType = "dermedica";
   // The Dermedica form says on each line whether it came from Joanna's room: all of them is a transfer, some is mixed
   const real = review.lines.filter((l) => l.qty > 0);
   const fromJtN = real.filter((l) => l.fromJt).length;
@@ -762,7 +762,27 @@ export async function markDocketTransferred(scanId, { moved = [], releases = [] 
     linkedAt: serverTimestamp(),
   });
 }
-
+// Before an automatic move: claims the docket, so it's never moved twice.
+// → "ok" (claimed) · "done" (already moved) · "started" (a move began before) · "closed" (received or deleted)
+export async function claimDocketMove(scanId) {
+  const uid = auth.currentUser && auth.currentUser.uid;
+  if (!uid) throw new Error("Your session has ended. Log in again.");
+  const ref = doc(db, "scans", scanId);
+  return runTransaction(db, async (tx) => {
+    const s = await tx.get(ref);
+    if (!s.exists()) return "closed";
+    const d = s.data();
+    if (d.status === "transferred") return "done";
+    if (!["linked", "unlinked"].includes(d.status)) return "closed";
+    if (d.moveStartedAt) return "started";
+    tx.update(ref, { moveStartedAt: serverTimestamp(), moveStartedByUid: uid });
+    return "ok";
+  });
+}
+// The move didn't happen (nothing changed in stock): the docket can be tried again
+export async function releaseDocketMove(scanId) {
+  await updateDoc(doc(db, "scans", scanId), { moveStartedAt: deleteField(), moveStartedByUid: deleteField() });
+}
 // The docket a background scan already saved (the app closed mid-save), or null
 export async function findDocketByJob(jobId) {
   if (!jobId) return null;
