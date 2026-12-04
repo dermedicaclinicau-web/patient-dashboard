@@ -459,11 +459,11 @@ function showSavedViews(sheet, fields, sub, staff) {
       const box = w.querySelector("[data-annot-img]");
       if (box) {
         bankImageTry(f.fileId)
-          .then((src) => {
-            if (box.isConnected) box.innerHTML = `<span class="an-view"><img src="${esc(src)}" alt="" />${
+          .then((src) => {   // not over the marking tools, if they opened first
+            if (box.isConnected && !box.classList.contains("is-drawing")) box.innerHTML = `<span class="an-view"><img src="${esc(src)}" alt="" />${
               PNG_RE.test(saved.drawing || "") ? `<img class="an-over" src="${esc(saved.drawing)}" alt="Markings" />` : ""}</span>`;
           })
-          .catch((err) => { if (box.isConnected) box.innerHTML = bankFailHtml(err); });
+          .catch((err) => { if (box.isConnected && !box.classList.contains("is-drawing")) box.innerHTML = bankFailHtml(err); });
       }
       return;
     }
@@ -539,13 +539,17 @@ function askNoMarks(items) {
   });
 }
 // The reason for an edit, asked before it's saved. Resolves the text, or null.
-function editReasonDialog() {
+function editReasonDialog(stock = []) {
   return new Promise((resolve) => {
     let out = null;
     const dlg = document.createElement("dialog");
     dlg.className = "lh-dialog fe-confirm";
     dlg.innerHTML = `<form class="lh-form" novalidate>
       <div class="lh-dialog-head"><h3>Save the changes?</h3><p>The reason is kept on the record with what changed, and shows on the PDF.</p></div>
+      ${stock.length ? `<div style="margin:0 0 10px;padding:10px 12px;border-radius:10px;background:#fffbeb;border:1px solid #fcd34d;color:#78350f;font-size:13px">
+        <strong>Products used aren't changed by this edit</strong>
+        <ul style="margin:6px 0;padding-left:18px">${stock.map((s) => `<li>${esc(s)}</li>`).join("")}</ul>
+        The stock record still shows what was taken off on the day. Someone with Manage inventory can fix it on the record with Correct products used….</div>` : ""}
       <textarea class="fe-input" rows="3" maxlength="300" placeholder="e.g. Wrong area ticked; corrected after checking with Dr Teh"></textarea>
       <p class="lh-error" role="alert" hidden></p>
       <div class="lh-actions"><button type="button" class="lh-btn is-quiet" data-act="no">Cancel</button>
@@ -573,7 +577,8 @@ function editsHtml(list) {
   if (!edits.length) return "";
   const when = (iso) => { const d = new Date(iso); return isNaN(d) ? "" : d.toLocaleString("en-AU", { day: "numeric", month: "short", year: "numeric", hour: "numeric", minute: "2-digit" }); };
   return `<ul class="ff-log rm-log">${edits.slice().reverse().map((e) => `<li>Edited by <strong>${esc(e.by || "staff")}</strong>, ${esc(when(e.at))}${
-    e.reason ? ` · ${esc(e.reason)}` : ""}${(e.changes || []).length ? `: ${esc(e.changes.join(", "))}` : ""}</li>`).join("")}</ul>`;
+    e.reason ? ` · ${esc(e.reason)}` : ""}${(e.changes || []).length ? `: ${esc(e.changes.join(", "))}` : ""}${
+    (e.stock || []).length ? `<br><small>Products used not changed: ${esc(e.stock.join("; "))}</small>` : ""}</li>`).join("")}</ul>`;
 }
 
 // The record page's Products used: from the stock records (where corrections are made), not the answers saved with the form
@@ -702,7 +707,7 @@ export async function mountFormFill(container, param, { staff, embedded = null }
           </div>
         </div>
         <p class="ff-msg" data-role="msg" aria-live="polite"></p>
-        ${editing ? '<p class="ff-return">Changing a saved form. Signatures, photos, drawings and aftercare stay as they were. Products used are corrected with the button under their table, so stock follows. Each save needs a reason and is kept on the record.</p>' : ""}
+        ${editing ? '<p class="ff-return">Changing a saved form. Signatures, photos and aftercare stay as they were. Markings on pictures can be changed; a picture you don\'t change keeps exactly what was saved. Products used are corrected with the button under their table, so stock follows. Each save needs a reason and is kept on the record.</p>' : ""}
         ${isConsentLeg ? `<p class="ff-return">${esc(ret.kind || "Consent")} for <strong>${esc(ret.templateName)}</strong>. When you save, you'll go back to it.</p>` : ""}
         ${tabMode ? `<p class="ff-return">${esc(tabMode.k || "Consent")} for <strong>${esc(tabMode.n)}</strong>, which is open in your other tab.
           When you save, this tab closes and that form updates.
@@ -753,8 +758,10 @@ export async function mountFormFill(container, param, { staff, embedded = null }
         if (root.isConnected) host.innerHTML = clinicalBannerHtml(null, { error: true });
       });
   }
-  const annots = editing ? {} : attachAnnotators(sheet, fields, {
+  const annots = {};   // filled as each picture loads (editing: when its markings are opened)
+  if (!editing) attachAnnotators(sheet, fields, {
     markSets,
+    into: annots,
     initial: copy && copy.marks,
     onInitial: (f, skipped) => {
       if (!skipped.length) return;
@@ -780,6 +787,15 @@ export async function mountFormFill(container, param, { staff, embedded = null }
   const locked = new Set(editing ? fields.filter((f) => ["aftercare", "consumables", "photo"].includes(f.type)
     || (f.type === "image" && (f.source === "staff" || f.annotate))).map((f) => f.id) : []);
   if (editing) showSavedViews(sheet, fields, sub, staff);
+  // A picture's marks total: from its marking tools, or as saved (editing, markings not opened)
+  const picTotal = (id) => {
+    if (editing && locked.has(id)) {   // not opened, or still loading: the saved total
+      const v = sub.answers[id];
+      return v && typeof v === "object" && Number.isFinite(Number(v.total)) ? Number(v.total) : null;
+    }
+    const a = annots[id];
+    return a && a.total ? a.total() : null;
+  };
   const wrap = (id) => sheet.querySelector(`[data-fid="${CSS.escape(id)}"]`);
   // Hidden from staff: hidden with a class, not `hidden`, so calculations, tags and show-when rules still read the answer
   fields.forEach((f) => { if (f.liveHide) { const w = wrap(f.id); if (w) w.classList.add("is-livehide"); } });
@@ -848,7 +864,7 @@ export async function mountFormFill(container, param, { staff, embedded = null }
     const src = fields.find((x) => x.id === id);
     const w = wrap(id);
     if (!src || (w && w.hidden)) return null;
-    if (src.type === "image") { const a = annots[id]; return a && a.total ? a.total() : null; }
+    if (src.type === "image") return picTotal(id);
     if (src.type === "calculation") return Number.isFinite(calc[id]) ? calc[id] : null;
     if (src.type === "number") {
       const el = sheet.querySelector(`input[data-in="${CSS.escape(id)}"]`);
@@ -971,7 +987,7 @@ export async function mountFormFill(container, param, { staff, embedded = null }
       const w = wrap(f.id);
       if (w && w.hidden) return null; // hidden questions count as unanswered
       if (f.type === "table") return tableTotal(f, w, col);
-      if (f.type === "image") { const a = annots[f.id]; return a && a.total ? a.total() : null; }
+      if (f.type === "image") return picTotal(f.id);
       const el = sheet.querySelector(`input[data-in="${CSS.escape(f.id)}"]`);
       return el ? el.value : null;
     });
@@ -1058,6 +1074,71 @@ export async function mountFormFill(container, param, { staff, embedded = null }
     dirty = true;
   }
   refresh();
+
+  /* ---------- Editing: the markings on pictures can be changed ---------- */
+  if (editing) {
+    const markable = fields.filter((f) => f.type === "image" && f.source !== "staff" && f.annotate && f.fileId);
+    const savedPic = (f) => (sub.answers[f.id] && typeof sub.answers[f.id] === "object" ? sub.answers[f.id] : {});
+    // Saved before lines and dots were kept separately: only the marks (and arrows with a value) come back
+    const oldInk = (f) => !Array.isArray(savedPic(f).strokes) && PNG_RE.test(savedPic(f).drawing || "");
+    const OLD_NOTE = "This record was saved before drawn lines were kept separately. Marks and arrows with a value come back; freehand drawing, plain dots and plain lines don't, so they're left off if you change the markings and save.";
+    const bar = (f, html) => {
+      const w = wrap(f.id);
+      if (!w) return;
+      const old = w.querySelector(".ff-remark");
+      if (old) old.remove();
+      if (html) w.insertAdjacentHTML("beforeend", `<div class="ff-remark" style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-top:8px">${html}</div>`);
+    };
+    const openBtn = (f) => bar(f, `<button type="button" class="lh-btn" data-remark="${esc(f.id)}">Change markings</button>${
+      oldInk(f) ? `<small class="fe-help">${esc(OLD_NOTE)}</small>` : ""}`);
+
+    function openMarks(f) {
+      const w = wrap(f.id);
+      if (!w || annots[f.id]) return;
+      const sum = w.querySelector(".an-sum");
+      if (sum) sum.remove();
+      bar(f, '<small class="fe-help">Loading the markings…</small>');
+      attachAnnotators(sheet, [f], {
+        markSets, into: annots, restore: true, initial: { [f.id]: savedPic(f) },
+        // After the picture is set up (a cached picture loads before it's added to annots)
+        onInitial: (ff, skipped) => setTimeout(() => {
+          if (!root.isConnected) return;
+          locked.delete(f.id);
+          const tq = tagQuestion(f);   // new marks follow "Treatment or touch-up?"
+          const ans = tq ? readImageQs(f, w).find((x) => x.id === tq.id) : null;
+          if (ans && annots[f.id] && annots[f.id].setTag) annots[f.id].setTag(ans.value);
+          bar(f, `${skipped.length ? `<small class="fe-help" style="color:#b45309">${skipped.length} mark${skipped.length === 1 ? "" : "s"} (${
+            esc([...new Set(skipped)].join(", "))}) couldn't be put back, because the marking set no longer has that value.</small>` : ""}${
+            oldInk(f) ? `<small class="fe-help">${esc(OLD_NOTE)}</small>` : ""}
+            <button type="button" class="lh-btn is-quiet" data-unmark="${esc(f.id)}">Put back as saved</button>`);
+          refresh();
+        }, 0),
+      });
+    }
+    function keepMarks(f) {
+      delete annots[f.id];
+      locked.add(f.id);
+      const w = wrap(f.id);
+        if (w) {
+        const box = w.querySelector("[data-annot-img]");
+        if (box) box.classList.remove("is-drawing");   // the saved view can show again
+        w.querySelectorAll(".an-sum").forEach((x) => x.remove());
+        const head = w.querySelector("[data-chart-total]");
+        if (head) head.innerHTML = "";
+      }
+      showSavedViews(sheet, [f], sub, staff);
+      openBtn(f);
+      refresh();
+    }
+    // Records saved from now on open ready to change; older ones with a drawing ask first
+    markable.forEach((f) => { if (oldInk(f)) openBtn(f); else openMarks(f); });
+    sheet.addEventListener("click", (e) => {
+      const o = e.target.closest("[data-remark]");
+      const k = e.target.closest("[data-unmark]");
+      const f = (o || k) && fields.find((x) => x.id === (o ? o.dataset.remark : k.dataset.unmark));
+      if (f) { if (o) openMarks(f); else keepMarks(f); }
+    });
+  }
 
   // Consent checks run in the background, and again when a consent is saved in another tab
   const consentFields = fields.filter((f) => f.type === "consent_status" || f.type === "prescription_status");
@@ -1758,6 +1839,8 @@ export async function mountFormFill(container, param, { staff, embedded = null }
         if (a && !a.isEmpty()) {
           out.drawing = a.toDataURL();
           if (a.markData) Object.assign(out, a.markData());
+          const ink = a.strokeData ? a.strokeData() : null;   // so the markings can be changed later
+          if (Array.isArray(ink)) out.strokes = ink;
         }
         const qs = readImageQs(f, w);
         if (qs.length) out.questions = qs;
@@ -1770,7 +1853,9 @@ export async function mountFormFill(container, param, { staff, embedded = null }
     let recordDate = rd ? answers[rd.id] : "";
     if (!/^\d{4}-\d{2}-\d{2}$/.test(recordDate || "")) recordDate = todayIso();
     if (editing) {
-      locked.forEach((id) => {
+      // Pictures not opened, or opened and left as they were, keep exactly what was saved
+      const keep = new Set([...locked, ...Object.keys(annots).filter((id) => annots[id] && annots[id].isChanged && !annots[id].isChanged())]);
+      keep.forEach((id) => {
         const f = fields.find((x) => x.id === id);
         const was = sub.answers[id];
         if (f && f.type === "image" && f.source !== "staff" && was && typeof was === "object") {
@@ -1853,8 +1938,27 @@ export async function mountFormFill(container, param, { staff, embedded = null }
   }
 
   // Editing: the new answers replace the saved ones. The reason and what changed are kept on the record.
+  // Products used that followed an answer this edit changes (a picture's marks total, a Calculation or a Number)
+  function stockChanges(answers) {
+    const before = sub.answers || {};
+    const num = (v) => (v && typeof v === "object" ? Number(v.total) : v === "" || v === null || v === undefined ? NaN : Number(v));
+    const n2 = (x) => String(+x.toFixed(2));
+    const out = [];
+    fields.filter((f) => f.type === "consumables" && shown.has(f.id)).forEach((cf) => (cf.items || []).forEach((it) => {
+      if (!it.from) return;
+      const a = num(before[it.from]), b = num(answers[it.from]);
+      if (!Number.isFinite(a) && !Number.isFinite(b)) return;
+      const was = Number.isFinite(a) ? a : 0, now = Number.isFinite(b) ? b : 0;
+      if (Math.abs(was - now) < 1e-6) return;
+      const src = fields.find((x) => x.id === it.from);
+      out.push(`${it.name}: ${src ? src.label || src.fileName || "the form" : "the form"} went from ${n2(was)} to ${n2(now)} ${it.unit || ""}`.trim());
+    }));
+    return out;
+  }
+
   async function saveEdit(answers, recordDate) {
-    const reason = await editReasonDialog();
+    const stock = stockChanges(answers);
+    const reason = await editReasonDialog(stock);
     if (!reason) return;
     saving = true;
     saveBtns.forEach((b) => { b.disabled = true; });
@@ -1869,8 +1973,15 @@ export async function mountFormFill(container, param, { staff, embedded = null }
       const same = (a, b) => JSON.stringify(a ?? null) === JSON.stringify(b ?? null);
       const changed = [...new Set([...Object.keys(before), ...Object.keys(answers)])].filter((k) => k !== "__tags" && !same(before[k], answers[k]));
       if (!changed.length && recordDate === (cur.recordDate || "")) { msgEl.textContent = "Nothing has changed."; return; }
+      if (JSON.stringify(answers).length > 900000) throw new Error("This record is too large to save. Remove some freehand drawing and try again.");
       const labelOf = (k) => { const f = fields.find((x) => x.id === k.replace(/__(x|d|p)$/, "")); return f ? (f.label || FIELD_TYPES[f.type].name) : k; };
-      const clipV = (v) => { const s = typeof v === "string" ? v : JSON.stringify(v ?? null); return s.length > 1000 ? `${s.slice(0, 1000)}…` : s; };
+      const clipV = (v) => {
+        if (v && typeof v === "object" && !Array.isArray(v) && ("drawing" in v || "marks" in v)) {   // a picture: its summary, not the image data
+          return markSummary(v) || (v.drawing ? "Markings" : "No markings");
+        }
+        const s = typeof v === "string" ? v : JSON.stringify(v ?? null);
+        return s.length > 1000 ? `${s.slice(0, 1000)}…` : s;
+      };
       const labels = [...new Set(changed.map(labelOf))];
       if (recordDate !== cur.recordDate) labels.unshift(`Record date ${cur.recordDate} → ${recordDate}`);
       const by = (staff && staff.name) || "";
@@ -1882,6 +1993,7 @@ export async function mountFormFill(container, param, { staff, embedded = null }
           kind: "answers", reason, at: new Date().toISOString(), by, byUid, from: cur.recordDate, to: recordDate,
           changes: labels.slice(0, 40),
           diff: Object.fromEntries(changed.slice(0, 40).map((k) => [k, { from: clipV(before[k]), to: clipV(answers[k]) }])),
+          ...(stock.length ? { stock: stock.slice(0, 20) } : {}),
         }),
         editCount: increment(1), editedAt: serverTimestamp(), editedBy: by, editedByUid: byUid,
       });
@@ -1960,11 +2072,6 @@ export async function mountFormRecord(container, submissionId, { staff } = {}) {
   try {
     sub = await withSavedBy(await getSubmission(submissionId), submissionId);
     if (!sub) { fail("Form not found", "It may have been opened from an old link."); return; }
-    console.info("[Edit check]", {
-      tick: can("records.editOwn"), admin: isAdmin(),
-      savedBy: sub.createdByUid || "(none)",
-      me: (auth.currentUser && auth.currentUser.uid) || "(not signed in)",
-    });
     [ver, letterhead] = await Promise.all([
       getFormVersion(sub.templateId, sub.version),
       getLetterhead().catch(() => DEFAULT_LETTERHEAD),

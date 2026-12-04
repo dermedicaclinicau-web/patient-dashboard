@@ -33,8 +33,9 @@ const segDist = (px, py, ax, ay, bx, by) => {
 // marks: the older single-set option, still accepted.
 // compact: one toolbar row (values, then Freehand icons), with the total shown in headTotal (the Compact bar)
 // tagQ: a question under the picture sets the marks' tag (e.g. "Treatment or touch-up?"), so the tag toggle is hidden
+// restore: initial is a saved record's markings being changed. They're where editing starts (Undo doesn't take them off).
 export function createAnnotator(box, src, { base = "", sets = null, marks = null, compact = false, headTotal = null,
-  initial = null, onInitial = null, tagQ = false } = {}) {
+  initial = null, onInitial = null, tagQ = false, restore = false } = {}) {
   const order = (Array.isArray(sets) ? sets : marks ? [marks] : [])
     .filter((s) => s && Array.isArray(s.values) && s.values.length);
   const marking = order.length > 0;
@@ -337,14 +338,62 @@ export function createAnnotator(box, src, { base = "", sets = null, marks = null
     loadInitial();
   }
 
-  // Marks copied from an earlier record ({ x, y } as 0 to 1 of the picture). Each becomes a normal mark from
-  // this picture's own marking sets, so it can be moved, changed or removed. Marks with no matching value are left out.
+  const tagKey = (t) => String(t || "").toLowerCase().replace(/[^a-z]/g, "");
+  // An arrow or line's value, from the set it was placed with. If that set or value is gone, the line stays without it.
+  function valued(op, setId, v, tag, skipped) {
+    if (v === null || v === undefined || v === "") return op;
+    const si = order.findIndex((s) => s.id && s.id === setId);
+    const s = order[si];
+    const n = Math.round(Number(v) * 100) / 100;
+    if (!s || s.type === "label" || !(n > 0 && n <= 1000)) { skipped.push(`${fmt(v)} on a ${op.plain ? "line" : "arrow"}`); return op; }
+    return Object.assign(op, { si, setId: s.id, v: n, vtext: `${fmt(n)}${s.unit ? ` ${s.unit}` : ""}`,
+      tag: Math.max(0, tagsOf(s).findIndex((t) => tagKey(t) === tagKey(tag))), fs: Math.max(14, px(15)) });
+  }
+  // A saved line, dot or arrow (0 to 1 of the picture) back on the picture
+  function strokeOp(s, skipped) {
+    if (!s || typeof s !== "object") return null;
+    const colour = /^#[0-9a-f]{6}$/i.test(s.c || "") ? s.c : COLOURS[0][0];
+    const len = (n, dflt) => (Number(n) > 0 ? Number(n) * W : dflt);
+    if (s.t === "pen") {
+      const p = Array.isArray(s.p) ? s.p.map(Number) : String(s.p || "").split(" ").filter(Boolean).map(Number);
+      const points = [];
+      for (let i = 0; i + 1 < p.length; i += 2) if (Number.isFinite(p[i]) && Number.isFinite(p[i + 1])) points.push([p[i] * W, p[i + 1] * H]);
+      return points.length ? { type: "pen", colour, width: len(s.w, penWidth()), points } : null;
+    }
+    if (s.t === "dot") {
+      return Number.isFinite(Number(s.x)) && Number.isFinite(Number(s.y))
+        ? { type: "dot", colour, r: len(s.r, dotRadius()), x: s.x * W, y: s.y * H } : null;
+    }
+    if (s.t === "arrow" || s.t === "line") {
+      const a = Array.isArray(s.a) ? s.a.map(Number) : [];
+      const b = Array.isArray(s.b) ? s.b.map(Number) : [];
+      if (!(a.length === 2 && a.every(Number.isFinite))) return null;
+      const op = { type: "link", plain: s.t === "line", colour, r: len(s.r, dotRadius()), width: len(s.w, linkWidth()),
+        a: [a[0] * W, a[1] * H], b: b.length === 2 && b.every(Number.isFinite) ? [b[0] * W, b[1] * H] : null };
+      return op.b ? valued(op, s.setId, s.v, s.tag, skipped) : op;
+    }
+    return null;
+  }
+  // Older records only saved arrows that had a value (and not their colour or size)
+  function arrowOp(a, skipped) {
+    if (!a || ![a.ax, a.ay, a.bx, a.by].every((n) => Number.isFinite(Number(n)))) return null;
+    return valued({ type: "link", plain: a.line === true, colour: COLOURS[0][0], r: dotRadius(), width: linkWidth(),
+      a: [a.ax * W, a.ay * H], b: [a.bx * W, a.by * H] }, a.setId, a.v, a.tag, skipped);
+  }
+
+  // Marks copied from an earlier record (a list of { x, y } as 0 to 1 of the picture), or a saved record's markings
+  // being changed ({ marks, arrows, strokes }). Each becomes a normal mark from this picture's own marking sets,
+  // so it can be moved, changed or removed. Marks with no matching value are left out.
   function loadInitial() {
     if (!initial || !W) return;
-    const list = Array.isArray(initial) ? initial : [];
+    const from = Array.isArray(initial) ? { marks: initial } : initial;
     initial = null;
     const skipped = [];
-    list.forEach((m) => {
+    const put = (op) => { ops.push(op); if (!restore) history.push({ add: op }); };
+    // Lines, dots and arrows first, so the marks sit on top of them
+    if (Array.isArray(from.strokes)) from.strokes.forEach((s) => { const op = strokeOp(s, skipped); if (op) put(op); });
+    else if (Array.isArray(from.arrows)) from.arrows.forEach((a) => { const op = arrowOp(a, skipped); if (op) put(op); });
+    (Array.isArray(from.marks) ? from.marks : []).forEach((m) => {
       if (!m || !(m.x >= 0 && m.x <= 1 && m.y >= 0 && m.y <= 1)) return;
       let si = order.findIndex((s) => s.id && s.id === m.setId);
       if (si < 0 && m.set) si = order.findIndex((s) => String(s.name).toLowerCase() === String(m.set).toLowerCase());
@@ -357,21 +406,21 @@ export function createAnnotator(box, src, { base = "", sets = null, marks = null
       const keep = [active, sel[si], tagSel[si]];
       active = si;
       sel[si] = vi;
-      tagSel[si] = Math.max(0, tagsOf(s).findIndex((t) => String(t).toLowerCase().replace(/[^a-z]/g, "")
-        === String(m.tag || "").toLowerCase().replace(/[^a-z]/g, "")));
+      tagSel[si] = Math.max(0, tagsOf(s).findIndex((t) => tagKey(t) === tagKey(m.tag)));
       const op = makeMark({ x: m.x * W, y: m.y * H, r: markRadius() });
       if (typeof m.label === "string" && m.label.trim()) {   // the label it had on the earlier record
         const t = m.label.trim().slice(0, 60);
         Object.assign(op, { lbl: t, lblOwn: !!op.lblDef && t !== op.lblDef, lfs: op.lfs || Math.max(13, px(14)) });
       }
       [active, sel[si], tagSel[si]] = keep;
-      ops.push(op);
-      history.push({ add: op });
+      put(op);
     });
     redraw();
-    box.dispatchEvent(new Event("input", { bubbles: true }));   // the form picks up the total (Calculations, products used)
+    // Copied marks: the form picks up the total (Calculations, products used). Restored ones aren't a change.
+    if (!restore) box.dispatchEvent(new Event("input", { bubbles: true }));
     if (onInitial) onInitial(skipped);
   }
+  
   img.addEventListener("load", setup);
   img.src = src;
 
@@ -790,6 +839,37 @@ export function createAnnotator(box, src, { base = "", sets = null, marks = null
 
   return {
     isEmpty: () => !ops.length && !baseImg,
+    // Anything changed since it opened (a restored record's markings count as the start)
+    isChanged: () => history.length > 0,
+    // Lines, dots and arrows as 0 to 1 of the picture, saved with the record so they can be changed later.
+    // Flat number lists, because Firestore can't store a list inside a list. null if there's too much to keep.
+    strokeData: () => {
+      if (!W) return [];
+      const q = (n) => +Number(n).toFixed(4);
+      const out = [];
+      let n = 0;
+      ops.forEach((o) => {
+        if (o.type === "pen") {
+          const p = [];
+          let lx = 0, ly = 0;
+          o.points.forEach(([x, y], i) => {
+            if (i && i < o.points.length - 1 && Math.hypot(x - lx, y - ly) < W / 600) return;   // near-duplicate points
+            p.push(q(x / W), q(y / H));
+            lx = x; ly = y;
+          });
+          n += p.length;
+          out.push({ t: "pen", c: o.colour, w: q(o.width / W), p: p.join(" ") });
+        } else if (o.type === "dot") {
+          out.push({ t: "dot", c: o.colour, r: q(o.r / W), x: q(o.x / W), y: q(o.y / H) });
+        } else if (o.type === "link") {
+          const s = o.v != null ? order[o.si] : null;
+          out.push({ t: o.plain ? "line" : "arrow", c: o.colour, r: q(o.r / W), w: q(o.width / W),
+            a: [q(o.a[0] / W), q(o.a[1] / H)], b: o.b ? [q(o.b[0] / W), q(o.b[1] / H)] : null,
+            ...(s ? { v: o.v, setId: o.setId, ...(tagsOf(s).length ? { tag: tagsOf(s)[o.tag || 0] } : {}) } : {}) });
+        }
+      });
+      return n > 20000 ? null : out;
+    },
     toDataURL: () => {
       if (!(ops.length || baseImg) || !W) return "";
       const p = pending, h = hover;
@@ -888,8 +968,9 @@ export function createAnnotator(box, src, { base = "", sets = null, marks = null
 
 
 // Sets up drawing (and marks) on every drawable picture on a page. Returns { fieldId: annotator }.
-export function attachAnnotators(root, fields, { markSets = [], initial = null, onInitial = null } = {}) {
-  const map = {};
+// into: an existing map to fill (the pictures load later, so the caller keeps hold of the same object)
+export function attachAnnotators(root, fields, { markSets = [], initial = null, onInitial = null, restore = false, into = null } = {}) {
+  const map = into || {};
   (fields || []).forEach((f) => {
     if (f.type !== "image" || !f.annotate || f.source === "staff" || !f.fileId) return;
     const box = root.querySelector(`[data-annot-img="${CSS.escape(f.id)}"]`);
@@ -910,7 +991,7 @@ export function attachAnnotators(root, fields, { markSets = [], initial = null, 
         const tagQ = !!tagged && (f.questions || []).some((q) => ["radio", "choice", "dropdown", undefined, ""].includes(q && q.type)
           && tagged.tags.filter(Boolean).every((t) => (q.options || []).some((o) => k(o) === k(t))));
         map[f.id] = createAnnotator(box, src, { sets, compact: chart, headTotal: head, tagQ,
-          initial: initial && initial[f.id], onInitial: onInitial && ((s) => onInitial(f, s)) });
+          initial: initial && initial[f.id], restore, onInitial: onInitial && ((s) => onInitial(f, s)) });
         if (wantsMarks && sets.length < ids.length) {
           box.insertAdjacentHTML("afterbegin", `<p class="an-warn">${sets.length
             ? "One of this picture's marking sets has been deleted."
