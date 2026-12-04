@@ -291,7 +291,7 @@ export function mountScanner(container, { staff = null, kindPicker = true } = {}
       ${KINDS.map(([k, label]) => `<button type="button" class="scan-mode${st.kind === k ? " is-on" : ""}" role="tab"
         aria-selected="${st.kind === k}" data-kind="${k}">${label}</button>`).join("")}
     </div>`;
-    const use = st.mode === "camera" ? `<button type="button" class="scan-use-btn" data-act="use">${USE_IC}<span>Record usage</span></button>` : "";
+    const use = st.mode === "camera" ? `<button type="button" class="scan-use-btn" data-act="use">${USE_IC}<span>Checkout to room or device</span></button>` : "";
     return tabs || use ? `<div class="scan-head">${tabs}${use}</div>` : "";
   };
 
