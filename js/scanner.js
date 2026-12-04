@@ -540,7 +540,7 @@ export function mountScanner(container, { staff = null, kindPicker = true } = {}
     gotTimer = setTimeout(() => { g.hidden = true; g.classList.remove("is-on"); }, 1500);
   }
   const appCameraHtml = () => `
-    <button type="button" class="sa-use" data-act="use">${USE_IC}<span>Record usage in a room</span><b aria-hidden="true">›</b></button>
+    <button type="button" class="sa-use" data-act="use">${USE_IC}<span>CLICK>CHECKOUT TO RM or DEVICE</span><b aria-hidden="true">›</b></button>
     <div data-role="pending-host">${pendingHtml()}</div>
     ${collecting() && st.pages.length
       ? `<button type="button" class="scan-pageback" data-act="page-back">← Back to ${plural(st.pages.length, "page")}</button>` : ""}

@@ -16549,10 +16549,13 @@ body:not(.scan-app) .dkx-doc { top: calc(var(--topbar-h) + var(--recbar-h, 0px) 
 .scan-use-btn svg{width:18px;height:18px}
 .scan-use-btn:hover{background:#ccfbf1}
 .sa-use{display:flex;flex:none;align-items:center;gap:10px;margin:.5rem .75rem;padding:.8rem 1rem;border:0;border-radius:14px;
-  background:linear-gradient(135deg,#14b8a6,#0f766e);color:#fff;font:inherit;font-size:1rem;font-weight:700;text-align:left;cursor:pointer;touch-action:manipulation}
+  background:linear-gradient(135deg,#ef4444,#b91c1c);color:#fff;font:inherit;font-size:1rem;font-weight:700;text-align:left;cursor:pointer;touch-action:manipulation;
+  letter-spacing:.02em;box-shadow:0 6px 16px -6px rgba(185,28,28,.55)}
 .sa-use svg{width:22px;height:22px;flex:none}
 .sa-use span{flex:1}
 .sa-use b{font-size:1.5rem;line-height:1}
+.sa-use:active{background:linear-gradient(135deg,#dc2626,#991b1b);transform:translateY(1px)}
+.sa-use:focus-visible{outline:3px solid #fecaca;outline-offset:2px}
 
 /* ===================== Patient page → Opportunities (patient-opportunities.js) ===================== */
 .oppx { position: relative; overflow: hidden; margin: 0 0 14px; padding: 14px 16px 16px 20px;
