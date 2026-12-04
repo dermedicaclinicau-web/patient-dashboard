@@ -263,3 +263,6 @@ export async function retryWaitingTransfers(staff, { all = false } = {}) {
   }
   return out.length ? out : [{ result: "No waiting internal transfer dockets found" }];
 }
+
+// For the console: run once in a while to move internal transfer dockets that are still waiting
+window.dmRetryTransfers = retryWaitingTransfers;
