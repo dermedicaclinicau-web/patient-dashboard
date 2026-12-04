@@ -594,6 +594,16 @@ async function renderUsage(w, sub, staff) {
   const b = w.querySelector('[data-act="correct-usage"]');
   if (b) b.addEventListener("click", () => import("./reports.js").then((m) => m.openCorrection(u.id, staff, () => renderUsage(w, sub, staff))));
 }
+
+// Who saved it, read from the record itself if the loaded copy doesn't carry it
+async function withSavedBy(sub, id) {
+  if (!sub || sub.createdByUid) return sub;
+  try {
+    const s = await getDoc(doc(db, "form_submissions", id));
+    if (s.exists()) sub.createdByUid = String(s.data().createdByUid || "");
+  } catch (err) { console.warn("Saved-by not read:", err); }
+  return sub;
+}
 /* ===================== Fill in ===================== */
 
 // embedded (Task Manager overlay): { onSaved(submissionId), onCancel(), saveLabel }
@@ -627,6 +637,7 @@ export async function mountFormFill(container, param, { staff, embedded = null }
       editing ? getSubmission(editId) : null,
     ]);
     if (!patient) { fail("Patient not found", "Go back to the patient list and try again."); return; }
+    if (editing) sub = await withSavedBy(sub, editId);
     if (editing) {
       if (!sub || sub.templateId !== tid || sub.patientId !== pid) { fail("Record not found", "It may have been moved to another patient. Open it from their page."); return; }
       if (!canEditRecord(sub)) {
@@ -1947,8 +1958,13 @@ export async function mountFormRecord(container, submissionId, { staff } = {}) {
 
   let sub, ver, letterhead;
   try {
-    sub = await getSubmission(submissionId);
+    sub = await withSavedBy(await getSubmission(submissionId), submissionId);
     if (!sub) { fail("Form not found", "It may have been opened from an old link."); return; }
+    console.info("[Edit check]", {
+      tick: can("records.editOwn"), admin: isAdmin(),
+      savedBy: sub.createdByUid || "(none)",
+      me: (auth.currentUser && auth.currentUser.uid) || "(not signed in)",
+    });
     [ver, letterhead] = await Promise.all([
       getFormVersion(sub.templateId, sub.version),
       getLetterhead().catch(() => DEFAULT_LETTERHEAD),
