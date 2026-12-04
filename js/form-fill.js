@@ -539,7 +539,7 @@ function askNoMarks(items) {
   });
 }
 // The reason for an edit, asked before it's saved. Resolves the text, or null.
-function editReasonDialog(stock = []) {
+function editReasonDialog(stock = [], lost = []) {
   return new Promise((resolve) => {
     let out = null;
     const dlg = document.createElement("dialog");
@@ -550,6 +550,10 @@ function editReasonDialog(stock = []) {
         <strong>Products used aren't changed by this edit</strong>
         <ul style="margin:6px 0;padding-left:18px">${stock.map((s) => `<li>${esc(s)}</li>`).join("")}</ul>
         The stock record still shows what was taken off on the day. Someone with Manage inventory can fix it on the record with Correct products used….</div>` : ""}
+      ${lost.length ? `<div style="margin:0 0 10px;padding:10px 12px;border-radius:10px;background:#fffbeb;border:1px solid #fcd34d;color:#78350f;font-size:13px">
+        <strong>Some drawing won't be kept</strong><br>
+        ${esc(lost.join(", "))}: freehand drawing, plain dots and plain lines from the original aren't kept, because they were saved before they could be changed.
+        To keep them, cancel and choose Back to as saved on that picture.</div>` : ""}
       <textarea class="fe-input" rows="3" maxlength="300" placeholder="e.g. Wrong area ticked; corrected after checking with Dr Teh"></textarea>
       <p class="lh-error" role="alert" hidden></p>
       <div class="lh-actions"><button type="button" class="lh-btn is-quiet" data-act="no">Cancel</button>
@@ -795,6 +799,11 @@ export async function mountFormFill(container, param, { staff, embedded = null }
     }
     const a = annots[id];
     return a && a.total ? a.total() : null;
+  };
+  // Saved before lines and dots were kept separately: only the marks (and arrows with a value) come back
+  const oldInkOf = (id) => {
+    const v = editing ? sub.answers[id] : null;
+    return !!v && typeof v === "object" && !Array.isArray(v.strokes) && PNG_RE.test(v.drawing || "");
   };
   const wrap = (id) => sheet.querySelector(`[data-fid="${CSS.escape(id)}"]`);
   // Hidden from staff: hidden with a class, not `hidden`, so calculations, tags and show-when rules still read the answer
@@ -1075,13 +1084,11 @@ export async function mountFormFill(container, param, { staff, embedded = null }
   }
   refresh();
 
-  /* ---------- Editing: the markings on pictures can be changed ---------- */
+  /* ---------- Editing: the markings on pictures open ready to change ---------- */
   if (editing) {
     const markable = fields.filter((f) => f.type === "image" && f.source !== "staff" && f.annotate && f.fileId);
     const savedPic = (f) => (sub.answers[f.id] && typeof sub.answers[f.id] === "object" ? sub.answers[f.id] : {});
-    // Saved before lines and dots were kept separately: only the marks (and arrows with a value) come back
-    const oldInk = (f) => !Array.isArray(savedPic(f).strokes) && PNG_RE.test(savedPic(f).drawing || "");
-    const OLD_NOTE = "This record was saved before drawn lines were kept separately. Marks and arrows with a value come back; freehand drawing, plain dots and plain lines don't, so they're left off if you change the markings and save.";
+    const OLD_NOTE = "Saved before drawn lines were kept separately. The marks are back and can be changed. If you change anything on this picture, its freehand drawing, plain dots and plain lines are left off. Leave it untouched to keep it exactly as saved.";
     const bar = (f, html) => {
       const w = wrap(f.id);
       if (!w) return;
@@ -1089,14 +1096,11 @@ export async function mountFormFill(container, param, { staff, embedded = null }
       if (old) old.remove();
       if (html) w.insertAdjacentHTML("beforeend", `<div class="ff-remark" style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-top:8px">${html}</div>`);
     };
-    const openBtn = (f) => bar(f, `<button type="button" class="lh-btn" data-remark="${esc(f.id)}">Change markings</button>${
-      oldInk(f) ? `<small class="fe-help">${esc(OLD_NOTE)}</small>` : ""}`);
 
     function openMarks(f) {
       const w = wrap(f.id);
       if (!w || annots[f.id]) return;
-      const sum = w.querySelector(".an-sum");
-      if (sum) sum.remove();
+      w.querySelectorAll(".an-sum").forEach((x) => x.remove());
       bar(f, '<small class="fe-help">Loading the markings…</small>');
       attachAnnotators(sheet, [f], {
         markSets, into: annots, restore: true, initial: { [f.id]: savedPic(f) },
@@ -1109,37 +1113,36 @@ export async function mountFormFill(container, param, { staff, embedded = null }
           if (ans && annots[f.id] && annots[f.id].setTag) annots[f.id].setTag(ans.value);
           bar(f, `${skipped.length ? `<small class="fe-help" style="color:#b45309">${skipped.length} mark${skipped.length === 1 ? "" : "s"} (${
             esc([...new Set(skipped)].join(", "))}) couldn't be put back, because the marking set no longer has that value.</small>` : ""}${
-            oldInk(f) ? `<small class="fe-help">${esc(OLD_NOTE)}</small>` : ""}
-            <button type="button" class="lh-btn is-quiet" data-unmark="${esc(f.id)}">Put back as saved</button>`);
+            oldInkOf(f.id) ? `<small class="fe-help" style="color:#b45309">${esc(OLD_NOTE)}</small>` : ""}
+            <button type="button" class="lh-btn is-quiet" data-unmark="${esc(f.id)}">Back to as saved</button>`);
           refresh();
         }, 0),
       });
     }
-    function keepMarks(f) {
+
+    // Back to the markings as saved: a fresh chart, so the old chart's buttons stop listening
+    function resetMarks(f) {
+      const w = wrap(f.id);
+      const box = w && w.querySelector("[data-annot-img]");
+      if (!box) return;
       delete annots[f.id];
       locked.add(f.id);
-      const w = wrap(f.id);
-        if (w) {
-        const box = w.querySelector("[data-annot-img]");
-        if (box) box.classList.remove("is-drawing");   // the saved view can show again
-        w.querySelectorAll(".an-sum").forEach((x) => x.remove());
-        const head = w.querySelector("[data-chart-total]");
-        if (head) head.innerHTML = "";
-      }
-      showSavedViews(sheet, [f], sub, staff);
-      openBtn(f);
+      const fresh = box.cloneNode(false);   // a copy without the old chart's listeners
+      fresh.classList.remove("is-drawing");
+      box.replaceWith(fresh);
+      const head = w.querySelector("[data-chart-total]");
+      if (head) head.innerHTML = "";
+      openMarks(f);
       refresh();
     }
-    // Records saved from now on open ready to change; older ones with a drawing ask first
-    markable.forEach((f) => { if (oldInk(f)) openBtn(f); else openMarks(f); });
+
+    markable.forEach(openMarks);
     sheet.addEventListener("click", (e) => {
-      const o = e.target.closest("[data-remark]");
       const k = e.target.closest("[data-unmark]");
-      const f = (o || k) && fields.find((x) => x.id === (o ? o.dataset.remark : k.dataset.unmark));
-      if (f) { if (o) openMarks(f); else keepMarks(f); }
+      const f = k && fields.find((x) => x.id === k.dataset.unmark);
+      if (f) resetMarks(f);
     });
   }
-
   // Consent checks run in the background, and again when a consent is saved in another tab
   const consentFields = fields.filter((f) => f.type === "consent_status" || f.type === "prescription_status");
   let consentReady = !consentFields.length;
@@ -1958,7 +1961,9 @@ export async function mountFormFill(container, param, { staff, embedded = null }
 
   async function saveEdit(answers, recordDate) {
     const stock = stockChanges(answers);
-    const reason = await editReasonDialog(stock);
+    const lost = fields.filter((f) => oldInkOf(f.id) && annots[f.id] && annots[f.id].isChanged && annots[f.id].isChanged())
+      .map((f) => String(f.label || f.fileName || "A picture").trim());
+    const reason = await editReasonDialog(stock, lost);
     if (!reason) return;
     saving = true;
     saveBtns.forEach((b) => { b.disabled = true; });
