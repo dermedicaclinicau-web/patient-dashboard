@@ -581,7 +581,8 @@ export function reviewDocket(result, products) {
         fixed: false, count: 1,
         formQty: intOrNull(l.formQty), toShelf: intOrNull(l.toShelf), toJt: intOrNull(l.toJt),
         // Ticked rather than numbered, and "Did this item come from Joanna's room?" (JT storage)
-        toShelfTick: yes(l.toShelf), toJtTick: yes(l.toJt), fromJt: yes(l.fromJt),
+        // "From" written in the To JT column means it came from JT storage
+        toShelfTick: yes(l.toShelf), toJtTick: yes(l.toJt), fromJt: yes(l.fromJt) || /^\s*from\b/i.test(String(l.toJt ?? "")),
       };
     })),
   };
@@ -597,6 +598,14 @@ export function reviewDocket(result, products) {
     const sum = sums.get(`${l.productId}|${l.formQty}`);
     if (sum !== l.formQty && sum % l.formQty !== 0) l.qtyCheck = `${sum} across the batches, ${l.formQty} on the docket`;
   });
+  // "From JT Store" written at the top (or read as the supplier), or the AI read it as a transfer: every line came from JT storage.
+  // A bare "JT" isn't enough: Dr Teh can receive a supplier delivery herself.
+  const FROM_JT = /\bfrom\s+(?:the\s+)?(?:jt|joanna)\b/i;
+  const JT_PLACE = /^(?:the\s+)?(?:jt|joanna'?s?)\s+(?:store|storage|room|stock)$/i;
+  const top = [review.receivedByText, review.supplier].map((x) => String(x || "").trim());
+  if (review.transferType === "transfer" || top.some((x) => FROM_JT.test(x) || JT_PLACE.test(x))) {
+    review.lines.forEach((l) => { if (l.qty > 0) l.fromJt = true; });
+  }
   // The Dermedica form says on each line whether it came from Joanna's room: all of them is a transfer, some is mixed
   const real = review.lines.filter((l) => l.qty > 0);
   const fromJtN = real.filter((l) => l.fromJt).length;
@@ -687,7 +696,7 @@ export function matchStaff(text, people) {
 }
 
 // Saves the docket and its photo. lines: [{ productId, productName, text, code, qty, unit, batch, expiry }]
-export async function saveDocketScan({ photo, result, review, lines, po, receivedBy, receivedByUid, receivedAt, note = "" }, staff) {
+export async function saveDocketScan({ photo, result, review, lines, po, receivedBy, receivedByUid, receivedAt, note = "", jobId = "" }, staff) {
   const uid = auth.currentUser && auth.currentUser.uid;
   if (!uid) throw new Error("Your session has ended. Log in again.");
   const ref = doc(collection(db, "scans"));
@@ -725,6 +734,7 @@ export async function saveDocketScan({ photo, result, review, lines, po, receive
     receivedAt: receivedAt.toISOString(),
     lines, note: String(note || "").trim().slice(0, 1000), photo: file,
     raw: JSON.stringify(result).slice(0, 20000), receiptId: "",
+    ...(jobId ? { jobId: String(jobId).slice(0, 80) } : {}),
     by: String((staff && staff.name) || "").slice(0, 120), byUid: uid, at: serverTimestamp(),
   });
   return { id: ref.id, photoUrl: file ? file.url : "", photoPath: file ? file.path : "" };
@@ -747,7 +757,13 @@ export async function markDocketTransferred(scanId, { moved = [], releases = [] 
   });
 }
 
-
+// The docket a background scan already saved (the app closed mid-save), or null
+export async function findDocketByJob(jobId) {
+  if (!jobId) return null;
+  const snap = await getDocs(query(collection(db, "scans"), where("jobId", "==", String(jobId))));
+  const d = snap.docs.find((x) => x.data().kind === "docket");
+  return d ? { id: d.id, ...d.data() } : null;
+}
 /* ---------- Product prescriptions ---------- */
 export async function readPrescription(base64, rxProducts) {
   let res;

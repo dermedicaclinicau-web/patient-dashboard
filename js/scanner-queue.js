@@ -194,22 +194,28 @@ async function finish(it, prep, read) {
     emit("saved");
     return;
   }
-  // The Scan app: a delivery docket is saved and the Onsite Team is emailed, nobody is asked
+  // The Scan app: a delivery docket is saved, an internal transfer is moved to the Shelf when it's clear. Nobody is asked.
   if (ok && read.kind === "docket" && document.body.classList.contains("scan-app")) {
-    const d = await autoDocket({ photo: prep.blob, result: read.result, products: await products(), staff: staffNow });
+    const d = await autoDocket({ photo: prep.blob, result: read.result, products: await products(), staff: staffNow, jobId: it.id });
     finishScanJob(it.id);
     emit("saved");
     const rv = (d && d.review) || {};
-    const moved = rv.transferType === "transfer";
-    okPopup({ tone: "ok", photo: prep.blob, title: "✓ Done: docket sent",
-      text: [moved
-          ? "The internal transfer docket from JT storage is saved."
-          : `The ${rv.supplier ? `${rv.supplier} ` : ""}delivery docket is saved${d && d.po ? ` (order ${d.po.number})` : ""}.`,
-        `The Onsite Team is emailed in the next few minutes to ${moved ? "check" : "receive"} it. You don't need to do anything else.`,
-        "Put the boxes and the paper docket in the receiving spot, then scan the next one."] });
+    const jt = rv.transferType === "transfer";
+    const what = d && d.moved ? (d.moved.moved || []).map((m) => `${m.qty} × ${m.name}`).join(", ") : "";
+    okPopup(jt && d.moved
+      ? { tone: "ok", photo: prep.blob, title: "✓ Moved to the Shelf",
+          text: [`From JT storage: ${what || "the items on the docket"}.`,
+            "It's done, nothing more to do. Put the stock away and the paper docket in the receiving spot."] }
+      : jt
+        ? { tone: "warn", photo: prep.blob, title: "Docket saved: it needs a check",
+            text: [`It wasn't moved to the Shelf by itself, because ${(d && d.why) || "something needs checking"}.`,
+              "The Onsite Team is emailed in the next few minutes to finish it. You don't need to do anything else."] }
+        : { tone: "ok", photo: prep.blob, title: "✓ Done: docket sent",
+            text: [`The ${rv.supplier ? `${rv.supplier} ` : ""}delivery docket is saved${d && d.po ? ` (order ${d.po.number})` : ""}.`,
+              `The Onsite Team is emailed in the next few minutes to ${rv.transferType === "mixed" ? "check" : "receive"} it. You don't need to do anything else.`,
+              "Put the boxes and the paper docket in the receiving spot, then scan the next one."] });
     return;
-  }
-  
+  }  
   // A docket, not sure what it is, or not read: kept under Ready to check, to open and finish
   await parkScan(it.id, prep.base64, it.kind, it.kind === "auto" ? read.kind : "");
   emit("parked");

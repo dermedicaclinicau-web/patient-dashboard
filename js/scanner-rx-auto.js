@@ -7,9 +7,10 @@ import { db, auth } from "./firebase-config.js";
 import { doc, getDoc, setDoc, collection, serverTimestamp } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
 import { reviewRx, findRxPatient, rxScanExists, saveRxScan, staffList,
   startReview, reviewBilling, findBooking, earlierScans, saveBillingScan,
-  reviewDocket, rankPos, listOpenPos, matchStaff, saveDocketScan } from "./scanner-api.js";
+  reviewDocket, rankPos, listOpenPos, matchStaff, saveDocketScan, markDocketTransferred, findDocketByJob } from "./scanner-api.js";
 import { rxProductList } from "./rx-products.js";
-import { dayKey } from "./inventory-api.js";
+import { dayKey, listAllLots, findJtLot, transferFromJt, listReleases } from "./inventory-api.js";
+import { callApi } from "./appointments.js";
 
 const addDays = (key, n) => {
   const [y, m, d] = key.split("-").map(Number);
@@ -135,40 +136,106 @@ export async function autoBilling({ photo, result, products, staff }) {
   return { saved: false, id: saved.id, name, reasons, reviewer, review };
 }
 
-/* ---------- Delivery dockets (the Scan app): saved by themselves for Reception to receive ---------- */
-// Linked to its order only when it's clear (the PO number is on it, or it's that supplier's only open order).
-// → { id, po, review }
-export async function autoDocket({ photo, result, products, staff }) {
+/* ---------- Delivery dockets (the Scan app): saved by themselves ---------- */
+// A supplier delivery is linked to its order only when it's clear (the PO number is on it, or it's that supplier's
+// only open order), and waits for the Onsite Team to receive it.
+// An internal transfer (every line from JT storage) is moved to the Shelf by itself, the same as "Move to the Shelf"
+// on the docket screen, when every line is clear. Otherwise it waits, and the Onsite Team is emailed to finish it.
+// jobId: the background scan's id. Tried again, the same docket is used, so stock is never moved twice.
+// → { id, po, review, moved?: { moved, releases }, why?: why it wasn't moved }
+export async function autoDocket({ photo, result, products, staff, jobId = "" }) {
   const review = reviewDocket(result, products);
-  const [pos, people] = await Promise.all([listOpenPos().catch(() => []), staffList().catch(() => [])]);
+  const transfer = review.transferType === "transfer";
+  const done = jobId ? await findDocketByJob(jobId).catch(() => null) : null;
+  if (done && done.status === "transferred") {
+    return { id: done.id, po: null, review, moved: { moved: done.moved || [], releases: [] } };
+  }
+  const [pos, people] = await Promise.all([transfer ? [] : listOpenPos().catch(() => []), staffList().catch(() => [])]);
   const ranked = rankPos(review, pos);
   const top = ranked[0];
   const sameSupplier = ranked.filter((r) => r.supplierMatch);
-  const po = top && (top.numberMatch || (top.supplierMatch && sameSupplier.length === 1)) ? top.po : null;
+  const po = !transfer && top && (top.numberMatch || (top.supplierMatch && sameSupplier.length === 1)) ? top.po : null;
   const who = matchStaff(review.receivedByText, people);
-  let at = new Date();
-  if (/^\d{4}-\d{2}-\d{2}$/.test(review.receivedDate || "")) {
-    const d = new Date(`${review.receivedDate}T${/^\d{2}:\d{2}$/.test(review.receivedTime || "") ? review.receivedTime : "12:00"}`);
-    const days = (Date.now() - d) / 864e5;
-    if (!isNaN(d) && days > -1 && days < 60) at = d;
+  const byName = who ? who.name : (staff && staff.name) || "";
+  let id = done ? done.id : "";
+  if (!id) {
+    let at = new Date();
+    if (/^\d{4}-\d{2}-\d{2}$/.test(review.receivedDate || "")) {
+      const d = new Date(`${review.receivedDate}T${/^\d{2}:\d{2}$/.test(review.receivedTime || "") ? review.receivedTime : "12:00"}`);
+      const days = (Date.now() - d) / 864e5;
+      if (!isNaN(d) && days > -1 && days < 60) at = d;
+    }
+    const byId = new Map(products.map((p) => [p.id, p]));
+    const onPo = new Set(po ? (po.lines || []).map((l) => l.productId).filter(Boolean) : []);
+    const lines = review.lines.map((l) => {
+      const p = byId.get(l.productId);
+      const tracked = !!(p && p.tracked);
+      return {
+        productId: l.productId, productName: p ? p.name : "", text: l.text, code: l.code, qty: l.qty, unit: l.unit,
+        batch: tracked ? String(l.batch || "").trim() : "", expiry: tracked ? String(l.expiry || "") : "", edited: false,
+        formQty: l.formQty ?? null, toShelf: l.toShelf ?? null, toJt: l.toJt ?? null,
+        toShelfTick: !!l.toShelfTick, toJtTick: !!l.toJtTick, fromJt: !!l.fromJt,
+        extra: !!po && !(l.productId && onPo.has(l.productId)), skip: transfer ? false : !!l.fromJt,
+      };
+    });
+    const saved = await saveDocketScan({
+      photo, result, review, lines, po, jobId,
+      receivedBy: byName, receivedByUid: who ? who.id : String((staff && staff.uid) || ""), receivedAt: at, note: "",
+    }, staff);
+    id = saved.id;
   }
-  const byId = new Map(products.map((p) => [p.id, p]));
-  const onPo = new Set(po ? (po.lines || []).map((l) => l.productId).filter(Boolean) : []);
-  const lines = review.lines.map((l) => {
-    const p = byId.get(l.productId);
-    const tracked = !!(p && p.tracked);
-    return {
-      productId: l.productId, productName: p ? p.name : "", text: l.text, code: l.code, qty: l.qty, unit: l.unit,
-      batch: tracked ? String(l.batch || "").trim() : "", expiry: tracked ? String(l.expiry || "") : "", edited: false,
-      formQty: l.formQty ?? null, toShelf: l.toShelf ?? null, toJt: l.toJt ?? null,
-      toShelfTick: !!l.toShelfTick, toJtTick: !!l.toJtTick, fromJt: !!l.fromJt,
-      extra: !!po && !(l.productId && onPo.has(l.productId)), skip: !!l.fromJt,
-    };
+  if (!transfer) return { id, po, review };
+  const t = await autoTransfer(id, review, products, staff, byName).catch((err) => {
+    console.warn("Internal transfer not moved by itself:", err);
+    return { why: err && err.code === "permission-denied"
+      ? "your access doesn't include moving JT storage stock"
+      : "something went wrong while moving it" };
   });
-  const saved = await saveDocketScan({
-    photo, result, review, lines, po,
-    receivedBy: who ? who.name : (staff && staff.name) || "",
-    receivedByUid: who ? who.id : String((staff && staff.uid) || ""), receivedAt: at, note: "",
-  }, staff);
-  return { id: saved.id, po, review };
+  return { id, po: null, review, ...t };
+}
+
+// Every line matched to one batch in JT storage, with enough there, or nothing moves. → { moved } or { why }
+async function autoTransfer(scanId, review, products, staff, byName) {
+  const byId = new Map(products.map((p) => [p.id, p]));
+  const lots = await listAllLots();
+  const used = new Map();
+  const go = [];
+  for (const l of review.lines) {
+    if (!l.qty) continue;
+    const p = byId.get(l.productId);
+    if (!p) return { why: `“${l.text || "a line"}” isn't matched to a product` };
+    if (l.conf < 0.6 || l.codeClash) return { why: `it needs checking that ${p.name} is the right product` };
+    if (l.qtyCheck) return { why: `the ${p.name} quantities don't add up` };
+    const f = findJtLot(p, lots, l.batch, l.expiry);
+    // No batch on the form: the only batch in JT storage is used (the same as the docket screen)
+    const noBatch = !String(l.batch || "").trim();
+    const lot = f.match || (noBatch && p.tracked && f.options.length === 1 ? f.options[0] : null);
+    if (!lot) {
+      return { why: !f.options.length ? `there's no ${p.name} in JT storage`
+        : f.sameBatch && f.sameBatch.length ? `the ${p.name} batch is in JT storage with a different expiry`
+        : `it couldn't tell which ${p.name} batch in JT storage was moved` };
+    }
+    const total = (used.get(lot.id) || 0) + l.qty;
+    used.set(lot.id, total);
+    if (total > lot.qty) return { why: `JT storage only has ${lot.qty} of ${p.name}${lot.batch ? ` (${lot.batch})` : ""}` };
+    go.push({ productId: p.id, batch: lot.batch, expiry: lot.expiry, qty: l.qty });
+  }
+  if (!go.length) return { why: "no quantities were read" };
+
+  const pids = new Set(go.map((x) => x.productId));
+  const waiting = await listReleases(100)
+    .then((list) => list.filter((r) => r.status === "pending" && pids.has(r.productId))).catch(() => []);
+  const note = `Moved by itself from the scanned docket${byName ? ` · Scanned by ${byName}` : ""}`;
+  let res;
+  try {
+    res = await transferFromJt(go, { scanId, note, approve: waiting.length > 0 }, staff);
+  } catch (err) {
+    // Not allowed to approve JT requests: nothing moved (rolled back), so it's moved without approving them
+    if (!(err && err.code === "permission-denied" && waiting.length)) throw err;
+    res = await transferFromJt(go, { scanId, note, approve: false }, staff);
+  }
+  await markDocketTransferred(scanId, res).catch((err) => console.warn("Scan not marked as transferred:", err));
+  (res.releases || []).forEach((r) => callApi({ action: "inventory", op: "notifyReleaseUpdate", releaseId: r.id })
+    .catch((err) => console.warn("Release email failed:", err)));
+  return { moved: res };
 }
