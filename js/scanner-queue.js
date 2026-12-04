@@ -194,16 +194,22 @@ async function finish(it, prep, read) {
     emit("saved");
     return;
   }
-  // The Scan app: a delivery docket is saved and goes to Reception, nobody is asked
+  // The Scan app: a delivery docket is saved and the Onsite Team is emailed, nobody is asked
   if (ok && read.kind === "docket" && document.body.classList.contains("scan-app")) {
     const d = await autoDocket({ photo: prep.blob, result: read.result, products: await products(), staff: staffNow });
     finishScanJob(it.id);
     emit("saved");
-    okPopup({ tone: "ok", photo: prep.blob, title: "Sent to Reception",
-      text: [`Delivery docket${d.review.supplier ? ` from ${d.review.supplier}` : ""} saved${d.po ? ` against ${d.po.number}` : ""}.`,
-        "Reception receives it into stock from the portal. You can take the next photo."] });
+    const rv = (d && d.review) || {};
+    const moved = rv.transferType === "transfer";
+    okPopup({ tone: "ok", photo: prep.blob, title: "✓ Done: docket sent",
+      text: [moved
+          ? "The internal transfer docket from JT storage is saved."
+          : `The ${rv.supplier ? `${rv.supplier} ` : ""}delivery docket is saved${d && d.po ? ` (order ${d.po.number})` : ""}.`,
+        `The Onsite Team is emailed in the next few minutes to ${moved ? "check" : "receive"} it. You don't need to do anything else.`,
+        "Put the boxes and the paper docket in the receiving spot, then scan the next one."] });
     return;
   }
+  
   // A docket, not sure what it is, or not read: kept under Ready to check, to open and finish
   await parkScan(it.id, prep.base64, it.kind, it.kind === "auto" ? read.kind : "");
   emit("parked");

@@ -556,7 +556,7 @@ export function mountScanner(container, { staff = null, kindPicker = true } = {}
       </div>
       <div class="scan-reading" data-role="reading"${queueState().busy ? "" : " hidden"} aria-live="polite">
         <strong><span class="scan-reading-spin" aria-hidden="true"></span><span data-role="readtext">Reading the photo…</span></strong>
-        <small>Delivery dockets are sent to Reception by themselves.</small>
+        <small>Delivery dockets are sent to the Onsite Team by themselves.</small>
       </div>
     </div>
     <div class="scan-bar">
