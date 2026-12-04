@@ -567,6 +567,8 @@ export function reviewDocket(result, products) {
     receivedTime: /^\d{2}:\d{2}$/.test(String(result.receivedTime || "")) ? result.receivedTime : "",
     formType: result.formType === "dermedica" ? "dermedica" : "supplier",
     transferType: ["delivery", "transfer"].includes(result.transferType) ? result.transferType : "",
+    // Where the stock came from, read from whichever version of the form it is (Code.gs: stockFrom)
+    stockFrom: ["jt", "supplier"].includes(result.stockFrom) ? result.stockFrom : "",
     lines: joinDocketLines((result.lines || []).slice(0, 60).map((l) => {
       const read = known.has(String(l.productId || "")) ? String(l.productId) : "";
       const fromCode = byCode.get(codeKey(l.code)) || "";
@@ -603,9 +605,13 @@ export function reviewDocket(result, products) {
   const FROM_JT = /\bfrom\s+(?:the\s+)?(?:jt|joanna)\b/i;
   const JT_PLACE = /^(?:the\s+)?(?:jt|joanna'?s?)\s+(?:store|storage|room|stock)$/i;
   const top = [review.receivedByText, review.supplier].map((x) => String(x || "").trim());
-  if (review.transferType === "transfer" || top.some((x) => FROM_JT.test(x) || JT_PLACE.test(x))) {
+  // "From JT Store" ticked or written, or the AI read it as a transfer: every line came from JT storage.
+  // The wording check is only a backup, and never overrides "From supplier" being ticked.
+  const jtWords = review.stockFrom !== "supplier" && top.some((x) => FROM_JT.test(x) || JT_PLACE.test(x));
+  if (review.stockFrom === "jt" || review.transferType === "transfer" || jtWords) {
     review.lines.forEach((l) => { if (l.qty > 0) l.fromJt = true; });
   }
+  if (review.stockFrom) review.formType = "dermedica";
   // The Dermedica form says on each line whether it came from Joanna's room: all of them is a transfer, some is mixed
   const real = review.lines.filter((l) => l.qty > 0);
   const fromJtN = real.filter((l) => l.fromJt).length;
