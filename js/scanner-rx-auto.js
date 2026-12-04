@@ -239,3 +239,27 @@ async function autoTransfer(scanId, review, products, staff, byName) {
     .catch((err) => console.warn("Release email failed:", err)));
   return { moved: res };
 }
+
+/* ---------- Dockets saved before the automatic move: tried again ---------- */
+// Every waiting docket (from today unless all: true) that reads as an internal transfer is moved, the same way as a new scan.
+// Anything unclear is left for the docket screen. → one line per docket, for console.table
+export async function retryWaitingTransfers(staff, { all = false } = {}) {
+  const [{ listWaitingDockets }, { listProducts }] = await Promise.all([import("./scanner-api.js"), import("./inventory-api.js")]);
+  const [waiting, products] = await Promise.all([listWaitingDockets(), listProducts()]);
+  const today = dayKey();
+  const out = [];
+  for (const scan of waiting) {
+    if (!all && scan.dateKey !== today) continue;
+    let result = null;
+    try { result = JSON.parse(scan.raw || "null"); } catch { result = null; }
+    if (!result) { out.push({ docket: scan.id, result: "Skipped: what was read wasn't kept" }); continue; }
+    const review = reviewDocket(result, products);
+    if (review.transferType !== "transfer") continue;   // supplier deliveries and mixed forms: left as they are
+    const t = await autoTransfer(scan.id, review, products, staff, scan.receivedBy || scan.by || "")
+      .catch((err) => ({ why: err && err.code === "permission-denied"
+        ? "your access doesn't include moving JT storage stock" : String((err && err.message) || err) }));
+    out.push({ docket: scan.id, scanned: scan.by || "",
+      result: t.moved ? `Moved: ${(t.moved.moved || []).map((m) => `${m.qty} × ${m.name}`).join(", ")}` : `Not moved: ${t.why}` });
+  }
+  return out.length ? out : [{ result: "No waiting internal transfer dockets found" }];
+}
