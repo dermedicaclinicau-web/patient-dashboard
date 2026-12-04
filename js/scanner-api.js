@@ -20,6 +20,10 @@ const normName = (s) => String(s || "").toLowerCase().replace(/[^a-z]+/g, " ").t
 const stableList = (list) => list.slice().sort((a, b) => (String(a.id) < String(b.id) ? -1 : String(a.id) > String(b.id) ? 1 : 0));
 const stableNames = (list) => (Array.isArray(list) ? list.slice().sort() : list);
 export const money = (n) => (n === null || n === undefined ? "" : `$${Number.isInteger(Number(n)) ? Number(n) : Number(n).toFixed(2)}`);
+const isDay = (v) => /^\d{4}-\d{2}-\d{2}$/.test(String(v || ""));
+// The clinic's day (Perth) a photo was taken on: YYYY-MM-DD, or "" when the time isn't known
+export const scanDayOf = (ms) => (ms ? new Date(ms).toLocaleDateString("en-CA", { timeZone: "Australia/Perth" }) : "");
+const dayBefore = (key) => { const [y, m, d] = key.split("-").map(Number); return new Date(Date.UTC(y, m - 1, d - 1)).toISOString().slice(0, 10); };
 
 /* ---------- Testing: which AI reads the photo ---------- */
 // scan.html?ai=claude or ?ai=gemini picks it on this device (remembered). ?ai=off goes back to the default.
@@ -290,7 +294,10 @@ export function reviewBilling(lines, result, products) {
     lines: out, productsTotal,
     flagCount: out.filter((l) => l.flags.length).length,
     patientName: String(result.patientName || "").slice(0, 150),
-    apptDate: /^\d{4}-\d{2}-\d{2}$/.test(result.date || "") ? result.date : "",
+    // The date on the sheet. Not read: the scan day the booking was found on (dateFromScan, set after findBooking)
+    apptDate: isDay(result.date) ? result.date : isDay(result.dateFromScan) ? result.dateFromScan : "",
+    apptDateFrom: isDay(result.date) ? "sheet" : isDay(result.dateFromScan) ? "scan" : "",
+    scanDay: isDay(result.scanDay) ? result.scanDay : "",
     apptTime: String(result.time || "").slice(0, 20),
     provider: String(result.provider || "").slice(0, 80),
   };
@@ -393,9 +400,22 @@ export async function bookingsOn(dateKey) {
   return list.filter((a) => a.patientName || a.patientId).sort((a, b) => (a.sortMinutes || 0) - (b.sortMinutes || 0));
 }
 
-// The booking this sheet belongs to: name ×3, same start time +1, same provider +0.5. Needs 2 or more.
+// No date read on the sheet: the day the photo was taken, then the day before (sheets scanned the next morning).
+// A day is only used when the patient is booked on it; the date is then filled in on the review.
+// Not booked on either day: the scan date is still used, with that day's bookings to choose from.
 export async function findBooking(review) {
-  const date = review.apptDate || dayKey();
+  if (review.apptDate) return matchOn(review.apptDate, review);
+  const scan = review.scanDay || dayKey();
+  const first = await matchOn(scan, review);
+  if (first.match) return fromScan(review, first);
+  const before = await matchOn(dayBefore(scan), review);
+  if (before.match) return fromScan(review, before);
+  return fromScan(review, first);
+}
+const fromScan = (review, r) => { review.apptDate = r.date; review.apptDateFrom = "scan"; return { ...r, fromScan: true }; };
+
+// The booking this sheet belongs to on one day: name ×3, same start time +1, same provider +0.5. Needs 2 or more.
+async function matchOn(date, review) {
   const list = await bookingsOn(date);
   const t = minutesOf(review.apptTime);
   const prov = nameWords(review.provider).filter((w) => w !== "dr").pop() || "";

@@ -759,7 +759,8 @@ export function mountScanner(container, { staff = null, kindPicker = true } = {}
 
   function resultHtml() {
     const r = st.review;
-    const when = [r.apptDate && niceDate(r.apptDate), r.apptTime, r.provider].filter(Boolean).join(" · ");
+    const when = [r.apptDate && `${niceDate(r.apptDate)}${r.apptDateFrom === "scan" ? " (not on the sheet: scan date)" : ""}`,
+      r.apptTime, r.provider].filter(Boolean).join(" · ");
     return `${headHtml()}${bannerHtml()}
       <div class="scan-res-head">
         <button type="button" class="scan-thumb" data-act="big" aria-label="Show the photo larger"><img src="${st.photoUrl}" alt="" /></button>
@@ -1179,6 +1180,7 @@ export function mountScanner(container, { staff = null, kindPicker = true } = {}
     rereview();
     // Which booked patient this is. Never stops the scan if it can't be worked out.
     st.booking = await findBooking(st.review).catch((err) => { console.warn("Booking match failed:", err); return null; });
+    if (st.booking && st.booking.fromScan) { st.result.dateFromScan = st.booking.date; rereview(); }   // kept through later edits
     st.patient = fromBooking(st.booking && st.booking.match);
     st.pickPatient = false;
     st.mode = "result";

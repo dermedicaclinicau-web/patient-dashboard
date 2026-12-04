@@ -3,7 +3,7 @@
 // Prescriptions and billing sheets are saved (or sent to be checked). Dockets, photos it couldn't sort, and ones it
 // couldn't read are kept under Ready to check for the person who took them.
 import { auth } from "./firebase-config.js";
-import { preparePhoto, readAuto, readForQueue, setScanJob, newScanJobId, parkScan, openScanJob, finishScanJob } from "./scanner-api.js";
+import { preparePhoto, readAuto, readForQueue, setScanJob, newScanJobId, parkScan, openScanJob, finishScanJob, scanDayOf } from "./scanner-api.js";
 import { autoRx, autoBilling, autoDocket } from "./scanner-rx-auto.js";
 import { listProducts } from "./inventory-api.js";
 import { rxProductList } from "./rx-products.js";
@@ -186,6 +186,7 @@ async function finish(it, prep, read) {
     return;
   }
   if (ok && read.kind === "billing") {
+    read.result.scanDay = scanDayOf(it.at);   // no date on the sheet: the day the photo was taken, not the day it's saved
     const d = await autoBilling({ photo: prep.blob, result: read.result, products: await products(), staff: staffNow });
     finishScanJob(it.id);
     showToast(d.saved ? `✓ Billing sheet saved${d.name ? `: ${d.name}` : ""}`

@@ -65,14 +65,14 @@ export function mountConsumableRecord(el, { staff, onExit = null } = {}) {
     const tile = (x) => `<button type="button" class="cr-tile is-${x.kind}" data-place="${esc(x.id)}">
         <span class="cr-tile-ic">${ic(IC[x.kind])}</span><strong>${esc(x.name)}</strong>
         ${x.kind === "machine" && x.room && placeOf(x.room) ? `<small>${esc(placeOf(x.room).name)}</small>` : ""}</button>`;
-    return `${head("Record usage", "Where are you?", onExit ? "exit" : "")}
+    return `${head("Checkout to room or device", "Which room or device is it for?", onExit ? "exit" : "")}
       ${last ? `<button type="button" class="cr-again" data-place="${esc(last.id)}">
           <span class="cr-tile-ic">${ic(IC[last.kind])}</span>
           <span class="cr-again-t"><small>Same as last time</small><strong>${esc(last.name)}</strong></span>
           <span class="cr-go" aria-hidden="true">›</span></button>` : ""}
       ${rooms.length ? `<h3 class="cr-h">Rooms</h3><div class="cr-tiles">${rooms.map(tile).join("")}</div>` : ""}
-      ${machines.length ? `<h3 class="cr-h">Machines</h3><div class="cr-tiles">${machines.map(tile).join("")}</div>` : ""}
-      ${st.places.length ? "" : '<div class="cr-empty">No rooms or machines are set up yet. Ask an Admin to add them in Inventory → Places.</div>'}`;
+      ${machines.length ? `<h3 class="cr-h">Devices</h3><div class="cr-tiles">${machines.map(tile).join("")}</div>` : ""}
+      ${st.places.length ? "" : '<div class="cr-empty">No rooms or devices are set up yet. Ask an Admin to add them in Inventory → Places.</div>'}`;
   }
 
   function photoHtml() {
@@ -154,7 +154,7 @@ export function mountConsumableRecord(el, { staff, onExit = null } = {}) {
     return `<div class="cr-done"><span class="cr-done-tick">${ic(IC.check)}</span><h2>Saved</h2>
       <ul class="cr-done-list">${st.saved.map((s) => `<li><span class="cr-ph sm">${thumbOf(s.p)}</span>
         <span><strong>${esc(plural(s.qty, s.unit))} · ${esc(s.p.name)}</strong><small>${esc(s.note)}</small></span></li>`).join("")}</ul>
-      <button type="button" class="cr-big is-pri" data-cr="more">${ic(IC.camera)}<span>Record more in ${esc(st.place.name)}</span></button>
+      <button type="button" class="cr-big is-pri" data-cr="more">${ic(IC.camera)}<span>Check out more to ${esc(st.place.name)}</span></button>
       <button type="button" class="cr-big" data-cr="place">Change room</button>
       ${onExit ? '<button type="button" class="cr-link" data-cr="exit">Back to Scanner</button>' : ""}</div>`;
   }

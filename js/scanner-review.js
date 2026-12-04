@@ -25,6 +25,11 @@ const lineText = (l) => `${parseInt(l.take, 10) || 0} × ${l.productName || "Not
 const itemKey = (it) => [it.product, it.strengths, it.quantity, it.directions, it.repeats].map((x) => String(x || "").trim()).join("|");
 const itemText = (it) => [it.product, it.strengths, it.quantity && `qty ${it.quantity}`].filter(Boolean).join(" ");
 const KIND_NAME = { billing: "Billing sheet", rx: "Prescription", docket: "Delivery docket" };
+// Was the date read from the sheet? (No: the scanner used the scan date, or older scans saved none)
+const dateOnSheet = (scan) => {
+  try { return /^\d{4}-\d{2}-\d{2}$/.test(String((JSON.parse(scan.raw || "null") || {}).date || "")); }
+  catch { return true; }
+};
 
 export async function openScanReview({ id, products = [], onChanged = () => {} }) {
   let scan;
@@ -67,7 +72,8 @@ export async function openScanReview({ id, products = [], onChanged = () => {} }
         <dt>Patient</dt><dd><strong>${esc(scan.patientName || "Not read")}</strong>${scan.patientPttId ? ` · ID ${esc(scan.patientPttId)}` : ""}
           ${scan.readName && scan.readName !== scan.patientName ? `<small class="muted">Written as “${esc(scan.readName)}”</small>` : ""}
           ${scan.bookedAt ? `<small class="muted">Booked ${esc(scan.bookedAt)}${scan.bookedWith ? ` with ${esc(scan.bookedWith)}` : ""}</small>` : ""}</dd>
-        <dt>Appointment</dt><dd>${esc([niceDate(scan.apptDate), scan.apptTime, scan.provider].filter(Boolean).join(" · ") || "Not read")}</dd>
+        <dt>Appointment</dt><dd>${esc([niceDate(scan.apptDate || scan.dateKey), scan.apptTime, scan.provider].filter(Boolean).join(" · ") || "Not read")}
+          ${dateOnSheet(scan) ? "" : '<small class="muted">Date not on the sheet: the scan date is used</small>'}</dd>
       </dl>
       <table class="inv-table"><thead><tr><th>Product</th><th>Given</th><th>Fee</th></tr></thead><tbody>${lines.length
         ? lines.map((l) => `<tr><td>${esc(l.productName || "Not matched")}
@@ -182,7 +188,8 @@ export async function openScanReview({ id, products = [], onChanged = () => {} }
   function billingEdit() {
     return `${patientHtml()}
       <section class="rx-sec"><h4>Appointment date</h4>
-        <input type="date" class="fe-input" data-role="date" value="${esc(st.d.apptDate)}" max="${dayKey()}" /></section>
+        <input type="date" class="fe-input" data-role="date" value="${esc(st.d.apptDate)}" max="${dayKey()}" />
+        ${dateOnSheet(scan) ? "" : '<small class="muted">Not on the sheet: taken from the scan date. Change it if the visit was another day.</small>'}</section>
       <section class="rx-sec"><h4>Products given</h4>
         <div data-role="lines">${st.d.lines.map(lineHtml).join("") || '<p class="tb-none">No products.</p>'}</div>
         <button type="button" class="hx-add" data-act="line-add">+ Add a product</button>
@@ -254,7 +261,7 @@ export async function openScanReview({ id, products = [], onChanged = () => {} }
     if (scan.kind === "billing") {
       st.d = {
         patient: { name: scan.patientName || "", pttId: scan.patientPttId || "", staff: scan.bookedWith || "", time: scan.bookedAt || "" },
-        apptDate: scan.apptDate || "", note: scan.note || "", reason: scan.status === "check" ? "Checked against the photo" : "",
+        apptDate: scan.apptDate || scan.dateKey || "", note: scan.note || "", reason: scan.status === "check" ? "Checked against the photo" : "",
         lines: (scan.lines || []).map((l) => ({ ...l, take: parseInt(l.take, 10) || 0, fee: l.fee ?? null, feeEdited: false })),
       };
     } else {
