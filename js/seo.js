@@ -18,7 +18,7 @@ import { loadLeads, peekLeads, clearLeads, leadsPageHtml, leadsTotals, leadsByPa
 import { renderResults } from "./seo-results.js";
 import { renderGbp, clearGbp, loadGbp, peekGbp, gbpTotals, gbpTabHtml } from "./seo-gbp.js";
 import { renderSocial } from "./seo-social.js";
-
+import { renderTeamReport } from "./seo-team.js";
 const TABS = [
   { id: "overview", label: "Overview" },
   { id: "advisor", label: "Advisor" },
@@ -34,6 +34,7 @@ const TABS = [
   { id: "audience", label: "Audience" },
   { id: "results", label: "Results" },
   { id: "log", label: "Change log" },
+  { id: "reports", label: "Reports", admin: true },
   { id: "settings", label: "Settings", manage: true },
 ];
 
@@ -543,7 +544,8 @@ export async function mountSeo(el, opts = {}) {
   const seoAll = can("menu.seo");
   const socialOk = can("social.plan") || can("social.approve");
   const tabs = (seoAll ? TABS.filter((t) => !t.manage || can("seo.manage")) : TABS.filter((t) => t.id === "social"))
-    .filter((t) => t.id !== "social" || socialOk);
+    .filter((t) => t.id !== "social" || socialOk)
+    .filter((t) => !t.admin || isAdmin);
   let work = null;
   const [param0, ...paramRest] = String(param || "").split("/");
   let tab = tabs.some((t) => t.id === param0) ? param0 : seoAll ? "overview" : "social";
@@ -740,6 +742,7 @@ export async function mountSeo(el, opts = {}) {
     if (tab === "write") { const wp = writeParam; writeParam = ""; mountNewContent(body, { param: wp }); return; }
     if (tab === "opps") { renderTasks(body, ctx()); return; }
     if (tab === "results") { renderResults(body, ctx()); return; }
+    if (tab === "reports") { renderTeamReport(body, ctx()); return; }
     if (tab === "pages" && ui.pview === "clusters") { renderClusters(body, ctx()); return; }
     if (tab !== "overview" && tab !== "pages") { renderWorkTab(tab, body, ctx()); return; }
     body.innerHTML = warn + (tab === "overview" ? overviewHtml() : pagesShellHtml());
