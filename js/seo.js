@@ -19,6 +19,7 @@ import { renderResults } from "./seo-results.js";
 import { renderGbp, clearGbp, loadGbp, peekGbp, gbpTotals, gbpTabHtml } from "./seo-gbp.js";
 import { renderSocial } from "./seo-social.js";
 import { renderTeamReport } from "./seo-team.js";
+import { trackSeoTime } from "./seo-activity.js";
 const TABS = [
   { id: "overview", label: "Overview" },
   { id: "advisor", label: "Advisor" },
@@ -540,6 +541,7 @@ export async function mountSeo(el, opts = {}) {
   injectCss();
 
   const can = makeCan(opts);
+  trackSeoTime(opts.staff);   // time in the SEO section, for Reports
   const isAdmin = opts.isAdmin === true || /^admin$/i.test(String(opts.staff?.role || opts.staff?.staffRole || ""));
   const seoAll = can("menu.seo");
   const socialOk = can("social.plan") || can("social.approve");

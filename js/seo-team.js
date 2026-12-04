@@ -1,13 +1,18 @@
 // seo-team.js — SEO → Reports (Admins only).
-// The SEO results for a period, and what each person did: steps ticked and whether the nightly website check confirmed them,
-// skips, changes logged and whether they helped, and Social posts. Plus an Admin's note per person per month.
-// Reads: seo_task_log, seo_task_days, seo_tasks, social_posts, seo_staff_reviews, and the SEO data seo.js already loaded.
-// Writes: seo_staff_reviews/{yyyy-mm}__{person} (Admins only).
+// The SEO results for a period, and what each person did and when: time in the SEO section, the first and last thing they did
+// each day, steps ticked and whether the nightly website check confirmed them, skips, changes logged and whether they helped,
+// saves made to the website (from the portal, and straight in WordPress), the pages they worked on, and Social posts.
+// Plus an Admin's note per person per month.
+// Reads: seo_task_log, seo_task_days, seo_tasks, social_posts, seo_staff_reviews, seo_activity, seo_wp_edits, and the SEO data seo.js loaded.
+// Writes (Admins only): seo_staff_reviews/{yyyy-mm}__{person}, and seo_settings/main.wpPeople (which WordPress login is which person).
 import { db, auth } from "./firebase-config.js";
-import { collection, doc, getDocs, query, where, setDoc, serverTimestamp } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
+import { collection, doc, getDocs, query, where, setDoc, updateDoc, serverTimestamp } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
 import { titleOf, trackChip } from "./seo-work.js";
+import { callApi } from "./appointments.js";
 
-const PERIODS = [["7", "Last 7 days"], ["28", "Last 28 days"], ["thisMonth", "This month"], ["lastMonth", "Last month"], ["90", "Last 90 days"]];
+const PERIODS = [["today", "Today"], ["yesterday", "Yesterday"], ["7", "Last 7 days"], ["28", "Last 28 days"],
+  ["thisMonth", "This month"], ["lastMonth", "Last month"], ["90", "Last 90 days"]];
+const GRANS = [["day", "Daily"], ["week", "Weekly"], ["month", "Monthly"]];
 const REVIEW = { good: ["On track", "green"], ok: ["Needs support", "amber"], concern: ["Concern", "red"] };
 const SYSTEM = new Set(["website", "website check"]);
 const VERDICTS = ["helped", "flat", "worse", "thin"];
@@ -17,23 +22,35 @@ const VERDICTS = ["helped", "flat", "worse", "thin"];
 const tsDate = (t) => (t?.toDate ? t.toDate() : t instanceof Date ? t : t ? new Date(t) : null);
 const ms = (t) => tsDate(t)?.getTime() || 0;
 const PERTH = new Intl.DateTimeFormat("en-CA", { timeZone: "Australia/Perth" });
+const HM = new Intl.DateTimeFormat("en-GB", { timeZone: "Australia/Perth", hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
 const todayPerth = () => PERTH.format(new Date());
 const perthDay = (v) => { const d = tsDate(v); return d && !isNaN(d) ? PERTH.format(d) : ""; };
+const minOf = (d) => { const [h, m] = HM.format(d).split(":").map(Number); return (h % 24) * 60 + m; };
+const clock = (min) => { const h = Math.floor(min / 60) % 24, m = min % 60; return `${h % 12 || 12}:${String(m).padStart(2, "0")}${h < 12 ? "am" : "pm"}`; };
+const dur = (min) => (!min ? "—" : min < 60 ? `${min}m` : `${Math.floor(min / 60)}h${min % 60 ? ` ${min % 60}m` : ""}`);
 const addDays = (iso, n) => { const d = new Date(iso + "T00:00:00Z"); d.setUTCDate(d.getUTCDate() + n); return d.toISOString().slice(0, 10); };
 const daysBetween = (a, b) => Math.round((Date.parse(b + "T00:00:00Z") - Date.parse(a + "T00:00:00Z")) / 864e5);
+const weekStart = (iso) => addDays(iso, -((new Date(iso + "T00:00:00Z").getUTCDay() + 6) % 7));
 const pkey = (s) => String(s || "").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 80);
+const firstWord = (s) => pkey(s).split("-")[0] || "";
+const pageKey = (p) => String(p || "").trim().replace(/^https?:\/\/[^/]+/i, "").split(/[?#]/)[0].replace(/\/+$/, "").toLowerCase() || "/";
+const pk = (path, wpId) => (path ? pageKey(path) : wpId ? "wp:" + wpId : "");
 const plural = (n, w) => `${n} ${w}${n === 1 ? "" : "s"}`;
 const pct = (a, b) => (b ? Math.round((a / b) * 100) : null);
 const fmtDay = (iso) => new Date(iso + "T00:00:00Z").toLocaleDateString("en-AU", { weekday: "short", day: "numeric", month: "short", timeZone: "UTC" });
-const monthName = (ym) => new Date(ym + "-01T00:00:00Z").toLocaleDateString("en-AU", { month: "long", year: "numeric", timeZone: "UTC" });
+const fmtShort = (iso) => new Date(iso + "T00:00:00Z").toLocaleDateString("en-AU", { day: "numeric", month: "short", timeZone: "UTC" });
+const monthName = (ym) => new Date(ym.slice(0, 7) + "-01T00:00:00Z").toLocaleDateString("en-AU", { month: "long", year: "numeric", timeZone: "UTC" });
 const when = (t) => {
   const d = tsDate(t);
   return d && !isNaN(d) ? d.toLocaleString("en-AU", { day: "numeric", month: "short", hour: "numeric", minute: "2-digit", timeZone: "Australia/Perth" }) : "";
 };
 const verdictOf = (T) => (T.status === "undone" ? "undone" : T.status === "final" && VERDICTS.includes(T.verdict) ? T.verdict : "measuring");
+const savesOf = (x) => x.site.length + x.wp.filter((e) => e.kind !== "auto").length;
 
 function periodOf(p) {
   const t = todayPerth();
+  if (p === "today") return { from: t, to: t };
+  if (p === "yesterday") { const y = addDays(t, -1); return { from: y, to: y }; }
   if (p === "thisMonth") return { from: t.slice(0, 8) + "01", to: t };
   if (p === "lastMonth") {
     const [y, m] = t.split("-").map(Number);
@@ -45,7 +62,8 @@ function periodOf(p) {
 
 const counts = () => ({ helped: 0, flat: 0, worse: 0, thin: 0, measuring: 0, undone: 0 });
 const blank = (key, name) => ({
-  key, name, role: "", days: new Map(), ticked: 0, manual: 0, confirmed: 0, notFound: 0, unticked: 0, waiting: 0,
+  key, name, role: "", days: new Map(), time: new Map(), pages: new Map(), site: [], wp: [], minutes: 0,
+  ticked: 0, manual: 0, confirmed: 0, notFound: 0, unticked: 0, waiting: 0,
   skips: [], dismissed: [], misses: [], comments: 0, lists: 0, priority: 0, changes: [],
   made: counts(), record: counts(),
   social: { created: 0, sent: 0, approvedFirst: 0, approvedAfter: 0, changes: 0, rejected: 0, posted: 0, approvals: 0, reviews: 0 },
@@ -55,7 +73,7 @@ const blank = (key, name) => ({
 
 async function build(c, from, to) {
   const inRange = (d) => !!d && d >= from && d <= to;
-  const [logS, dayS, taskS, postS, revS] = await Promise.all([
+  const [logS, dayS, taskS, postS, revS, actS, wpS, staffR] = await Promise.all([
     // 4 weeks earlier too, so a step ticked before the period but confirmed in it is credited to whoever ticked it
     getDocs(query(collection(db, "seo_task_log"), where("day", ">=", addDays(from, -28)), where("day", "<=", to))),
     getDocs(query(collection(db, "seo_task_days"), where("day", ">=", from), where("day", "<=", to))),
@@ -63,6 +81,11 @@ async function build(c, from, to) {
     getDocs(collection(db, "social_posts")).catch((e) => { console.warn("Reports: Social not read", e); return null; }),
     getDocs(query(collection(db, "seo_staff_reviews"), where("month", "==", to.slice(0, 7))))
       .catch((e) => { console.warn("Reports: notes not read (publish the seo_staff_reviews rule)", e); return null; }),
+    getDocs(query(collection(db, "seo_activity"), where("day", ">=", from), where("day", "<=", to)))
+      .catch((e) => { console.warn("Reports: time in SEO not read (publish the seo_activity rule)", e); return null; }),
+    getDocs(query(collection(db, "seo_wp_edits"), where("day", ">=", from), where("day", "<=", to)))
+      .catch((e) => { console.warn("Reports: website saves not read (publish the seo_wp_edits rule)", e); return null; }),
+    callApi({ action: "staffList" }).then((r) => (r && r.staff) || []).catch(() => []),
   ]);
 
   const P = new Map();
@@ -73,8 +96,45 @@ async function build(c, from, to) {
     if (!P.has(k)) P.set(k, blank(k, n));
     return P.get(k);
   };
-  const touch = (x, day) => { if (x && inRange(day)) x.days.set(day, (x.days.get(day) || 0) + 1); };
-  const team = { ticked: 0, manual: 0, confirmed: 0, foundDone: 0, notFound: 0, tasksDone: 0, skipped: 0, changes: 0, posted: 0, made: counts() };
+  const team = { ticked: 0, manual: 0, confirmed: 0, foundDone: 0, notFound: 0, tasksDone: 0, skipped: 0, changes: 0, posted: 0,
+    saves: 0, minutes: 0, made: counts() };
+
+  // One record per person per day: the 5-minute blocks they were working in, their first and last action, and what they did
+  const dayRec = (x, day) => {
+    let r = x.time.get(day);
+    if (!r) { r = { slots: new Set(), first: null, last: null, acts: 0, steps: 0, changes: 0, wp: 0, posts: 0, pages: new Set() }; x.time.set(day, r); }
+    return r;
+  };
+  // An action at a time (or on a day, when the time isn't known or is for another day)
+  const stamp = (x, at, what = "", page = "", dayIn = "") => {
+    if (!x) return;
+    const d = tsDate(at);
+    const ok = !!d && !isNaN(d) && (!dayIn || perthDay(d) === dayIn);
+    const day = ok ? perthDay(d) : dayIn;
+    if (!inRange(day)) return;
+    const r = dayRec(x, day);
+    if (ok) {
+      const m = minOf(d);
+      r.slots.add(Math.floor(m / 5));
+      r.first = r.first == null ? m : Math.min(r.first, m);
+      r.last = r.last == null ? m : Math.max(r.last, m);
+    }
+    r.acts++;
+    if (what) r[what]++;
+    if (page) r.pages.add(page);
+    x.days.set(day, (x.days.get(day) || 0) + 1);
+  };
+  // The pages each person worked on, and what they did there
+  const onPage = (x, path, kind, day, title = "", wpId = 0) => {
+    if (!x || !inRange(day)) return;
+    const k = pk(path, wpId);
+    if (!k) return;
+    let pg = x.pages.get(k);
+    if (!pg) { pg = { key: k, path: path || "", title: "", steps: 0, changes: 0, site: 0, wp: 0, last: "" }; x.pages.set(k, pg); }
+    pg[kind]++;
+    if (day > pg.last) pg.last = day;
+    if (title && !pg.title) pg.title = String(title);
+  };
 
   // Who ticked each step: the latest tick in the log, otherwise the name saved on the step
   const stepBy = new Map(), waitingBy = new Map();
@@ -111,7 +171,9 @@ async function build(c, from, to) {
     const x = who(e.byName);
     if (!x) continue;
     if (e.role && !x.role) x.role = String(e.role);
-    touch(x, e.day);
+    const step = e.action === "tick" || e.action === "done";
+    stamp(x, e.at, step ? "steps" : "", step ? pk(e.path) : "", e.day);
+    if (step && e.path) onPage(x, e.path, "steps", e.day);
     if (e.action === "tick") { x.ticked++; team.ticked++; }
     else if (e.action === "done") { x.manual++; team.manual++; }
     else if (e.action === "untick") x.unticked++;
@@ -122,7 +184,7 @@ async function build(c, from, to) {
     else if (e.action === "priority") x.priority++;
   }
 
-  /* Change log, and what each change did (Results) */
+  /* Change log, what each change did (Results), and fixes made on the website from Site health and the Advisor */
   const trackByLog = new Map();
   for (const T of c.work.tracks || []) {
     for (const l of T.logs || []) {
@@ -137,7 +199,15 @@ async function build(c, from, to) {
     const T = trackByLog.get(e.id) || null;
     x.changes.push({ ...e, T });
     team.changes++;
-    touch(x, e.date);
+    stamp(x, e.at || e.createdAt, "changes", pk(e.url), e.date);
+    if (e.url) onPage(x, e.url, "changes", e.date);
+    if (e.source === "site-health" || e.source === "advisor") {
+      x.site.push({ at: e.at || e.createdAt, title: e.title, path: e.url || "", source: "portal", kind: "save",
+        what: e.source === "advisor" ? "Change from the SEO Advisor" : "Fix from Site health" });
+      dayRec(x, e.date).wp++;
+      team.saves++;
+      if (e.url) onPage(x, e.url, "site", e.date);
+    }
     const v = T ? verdictOf(T) : "measuring";
     x.made[v]++;
     team.made[v]++;
@@ -148,7 +218,7 @@ async function build(c, from, to) {
     const p = d.data();
     const creator = p.createdByName || "";
     const cd = perthDay(p.createdAt);
-    if (inRange(cd) && p.status !== "deleted") { const x = who(creator); if (x) { x.social.created++; touch(x, cd); } }
+    if (inRange(cd) && p.status !== "deleted") { const x = who(creator); if (x) { x.social.created++; stamp(x, p.createdAt, "posts", "", cd); } }
     let sentBack = false;
     for (const hh of Array.isArray(p.history) ? p.history : []) {
       const day = perthDay(hh.at), what = String(hh.what || ""), inR = inRange(day);
@@ -157,16 +227,16 @@ async function build(c, from, to) {
           const cx = who(creator);
           if (cx) cx.social[/^rejected/i.test(what) ? "rejected" : "changes"]++;
           const rx = who(hh.by);
-          if (rx) { rx.social.reviews++; touch(rx, day); }
+          if (rx) { rx.social.reviews++; stamp(rx, hh.at, "", "", day); }
         }
         sentBack = true;
         continue;
       }
       if (!inR) continue;
       const x = who(hh.by);
-      if (/sent for approval/i.test(what)) { if (x) { x.social.sent++; touch(x, day); } }
+      if (/sent for approval/i.test(what)) { if (x) { x.social.sent++; stamp(x, hh.at, "", "", day); } }
       else if (/^approved and scheduled/i.test(what)) {
-        if (x) { x.social.approvals++; touch(x, day); }
+        if (x) { x.social.approvals++; stamp(x, hh.at, "", "", day); }
         const cx = who(creator);
         if (cx && pkey(creator) !== pkey(hh.by)) cx.social[sentBack ? "approvedAfter" : "approvedFirst"]++;
       }
@@ -175,11 +245,69 @@ async function build(c, from, to) {
       const day = perthDay(v && v.at);
       if (!inRange(day)) continue;
       team.posted++;
-      if (v.manual) { const x = who(v.by); if (x) { x.social.posted++; touch(x, day); } }
+      if (v.manual) { const x = who(v.by); if (x) { x.social.posted++; stamp(x, v.at, "", "", day); } }
     }
   }
 
-  /* For the people in the report: steps waiting for tonight's check, and their 6-month track record */
+  /* Website saves: from the portal (with the person's name), and straight in WordPress (matched to a person) */
+  const staffNames = [...new Set((staffR || []).map((s) => String((s && s.name) || "").trim()).filter(Boolean))].sort();
+  const wpMap = (c.work.settings && c.work.settings.wpPeople) || {};
+  const unmapped = new Map();
+  const guessStaff = (u) => {
+    const pool = staffNames.length ? staffNames : [...P.values()].map((x) => x.name);
+    const full = pkey(u.name);
+    const same = pool.find((n) => full && pkey(n) === full);
+    if (same) return same;
+    for (const w of [firstWord(u.name), firstWord(String(u.email || "").split("@")[0]), firstWord(u.login)]) {
+      if (w.length < 3) continue;
+      const hit = pool.filter((n) => firstWord(n) === w);
+      if (hit.length === 1) return hit[0];
+    }
+    return "";
+  };
+  for (const d of wpS ? wpS.docs : []) {
+    const e = { id: d.id, ...d.data() };
+    if (!inRange(e.day)) continue;
+    let x = null;
+    if (e.source === "portal") x = who(e.byName);
+    else {
+      const u = e.wpUser || {};
+      const k = String(u.login || (u.id ? "#" + u.id : "unknown"));
+      const m = wpMap[k];
+      if (m === "-") continue;   // marked "Not SEO work"
+      const name = m || guessStaff(u);
+      if (!name) {
+        const q = unmapped.get(k) || { login: k, name: u.name || "", email: u.email || "", n: 0 };
+        if (e.kind !== "auto") q.n++;
+        unmapped.set(k, q);
+        continue;
+      }
+      x = who(name);
+    }
+    if (!x) continue;
+    const real = e.kind !== "auto";   // an autosave counts towards time, not as a save
+    stamp(x, e.at, real ? "wp" : "", pk(e.path, e.wpId), e.day);
+    (e.source === "portal" ? x.site : x.wp).push(e);
+    if (real) { onPage(x, e.path, e.source === "portal" ? "site" : "wp", e.day, e.title, e.wpId); team.saves++; }
+  }
+
+  /* Time in the SEO section: the 5-minute blocks each person was using it */
+  for (const d of actS ? actS.docs : []) {
+    const a = d.data();
+    if (!inRange(a.day)) continue;
+    const x = who(a.name);
+    if (!x) continue;
+    const r = dayRec(x, a.day);
+    for (const s of Array.isArray(a.slots) ? a.slots : []) {
+      const n = Number(s);
+      if (!(n >= 0 && n < 288)) continue;
+      r.slots.add(n);
+      r.first = r.first == null ? n * 5 : Math.min(r.first, n * 5);
+      r.last = r.last == null ? n * 5 + 5 : Math.max(r.last, n * 5 + 5);
+    }
+  }
+
+  /* For the people in the report: steps waiting for tonight's check, their 6-month track record, and their time */
   for (const [k, n] of waitingBy) { const x = P.get(k); if (x) x.waiting = n; }
   const since = addDays(to, -182);
   for (const T of c.work.tracks || []) {
@@ -187,15 +315,22 @@ async function build(c, from, to) {
     const names = new Set((T.logs || []).map((l) => (l && typeof l === "object" ? pkey(l.by) : "")).filter(Boolean));
     for (const k of names) { const x = P.get(k); if (x) x.record[verdictOf(T)]++; }
   }
+  for (const x of P.values()) {
+    x.minutes = [...x.time.values()].reduce((a, r) => a + r.slots.size * 5, 0);
+    team.minutes += x.minutes;
+  }
 
   const listSet = new Set(dayS.docs.map((d) => d.data().day || d.id));
-  const effort = (x) => x.ticked + x.manual + x.changes.length + x.social.created + x.social.posted + x.social.approvals;
+  const effort = (x) => x.ticked + x.manual + x.changes.length + savesOf(x) + x.social.created + x.social.posted
+    + x.social.approvals + Math.round(x.minutes / 30);
   return {
     from, to, team, listSet, listDays: listSet.size,
     listTasks: dayS.docs.reduce((a, d) => a + ((d.data().ids || []).length), 0),
     people: [...P.values()].sort((a, b) => effort(b) - effort(a) || a.name.localeCompare(b.name)),
     reviews: new Map((revS ? revS.docs : []).map((d) => [d.data().personKey, d.data()])),
-    reviewsOk: !!revS, socialOk: !!postS,
+    reviewsOk: !!revS, socialOk: !!postS, actOk: !!actS, wpOk: !!wpS, wpCount: wpS ? wpS.size : 0,
+    unmapped: [...unmapped.values()].sort((a, b) => b.n - a.n),
+    staffNames: staffNames.length ? staffNames : [...P.values()].map((x) => x.name).sort(),
   };
 }
 
@@ -228,7 +363,8 @@ export async function renderTeamReport(body, c) {
   wrap.className = "seo-rp";
   body.replaceChildren(wrap);
   if (!c.isAdmin) { wrap.innerHTML = `<div class="seo-empty">Reports are for Admins only.</div>`; return; }
-  const ui = c.work.rpui || (c.work.rpui = { period: "28", hideAdmins: false });
+  const ui = c.work.rpui || (c.work.rpui = { period: "28", hideAdmins: false, gran: "day" });
+  if (!ui.gran) ui.gran = "day";
   const pend = {};   // statuses chosen but not saved yet
   let R = null;
 
@@ -282,23 +418,46 @@ export async function renderTeamReport(body, c) {
       <span class="seo-note">${parts.map(([k, l]) => `${l} ${m[k]}`).join(" · ")}</span>`;
   };
 
+  const tileOf = (l, v, note, tone = "") => `<div class="seo-rp-t${tone ? " is-" + tone : ""}"><span>${l}</span><strong>${v}</strong>${note ? `<small>${note}</small>` : ""}</div>`;
+
   /* The team as a whole */
   function teamHtml() {
     const t = R.team;
     const checked = t.confirmed + t.notFound;
-    const tile = (l, v, note, tone = "") => `<div class="seo-rp-t${tone ? " is-" + tone : ""}"><span>${l}</span><strong>${v}</strong>${note ? `<small>${note}</small>` : ""}</div>`;
     return `<div class="seo-card"><h3>The team</h3>
       <div class="seo-rp-tiles">
-        ${tile("Days with a task list", R.listDays, R.listTasks ? `${plural(R.listTasks, "task")} on the lists` : "")}
-        ${tile("Steps ticked", t.ticked, t.manual ? `+ ${t.manual} marked done (can't be checked)` : "")}
-        ${tile("Confirmed on the website", t.confirmed, checked ? `${pct(t.confirmed, checked)}% of the ticks checked` : "",
+        ${tileOf("Time in SEO", dur(t.minutes), "active time, everyone together")}
+        ${tileOf("Website saves", t.saves, "from the portal and WordPress")}
+        ${tileOf("Days with a task list", R.listDays, R.listTasks ? `${plural(R.listTasks, "task")} on the lists` : "")}
+        ${tileOf("Steps ticked", t.ticked, t.manual ? `+ ${t.manual} marked done (can't be checked)` : "")}
+        ${tileOf("Confirmed on the website", t.confirmed, checked ? `${pct(t.confirmed, checked)}% of the ticks checked` : "",
           checked >= 5 ? (t.confirmed / checked >= 0.9 ? "good" : t.confirmed / checked < 0.7 ? "bad" : "") : "")}
-        ${tile("Not found on the website", t.notFound, "", t.notFound >= 3 ? "bad" : "")}
-        ${tile("Tasks finished", t.tasksDone, t.foundDone ? `${t.foundDone} steps were already done` : "")}
-        ${tile("Changes logged", t.changes, "")}
-        ${R.socialOk ? tile("Posts published", t.posted, "every channel") : ""}
+        ${tileOf("Not found on the website", t.notFound, "", t.notFound >= 3 ? "bad" : "")}
+        ${tileOf("Tasks finished", t.tasksDone, t.foundDone ? `${t.foundDone} steps were already done` : "")}
+        ${tileOf("Changes logged", t.changes, "")}
+        ${R.socialOk ? tileOf("Posts published", t.posted, "every channel") : ""}
       </div>
       ${t.changes ? `<div class="seo-rp-rec"><strong>What the changes made in these dates did</strong>${madeBar(t.made)}</div>` : ""}
+    </div>`;
+  }
+
+  /* Notices, and WordPress logins to match to people */
+  function accountsHtml() {
+    const notes = [];
+    if (!R.actOk) notes.push("Time in SEO couldn't be read: publish the Firestore rule for seo_activity.");
+    if (!R.wpOk) notes.push("Website saves couldn't be read: publish the Firestore rule for seo_wp_edits.");
+    else if (!R.wpCount) notes.push("No website saves in these dates yet. Saves made straight in WordPress are read each night, after the 6am SEO update.");
+    const un = R.unmapped;
+    if (!notes.length && !un.length) return "";
+    const opts = R.staffNames.map((n) => `<option value="${esc(n)}">${esc(n)}</option>`).join("");
+    return `<div class="seo-card seo-rp-acc">${notes.map((t) => `<p class="seo-rp-warn">${esc(t)}</p>`).join("")}
+      ${un.length ? `<h3>WordPress logins to match</h3>
+        <p class="seo-note">These logins saved pages in WordPress, but the report couldn't tell who they are. Choose the person, or leave them out.</p>
+        <div class="seo-table-wrap" style="max-height:none"><table class="seo-table seo-rp-sheet"><thead><tr><th>WordPress login</th><th>Saves</th><th>Who is it?</th></tr></thead>
+        <tbody>${un.map((u) => `<tr><td><strong>${esc(u.name || u.login)}</strong> <span class="seo-note">${esc([u.login, u.email].filter(Boolean).join(" · "))}</span></td>
+          <td>${u.n}</td><td><select class="seo-input seo-select" data-rp-wpmap="${esc(u.login)}"><option value="">Choose…</option>${opts}
+            <option value="-">Not SEO work: leave out</option></select></td></tr>`).join("")}</tbody></table></div>
+        <div class="seo-w-acts"><button class="seo-btn on" type="button" data-rp-wpsave>Save</button></div>` : ""}
     </div>`;
   }
 
@@ -308,15 +467,17 @@ export async function renderTeamReport(body, c) {
     if (!list.length) return `<div class="seo-card seo-empty">No SEO or Social activity in these dates.</div>`;
     return `<div class="seo-card"><h3>At a glance</h3>
       <div class="seo-table-wrap" style="max-height:none"><table class="seo-table seo-rp-glance">
-        <thead><tr><th>Person</th><th>Days active</th><th>Ticked</th><th>Confirmed</th><th>Not found</th><th>Skipped</th><th>Changes</th><th>Posts</th><th>Your note</th></tr></thead>
+        <thead><tr><th>Person</th><th>Days active</th><th>Time in SEO</th><th>Ticked</th><th>Confirmed</th><th>Not found</th>
+          <th>Website saves</th><th>Pages</th><th>Changes</th><th>Posts</th><th>Your note</th></tr></thead>
         <tbody>${list.map((x) => {
           const checked = x.confirmed + x.notFound, rv = R.reviews.get(x.key);
           return `<tr data-rp-go="${esc(x.key)}">
             <td><strong>${esc(x.name)}</strong>${x.role ? ` <span class="seo-note">${esc(x.role)}</span>` : ""}</td>
             <td>${x.days.size}${R.listDays ? ` <span class="seo-note">of ${R.listDays}</span>` : ""}</td>
+            <td>${dur(x.minutes)}</td>
             <td>${x.ticked + x.manual}</td>
             <td>${x.confirmed}${checked ? ` <span class="seo-note">${pct(x.confirmed, checked)}%</span>` : ""}</td>
-            <td>${x.notFound || "—"}</td><td>${x.skips.length || "—"}</td><td>${x.changes.length || "—"}</td>
+            <td>${x.notFound || "—"}</td><td>${savesOf(x) || "—"}</td><td>${x.pages.size || "—"}</td><td>${x.changes.length || "—"}</td>
             <td>${x.social.created || x.social.posted ? `${x.social.created} written · ${x.social.posted} posted` : "—"}</td>
             <td>${rv && REVIEW[rv.status] ? `<span class="seo-pr-pill is-${REVIEW[rv.status][1]}">${REVIEW[rv.status][0]}</span>` : rv ? "Note saved" : "—"}</td></tr>`;
         }).join("")}</tbody></table></div>
@@ -330,9 +491,58 @@ export async function renderTeamReport(body, c) {
       const n = x.days.get(d) || 0;
       const lv = !n ? 0 : n < 3 ? 1 : n < 8 ? 2 : 3;
       const list = R.listSet.has(d);
-      cells.push(`<i class="l${lv}${list ? "" : " is-off"}" title="${esc(fmtDay(d))}: ${n ? plural(n, "thing") + " done" : "nothing"}${list ? "" : " · no task list"}"></i>`);
+      const r = x.time.get(d);
+      const t = r && r.slots.size ? ` · ${dur(r.slots.size * 5)} in SEO` : "";
+      cells.push(`<i class="l${lv}${list ? "" : " is-off"}" title="${esc(fmtDay(d))}: ${n ? plural(n, "thing") + " done" : "nothing"}${t}${list ? "" : " · no task list"}"></i>`);
     }
     return `<div class="seo-rp-strip">${cells.join("")}</div>`;
+  }
+
+  /* Time and work: day by day, week by week or month by month */
+  function sheetRows(x) {
+    const g = ui.gran;
+    const out = new Map();
+    for (const [day, r] of x.time) {
+      const k = g === "day" ? day : g === "week" ? weekStart(day) : day.slice(0, 7);
+      let a = out.get(k);
+      if (!a) { a = { k, days: new Set(), mins: 0, steps: 0, changes: 0, wp: 0, posts: 0, pages: new Set(), first: null, last: null }; out.set(k, a); }
+      if (r.acts || r.slots.size) a.days.add(day);
+      a.mins += r.slots.size * 5;
+      a.steps += r.steps; a.changes += r.changes; a.wp += r.wp; a.posts += r.posts;
+      r.pages.forEach((p) => a.pages.add(p));
+      if (r.first != null) a.first = a.first == null ? r.first : Math.min(a.first, r.first);
+      if (r.last != null) a.last = a.last == null ? r.last : Math.max(a.last, r.last);
+    }
+    return [...out.values()].sort((p, q) => q.k.localeCompare(p.k));
+  }
+  function sheetHtml(x) {
+    const g = ui.gran;
+    const rows = sheetRows(x);
+    if (!rows.length) return "";
+    const label = (k) => (g === "day" ? fmtDay(k) : g === "week" ? `${fmtShort(k)} – ${fmtShort(addDays(k, 6))}` : monthName(k));
+    return `<details class="seo-rp-det" open><summary>Time and work, ${g === "day" ? "day by day" : g === "week" ? "week by week" : "month by month"} <em>${rows.length}</em></summary>
+      <div class="seo-table-wrap" style="max-height:none;margin-top:6px"><table class="seo-table seo-rp-sheet">
+        <thead><tr><th>${g === "day" ? "Day" : g === "week" ? "Week" : "Month"}</th><th>${g === "day" ? "Start – finish" : "Days"}</th>
+          <th title="Active time in the SEO section, plus the times they saved or ticked something">Time in SEO</th>
+          <th>Steps ticked</th><th>Changes logged</th><th>Website saves</th><th>Posts</th><th>Pages</th></tr></thead>
+        <tbody>${rows.map((a) => `<tr><td>${esc(label(a.k))}</td>
+          <td>${g === "day" ? (a.first == null ? "—" : `${clock(a.first)} – ${clock(a.last)} <span class="seo-note">· ${dur(a.last - a.first)} span</span>`) : a.days.size}</td>
+          <td>${dur(a.mins)}</td><td>${a.steps || "—"}</td><td>${a.changes || "—"}</td><td>${a.wp || "—"}</td><td>${a.posts || "—"}</td><td>${a.pages.size || "—"}</td></tr>`).join("")}
+        </tbody></table></div></details>`;
+  }
+
+  /* The pages each person worked on */
+  function pagesHtml(x) {
+    const list = [...x.pages.values()].sort((a, b) => b.last.localeCompare(a.last)
+      || (b.steps + b.changes + b.site + b.wp) - (a.steps + a.changes + a.site + a.wp));
+    if (!list.length) return "";
+    const name = (pg) => (pg.path && pg.path.startsWith("/") ? pg.title || titleOf(c.work, c.data, pg.path) : pg.title || "A template or draft");
+    return `<details class="seo-rp-det"><summary>Pages worked on <em>${list.length}</em></summary><ul>${list.slice(0, 60).map((pg) => {
+      const bits = [pg.steps && `${plural(pg.steps, "step")} ticked`, pg.changes && `${plural(pg.changes, "change")} logged`,
+        pg.site && `${plural(pg.site, "save")} from the portal`, pg.wp && `${plural(pg.wp, "save")} in WordPress`].filter(Boolean);
+      return `<li><strong>${esc(name(pg))}</strong>${pg.path ? ` <span class="seo-note">${esc(pg.path)}</span>` : ""}
+        <div class="seo-note">${esc(bits.join(" · "))} · last ${esc(fmtDay(pg.last))}</div></li>`;
+    }).join("")}</ul>${list.length > 60 ? `<p class="seo-note">and ${list.length - 60} more</p>` : ""}</details>`;
   }
 
   function socialHtml(x) {
@@ -350,7 +560,12 @@ export async function renderTeamReport(body, c) {
   function detailsHtml(x) {
     const page = (p) => (p ? esc(titleOf(c.work, c.data, p)) : "");
     const sec = (title, n, inner) => (n ? `<details class="seo-rp-det"><summary>${title} <em>${n}</em></summary>${inner}</details>` : "");
+    const saves = [...x.site, ...x.wp.filter((e) => e.kind !== "auto")].sort((a, b) => ms(b.at) - ms(a.at));
     return [
+      sec("Website saves", saves.length, `<ul>${saves.slice(0, 50).map((e) => `<li><span class="seo-note">${esc(when(e.at))}</span> ${esc(e.title || "A page")}
+        <span class="seo-note">· ${esc(e.source === "portal" ? (e.what || "Saved from the portal") : `Saved in WordPress${e.elementor ? " (Elementor)" : ""}`)}${
+          e.status && e.status !== "publish" ? ` · ${esc(e.status === "draft" ? "a draft" : e.status)}` : ""}</span></li>`).join("")}</ul>${
+        saves.length > 50 ? `<p class="seo-note">and ${saves.length - 50} more</p>` : ""}`),
       sec("Skipped", x.skips.length, `<ul>${x.skips.map((e) => `<li><span class="seo-note">${esc(fmtDay(e.day))}</span> ${esc(e.taskTitle || "A task")}${
         e.path ? ` <span class="seo-note">· ${page(e.path)}</span>` : ""}<div class="seo-note">Reason: ${esc(e.note || "none given")}</div></li>`).join("")}</ul>`),
       sec("Not found on the website", x.misses.length, `<ul>${x.misses.map((e) => `<li><span class="seo-note">${esc(fmtDay(e.day))}</span> ${esc(e.text || "A step")}${
@@ -385,25 +600,32 @@ export async function renderTeamReport(body, c) {
     const checked = x.confirmed + x.notFound;
     const rate = pct(x.confirmed, checked);
     const rv = R.reviews.get(x.key);
-    const tile = (l, v, note, tone = "") => `<div class="seo-rp-t${tone ? " is-" + tone : ""}"><span>${l}</span><strong>${v}</strong>${note ? `<small>${note}</small>` : ""}</div>`;
     const rec = x.record;
     const recN = VERDICTS.reduce((a, k) => a + rec[k], 0) + rec.measuring;
+    const timeDays = [...x.time.values()].filter((r) => r.slots.size).length;
+    const wpSaves = x.wp.filter((e) => e.kind !== "auto").length;
     return `<article class="seo-card seo-rp-card" id="rp-${esc(x.key)}">
       <div class="seo-rp-ch"><div><h3>${esc(x.name)}</h3>
-        <span class="seo-note">${x.role ? esc(x.role) + " · " : ""}active on ${plural(x.days.size, "day")}${R.listDays ? ` (${R.listDays} days had a task list)` : ""}</span></div>
+        <span class="seo-note">${x.role ? esc(x.role) + " · " : ""}active on ${plural(x.days.size, "day")}${R.listDays ? ` (${R.listDays} days had a task list)` : ""}${
+          x.minutes ? ` · ${dur(x.minutes)} in SEO` : ""}</span></div>
         <span class="seo-sp"></span>${rv && REVIEW[rv.status] ? `<span class="seo-pr-pill is-${REVIEW[rv.status][1]}">${REVIEW[rv.status][0]}</span>` : ""}</div>
       ${stripHtml(x)}
       <div class="seo-rp-tiles">
-        ${tile("Steps ticked", x.ticked, x.manual ? `+ ${x.manual} marked done (can't be checked)` : "")}
-        ${tile("Confirmed on the website", x.confirmed, rate == null ? "none checked yet" : `${rate}% of their ticks checked`,
+        ${tileOf("Time in SEO", dur(x.minutes), timeDays ? `about ${dur(Math.round(x.minutes / timeDays))} a day, on ${plural(timeDays, "day")}` : "")}
+        ${tileOf("Website saves", savesOf(x), savesOf(x) ? `${x.site.length} from the portal · ${wpSaves} in WordPress` : "")}
+        ${tileOf("Pages worked on", x.pages.size, "")}
+        ${tileOf("Steps ticked", x.ticked, x.manual ? `+ ${x.manual} marked done (can't be checked)` : "")}
+        ${tileOf("Confirmed on the website", x.confirmed, rate == null ? "none checked yet" : `${rate}% of their ticks checked`,
           checked >= 5 ? (rate >= 90 ? "good" : rate < 70 ? "bad" : "") : "")}
-        ${tile("Not found", x.notFound, x.notFound ? "ticked, but not on the website" : "", x.notFound >= 3 ? "bad" : "")}
-        ${tile("Checking tonight", x.waiting, "ticked now")}
-        ${tile("Skipped", x.skips.length, x.unticked ? `undid ${plural(x.unticked, "tick")}` : "", x.skips.length >= 3 ? "warn" : "")}
-        ${tile("Changes logged", x.changes.length, x.comments ? plural(x.comments, "comment") : "")}
+        ${tileOf("Not found", x.notFound, x.notFound ? "ticked, but not on the website" : "", x.notFound >= 3 ? "bad" : "")}
+        ${tileOf("Checking tonight", x.waiting, "ticked now")}
+        ${tileOf("Skipped", x.skips.length, x.unticked ? `undid ${plural(x.unticked, "tick")}` : "", x.skips.length >= 3 ? "warn" : "")}
+        ${tileOf("Changes logged", x.changes.length, x.comments ? plural(x.comments, "comment") : "")}
       </div>
       ${f.bad.length || f.good.length ? `<ul class="seo-rp-flags">${f.bad.map((t) => `<li class="is-bad">${esc(t)}</li>`).join("")}${
         f.good.map((t) => `<li class="is-good">${esc(t)}</li>`).join("")}</ul>` : ""}
+      ${sheetHtml(x)}
+      ${pagesHtml(x)}
       ${x.changes.length ? `<div class="seo-rp-rec"><strong>Changes in these dates</strong>${madeBar(x.made)}</div>` : ""}
       ${recN ? `<div class="seo-rp-rec"><strong>Did their changes help?</strong><span class="seo-note">last 6 months, judged 28 days after each change</span>${madeBar(rec)}</div>` : ""}
       ${socialHtml(x)}
@@ -419,31 +641,57 @@ export async function renderTeamReport(body, c) {
       <div class="seo-row seo-rp-head"><h2>Reports</h2><span class="seo-note">Admins only</span><span class="seo-sp"></span>
         ${PERIODS.map(([k, l]) => `<button class="seo-btn${ui.period === k ? " on" : ""}" type="button" data-rp-period="${k}">${l}</button>`).join("")}
         <button class="seo-btn" type="button" data-rp-reload>Refresh</button></div>
-      <p class="seo-note" style="margin:-4px 0 12px">${esc(fmtDay(R.from))} – ${esc(fmtDay(R.to))} · ${plural(daysBetween(R.from, R.to) + 1, "day")}
+      <p class="seo-note" style="margin:-4px 0 12px">${esc(fmtDay(R.from))}${R.to !== R.from ? ` – ${esc(fmtDay(R.to))}` : ""} · ${plural(daysBetween(R.from, R.to) + 1, "day")}
         ${R.socialOk ? "" : " · Social couldn't be read, so it's left out"}</p>
       ${seoHtml()}
       ${teamHtml()}
+      ${accountsHtml()}
       ${anyAdmin ? `<label class="seo-check" style="margin:0 0 10px"><input type="checkbox" data-rp-hideadm${ui.hideAdmins ? " checked" : ""}> Hide Admins</label>` : ""}
       ${glanceHtml(list)}
+      ${list.length ? `<div class="seo-row seo-rp-gran"><strong>Time and work on each card:</strong>
+        <span class="seo-seg">${GRANS.map(([k, l]) => `<button type="button" class="${ui.gran === k ? "on" : ""}" data-rp-gran="${k}">${l}</button>`).join("")}</span></div>` : ""}
       ${list.map(cardHtml).join("")}
       <div class="seo-card seo-rp-how"><h3>How it's worked out</h3><ul>
+        <li><strong>Time in SEO</strong>: 5-minute blocks when the person had the SEO section open and was using it (tapping, typing, scrolling or moving the mouse
+          in the last 5 minutes), plus the times they saved or ticked something, including saves made straight in WordPress. Reading or writing somewhere
+          else (Google Docs, Canva, Meta) isn't counted, so use it as a guide, not a timesheet.</li>
+        <li><strong>Start – finish</strong>: the first and last block of work that day. The span includes breaks.</li>
+        <li><strong>Website saves</strong>: pages and posts saved from the portal (the Website tab, + New WebContent, Site health fixes, Advisor changes), and
+          pages saved straight in WordPress or Elementor with the person's own login. WordPress saves are read each night. Autosaves count towards time only.</li>
         <li><strong>Confirmed</strong>: the nightly website check found the change on the page. It's credited to whoever ticked the step.
           Steps the check found already done, with nobody ticking them, aren't credited to anyone.</li>
         <li><strong>Not found</strong>: ticked, but not on the website two nights running. Usually the change wasn't published, or was made on the wrong page.</li>
         <li><strong>Did their changes help?</strong>: from Results, 28 days after each change, allowing for the season. Some changes take longer than that to show.</li>
-        <li><strong>Days active</strong>: days with at least one tick, skip, comment, change or Social action in the portal. Work done straight in WordPress,
-          Meta or Google only counts once the website check finds it.</li>
+        <li><strong>Days active</strong>: days with at least one tick, skip, comment, change, website save or Social action.</li>
         <li>Use these numbers to start a conversation, not as a score. A month with few ticks can still be a good month if the work was big.</li>
       </ul></div>`;
   }
 
   wrap.addEventListener("click", async (e) => {
-    const b = e.target.closest("[data-rp-period],[data-rp-reload],[data-rp-go],[data-rp-st],[data-rp-save]");
+    const b = e.target.closest("[data-rp-period],[data-rp-reload],[data-rp-go],[data-rp-st],[data-rp-save],[data-rp-gran],[data-rp-wpsave]");
     if (!b || !wrap.contains(b)) return;
     const d = b.dataset;
     if (d.rpPeriod) { ui.period = d.rpPeriod; go(); return; }
     if (d.rpReload !== undefined) { go(); return; }
+    if (d.rpGran) { ui.gran = d.rpGran; draw(); return; }
     if (d.rpGo) { document.getElementById("rp-" + d.rpGo)?.scrollIntoView({ behavior: "smooth", block: "start" }); return; }
+    if (d.rpWpsave !== undefined) {
+      const map = { ...((c.work.settings && c.work.settings.wpPeople) || {}) };
+      let n = 0;
+      wrap.querySelectorAll("[data-rp-wpmap]").forEach((s) => { if (s.value) { map[s.dataset.rpWpmap] = s.value; n++; } });
+      if (!n) { toast("Choose who each login is first.", true); return; }
+      b.disabled = true;
+      try {
+        await updateDoc(doc(db, "seo_settings", "main"), { wpPeople: map });
+        c.work.settings = { ...(c.work.settings || {}), wpPeople: map };
+        toast("Saved");
+        go();
+      } catch (err) {
+        b.disabled = false;
+        toast(/permission/i.test(err?.message || "") ? "Not saved: you need SEO settings access." : err?.message || String(err), true);
+      }
+      return;
+    }
     if (d.rpSt) {
       const [key, st] = d.rpSt.split("|");
       const cur = pend[key] ?? (R.reviews.get(key)?.status || "");
@@ -515,6 +763,11 @@ const CSS = `
 .seo-rp-bar .g{background:#16a34a}.seo-rp-bar .n{background:#94a3b8}.seo-rp-bar .r{background:#dc2626}.seo-rp-bar .b{background:#93c5fd}
 .seo-rp-glance tbody tr{cursor:pointer}
 .seo-rp-glance td:first-child{white-space:normal}
+.seo-rp-sheet tbody tr{cursor:default}
+.seo-rp-sheet th,.seo-rp-sheet td{text-align:left}
+.seo-rp-gran{gap:8px;margin:4px 0 10px;font-size:13px}
+.seo-rp-acc .seo-rp-warn{margin:0 0 6px;font-size:13px;color:#92400e}
+.seo-rp-acc h3{margin-top:4px}
 .seo-rp-card h3{margin:0;font-size:16px}
 .seo-rp-ch{display:flex;align-items:flex-start;gap:8px}
 .seo-rp-strip{display:flex;flex-wrap:wrap;gap:2px;margin:10px 0 2px}
@@ -542,9 +795,10 @@ const CSS = `
 `;
 
 function injectCss() {
-  if (document.getElementById("seo-team-css")) return;
+  if (document.getElementById("seo-team-css-2")) return;
+  document.getElementById("seo-team-css")?.remove();
   const s = document.createElement("style");
-  s.id = "seo-team-css";
+  s.id = "seo-team-css-2";
   s.textContent = CSS;
   document.head.appendChild(s);
 }

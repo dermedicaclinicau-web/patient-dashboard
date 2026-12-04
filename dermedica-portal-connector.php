@@ -2,7 +2,7 @@
 /**
  * Plugin Name: Dermedica Portal Connector
  * Description: Lets the Dermedica staff portal read and update pages and blog posts (titles, SEO, status, redirects) with signed requests. No passwords are shared.
- * Version: 1.2.0
+ * Version: 1.3.0
  * Author: Dermedica
  */
 if (!defined('ABSPATH')) exit;
@@ -106,7 +106,67 @@ add_action('rest_api_init', function () {
   $r('/item/(?P<id>\d+)/design', 'GET', 'dpc_design_get');
   $r('/item/(?P<id>\d+)/design', 'POST', 'dpc_design_save');
   $r('/item/(?P<id>\d+)/design-undo', 'POST', 'dpc_design_undo');
+  $r('/activity', 'GET', 'dpc_activity');
 });
+
+/* ---------- Who saved what, for the portal's SEO Reports ---------- */
+
+// The WordPress users the portal works as. Their saves are already logged in the portal, with the staff member's name.
+function dpc_portal_users() {
+  $ids = [];
+  $u = (int) get_option('dpc_user');
+  if ($u) $ids[$u] = 1;
+  if (defined('DPC_FIX_USER')) { $f = get_user_by('login', DPC_FIX_USER); if ($f) $ids[$f->ID] = 1; }
+  return $ids;
+}
+
+// Saves of pages, posts and Elementor templates between two times (unix seconds): one row per revision,
+// plus pages changed with no revision (revisions off, or only Elementor's design changed)
+function dpc_activity(WP_REST_Request $r) {
+  global $wpdb;
+  $until = (int) $r['until'] ?: time();
+  $since = max($until - 120 * DAY_IN_SECONDS, (int) $r['since']);
+  $a = gmdate('Y-m-d H:i:s', $since); $b = gmdate('Y-m-d H:i:s', $until);
+  $types = "'page','post','elementor_library'";
+  $revs = $wpdb->get_results($wpdb->prepare(
+    "SELECT r.ID, r.post_parent AS pid, r.post_author AS uid, r.post_date_gmt AS at, r.post_name AS name
+     FROM {$wpdb->posts} r JOIN {$wpdb->posts} p ON p.ID = r.post_parent
+     WHERE r.post_type = 'revision' AND r.post_date_gmt >= %s AND r.post_date_gmt < %s AND p.post_type IN ($types)
+     ORDER BY r.post_date_gmt ASC LIMIT 3000", $a, $b));
+  $rows = []; $seen = [];
+  foreach ($revs as $x) {
+    $rows[] = ['rev' => (int) $x->ID, 'pid' => (int) $x->pid, 'uid' => (int) $x->uid, 'at' => $x->at,
+      'kind' => strpos((string) $x->name, 'autosave') !== false ? 'auto' : 'save'];
+    $seen[(int) $x->pid] = 1;
+  }
+  $mod = $wpdb->get_results($wpdb->prepare(
+    "SELECT ID, post_modified_gmt AS at FROM {$wpdb->posts}
+     WHERE post_type IN ($types) AND post_status NOT IN ('auto-draft', 'inherit') AND post_modified_gmt >= %s AND post_modified_gmt < %s
+     ORDER BY post_modified_gmt ASC LIMIT 1000", $a, $b));
+  foreach ($mod as $x) {
+    if (isset($seen[(int) $x->ID])) continue;
+    $rows[] = ['rev' => 0, 'pid' => (int) $x->ID, 'uid' => (int) get_post_meta((int) $x->ID, '_edit_last', true), 'at' => $x->at, 'kind' => 'modified'];
+  }
+  $portal = dpc_portal_users();
+  $users = []; $posts = [];
+  foreach ($rows as $row) {
+    $uid = $row['uid'];
+    if ($uid && !isset($users[$uid])) {
+      $u = get_userdata($uid);
+      $users[$uid] = $u ? ['id' => $uid, 'name' => $u->display_name, 'login' => $u->user_login, 'email' => $u->user_email, 'portal' => isset($portal[$uid])]
+        : ['id' => $uid, 'name' => '', 'login' => '', 'email' => '', 'portal' => false];
+    }
+    $pid = $row['pid'];
+    if (!array_key_exists($pid, $posts)) {
+      $p = get_post($pid);
+      $posts[$pid] = $p ? ['type' => $p->post_type, 'title' => $p->post_title, 'status' => $p->post_status,
+        'path' => $p->post_type === 'elementor_library' ? '' : wp_make_link_relative(get_permalink($pid)),
+        'elementor' => get_post_meta($pid, '_elementor_edit_mode', true) === 'builder'] : null;
+    }
+  }
+  return ['ok' => true, 'rows' => $rows, 'users' => array_values($users), 'posts' => (object) $posts,
+    'fixUser' => defined('DPC_FIX_USER'), 'since' => $since, 'until' => $until];
+}
 
 /* ---------- SEO fields: Yoast and All in One SEO ---------- */
 
