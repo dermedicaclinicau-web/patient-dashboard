@@ -1,12 +1,25 @@
 // Patient page → Opportunities: packages with visits left, and overdue treatments.
-// Shown above Pre-Consultation only when there's something to bring up. Read only.
+// Shown above Pre-Consultation only when there's something to bring up.
+// Staff record what the patient said: will book in 1–2 weeks / 1–2 months / 2+ months (the card comes back then,
+// with a reminder for whoever recorded it), or not interested (with why). Saved in opp_outcomes, so everyone sees it.
+// An outcome only holds while the situation is the same: a new visit for that treatment, or a package session used,
+// brings the card back.
 import { callApi } from './appointments.js';
+import { db, auth } from './firebase-config.js';
+import {
+  collection, doc, getDocs, query, where, setDoc, serverTimestamp,
+} from 'https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js';
+import { completeReminder } from './reminders.js';
+import { showToast } from './utils.js';
 
 const TZ = 'Australia/Perth';
 const CACHE_MS = 10 * 60 * 1000;
+const COL = 'opp_outcomes';
 
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const todayKey = () => new Intl.DateTimeFormat('en-CA', { timeZone: TZ }).format(new Date());
+const keyOf = (iso) => { const t = Date.parse(iso || ''); return t ? new Intl.DateTimeFormat('en-CA', { timeZone: TZ }).format(new Date(t)) : ''; };
+const addDaysKey = (k, n) => { const [y, m, d] = k.split('-').map(Number); return new Date(Date.UTC(y, m - 1, d + n)).toISOString().slice(0, 10); };
 const fmtDay = (k, year) => {
   if (!k) return '';
   return new Date(k + 'T12:00:00+08:00').toLocaleDateString('en-AU', {
@@ -21,6 +34,24 @@ const ago = (iso) => {
   const d = Math.floor((Date.now() - t) / 864e5);
   return d <= 0 ? 'today' : d === 1 ? 'yesterday' : `${d} days ago`;
 };
+
+// What the patient said. days: how long the card stays off (and when the reminder is due).
+const OUTCOMES = {
+  book_2w: { days: 14, chip: '1–2 wks', label: 'Will book in 1–2 weeks', said: 'in 1–2 weeks' },
+  book_2m: { days: 60, chip: '1–2 mths', label: 'Will book in 1–2 months', said: 'in 1–2 months' },
+  book_later: { days: 90, chip: '2+ mths', label: 'Will book in more than 2 months', said: 'in more than 2 months' },
+  not_interested: { days: 0, label: 'Not interested' },
+};
+const REASONS = [
+  { l: 'Cost' },
+  { l: 'Happy as they are' },
+  { l: "Doesn't want this treatment any more" },
+  { l: 'Having it done elsewhere' },
+  { l: 'Not a good time (health, pregnancy, travel)' },
+  { l: "Didn't like the result last time" },
+  { l: 'Wants a refund instead', pkg: true },
+  { l: 'Other', other: true },
+];
 
 const cacheKey = (id) => `opps_v1_${id}`;
 const hideKey = (id) => `opps_hide_v1_${id}`;
@@ -63,6 +94,10 @@ function pkgName(title) {
   const i = t.indexOf(':');
   return i > 3 && i < 40 ? { name: t.slice(0, i).trim(), detail: t.slice(i + 1).trim() } : { name: t, detail: '' };
 }
+const titleOf = (it) => (it.kind === 'package' ? pkgName(it.title).name : catName(it.category));
+// The situation an outcome was recorded for: a new visit, or a session used, makes it out of date
+const sigOf = (it) => (it.kind === 'package' ? `p|${Number(it.left) || 0}` : `o|${it.lastVisit || ''}`);
+
 // "Thu, 17 Dec" this year, "24 May 2027" another year
 const fmtWhen = (k) => (k && k.slice(0, 4) !== todayKey().slice(0, 4) ? fmtDay(k, true) : fmtDay(k));
 // "today" / "tomorrow" / "on Thu, 17 Dec"
@@ -134,10 +169,22 @@ function headlineHtml(d, items) {
   return `<p class="oppx-plan">${lead} ${joinList(shown)}.</p>`;
 }
 
+// What the patient said: one tap for later, a short "why" for not interested
+function outcomeRowHtml(it) {
+  const k = esc(it.key);
+  return `<div class="oppx-out" role="group" aria-label="What the patient said">
+      <span class="oppx-out-l">Will book in</span>
+      ${['book_2w', 'book_2m', 'book_later'].map((o) =>
+        `<button type="button" data-opp-out="${o}" data-opp-key="${k}" title="${esc(OUTCOMES[o].label)}: off Opportunities until then, with a reminder">${OUTCOMES[o].chip}</button>`).join('')}
+      <button type="button" class="is-no" data-opp-out="not_interested" data-opp-key="${k}">Not interested</button>
+    </div>`;
+}
+
 function tileHtml(it, d) {
   const p = planFor(it, d);
   const step = `<div class="oppx-next"><span>Next step</span><b>${esc(p.act)}</b></div>
-    <details class="oppx-words"><summary>What to say</summary><p>${esc(p.words)}</p></details>`;
+    <details class="oppx-words"><summary>What to say</summary><p>${esc(p.words)}</p></details>
+    ${outcomeRowHtml(it)}`;
   const foot = `<div class="oppx-foot">
       <button type="button" class="oppx-btn" data-opp-copy="${esc(p.words)}">Copy words</button>
       <button type="button" class="oppx-btn oppx-btn--ghost" data-opp-hide="${esc(it.key)}">Hide today</button>
@@ -169,14 +216,28 @@ function tileHtml(it, d) {
     ${step}${foot}</article>`;
 }
 
-function sectionHtml(d, items) {
+// Put aside: what was said, who said it, and Undo
+function asideHtml(list) {
+  if (!list.length) return '';
+  return `<details class="oppx-aside"><summary>${list.length} put aside</summary><ul>${list.map(({ it, o }) => {
+    const what = o.outcome === 'not_interested'
+      ? `Not interested${o.reason ? `: ${o.reason}` : ''}`
+      : `${OUTCOMES[o.outcome].label} · back ${fmtWhen(o.until)}`;
+    const who = [o.by, o.at ? fmtDay(keyOf(o.at)) : ''].filter(Boolean).join(', ');
+    return `<li><b>${esc(titleOf(it))}</b><span>${esc(what)}</span>
+      ${o.note ? `<small>“${esc(o.note)}”</small>` : ''}${who ? `<small>${esc(who)}</small>` : ''}
+      <button type="button" class="oppx-btn oppx-btn--ghost" data-opp-undo="${esc(it.key)}">Undo</button></li>`;
+  }).join('')}</ul></details>`;
+}
+
+function sectionHtml(d, items, aside) {
   // Only the packages still showing (hiding one takes its value off)
   const value = items.filter((it) => it.kind === 'package').reduce((n, it) => n + (Number(it.value) || 0), 0);
   const pills = [
-    `<span class="oppx-pill">${items.length} to bring up</span>`,
+    items.length ? `<span class="oppx-pill">${items.length} to bring up</span>` : `<span class="oppx-pill">Nothing to bring up now</span>`,
     value > 0 ? `<span class="oppx-pill oppx-pill--money">${esc(money(value))} prepaid, unused</span>` : '',
     d.inToday ? `<span class="oppx-pill oppx-pill--today">In clinic today${d.inToday.time ? ' · ' + esc(d.inToday.time) : ''}</span>` : '',
-    d.dnc ? `<span class="oppx-pill oppx-pill--dnc">No marketing contact: in person only</span>` : '',
+    d.dnc && items.length ? `<span class="oppx-pill oppx-pill--dnc">No marketing contact: in person only</span>` : '',
   ].join('');
   return `<div class="oppx-head">
       <div class="oppx-ico" aria-hidden="true">
@@ -186,33 +247,215 @@ function sectionHtml(d, items) {
       <h3 class="oppx-title">Opportunities</h3>
       <div class="oppx-pills">${pills}</div>
     </div>
-    ${headlineHtml(d, items)}
-    <div class="oppx-grid">${items.map((it) => tileHtml(it, d)).join('')}</div>`;
+    ${items.length ? `${headlineHtml(d, items)}<div class="oppx-grid">${items.map((it) => tileHtml(it, d)).join('')}</div>` : ''}
+    ${asideHtml(aside)}`;
 }
+
+// "Not interested": why, and an optional note. → { reason, note } or null (cancelled)
+function askWhy(it) {
+  return new Promise((resolve) => {
+    let done = false;
+    const finish = (v) => { if (done) return; done = true; resolve(v); };
+    const reasons = REASONS.filter((r) => !r.pkg || it.kind === 'package');
+    const dlg = document.createElement('dialog');
+    dlg.className = 'dialog oppx-dlg';
+    dlg.innerHTML = `<form class="dialog-body">
+        <h2 class="serif">Not interested in ${esc(titleOf(it))}?</h2>
+        <p class="muted">It comes off Opportunities for this patient, and comes back by itself if ${it.kind === 'package'
+          ? 'they use a session from the package' : 'they have this treatment again'}.</p>
+        <div class="oppx-reasons" role="radiogroup" aria-label="Why">
+          ${reasons.map((r) => `<label class="oppx-reason"><input type="radio" name="why" value="${esc(r.l)}"${r.other ? ' data-other' : ''} /> ${esc(r.l)}</label>`).join('')}
+        </div>
+        <label class="field full"><span>Note <small data-role="need">(optional)</small></span>
+          <textarea name="note" rows="2" maxlength="300" placeholder="e.g. Moving to Melbourne in March"></textarea></label>
+        <p class="form-error" role="alert"></p>
+        <div class="dialog-actions">
+          <button type="button" class="btn-ghost" data-x>Cancel</button>
+          <button type="submit" class="btn-primary">Save</button>
+        </div>
+      </form>`;
+    const form = dlg.querySelector('form');
+    const err = dlg.querySelector('.form-error');
+    form.addEventListener('change', () => {
+      const other = form.querySelector('input[name="why"]:checked[data-other]');
+      dlg.querySelector('[data-role="need"]').textContent = other ? '(needed for Other)' : '(optional)';
+    });
+    form.addEventListener('submit', (e) => {
+      e.preventDefault();
+      const pick = form.querySelector('input[name="why"]:checked');
+      const note = form.elements.note.value.trim();
+      if (!pick) { err.textContent = 'Choose why.'; return; }
+      if (pick.hasAttribute('data-other') && !note) { err.textContent = 'Add a note for Other.'; form.elements.note.focus(); return; }
+      finish({ reason: pick.value, note });
+      dlg.close();
+    });
+    dlg.querySelector('[data-x]').addEventListener('click', () => dlg.close());
+    dlg.addEventListener('close', () => { finish(null); dlg.remove(); });
+    document.body.appendChild(dlg);
+    dlg.showModal();
+  });
+}
+
 /**
  * Mounts the section above [data-key="preconsult"] inside container.
  * Safe to call before the Pre-Consultation section exists: it waits for it.
+ * patientName: a function returning the patient's name (for the follow-up reminder).
+ * Fires "opps-reminder" on container when a reminder is added or taken off.
  * Returns a cleanup function (call it when leaving the patient).
  */
-export function mountOpportunities(container, { patientId } = {}) {
+export function mountOpportunities(container, { patientId, staff = null, patientName = () => '' } = {}) {
   if (!container || !patientId) return () => {};
   let dead = false;
   let el = null;
   let obs = null;
+  let busy = false;
   let data = readCache(patientId);
+  let outcomes = {};
+  let outcomesLoaded = false;
+
+  const docId = (key) => `${patientId}__${key}`.replace(/[^A-Za-z0-9_.-]/g, '_').slice(0, 500);
+  const me = () => {
+    const uid = auth.currentUser && auth.currentUser.uid;
+    if (!uid) throw Object.assign(new Error('Not signed in'), { code: 'UNAUTHORIZED' });
+    return { uid, name: String((staff && staff.name) || 'Staff').slice(0, 120) };
+  };
+  const reminderChanged = () => container.dispatchEvent(new CustomEvent('opps-reminder'));
+
+  // The outcome that keeps this card off Opportunities right now, or null
+  function asideOf(it) {
+    const o = outcomes[it.key];
+    if (!o || !OUTCOMES[o.outcome] || o.sig !== sigOf(it)) return null;
+    if (o.outcome === 'not_interested') return o;
+    return o.until && o.until > todayKey() ? o : null;
+  }
 
   function render() {
     if (!el || dead) return;
+    if (!outcomesLoaded) { el.hidden = true; return; }   // nothing shows, then disappears a moment later
     const hid = hiddenToday(patientId);
-    const items = ((data && data.items) || []).filter((it) => !hid[it.key]);
-    if (!items.length) { el.hidden = true; el.innerHTML = ''; return; }
+    const items = [], aside = [];
+    ((data && data.items) || []).forEach((it) => {
+      if (hid[it.key]) return;
+      const o = asideOf(it);
+      if (o) aside.push({ it, o }); else items.push(it);
+    });
+    if (!items.length && !aside.length) { el.hidden = true; el.innerHTML = ''; return; }
+    const was = el.querySelector('.oppx-aside');
+    const asideOpen = !!(was && was.open);
     const appearing = el.hidden;
-    el.innerHTML = sectionHtml(data, items);
+    el.innerHTML = sectionHtml(data, items, aside);
+    el.classList.toggle('is-quiet', !items.length);
+    const now = el.querySelector('.oppx-aside');
+    if (now && asideOpen) now.open = true;
     el.hidden = false;
     if (appearing) { el.classList.remove('is-in'); void el.offsetWidth; el.classList.add('is-in'); }
   }
 
+  // Saved first, then the reminder (a reminder that fails doesn't undo the outcome)
+  async function saveOutcome(it, outcome, { reason = '', note = '' } = {}) {
+    const who = me();
+    const def = OUTCOMES[outcome];
+    const at = new Date().toISOString();
+    const until = def.days ? addDaysKey(todayKey(), def.days) : '';
+    const prev = outcomes[it.key];
+    const taskRef = def.days ? doc(collection(db, 'staff-task-list')) : null;
+    const o = {
+      patientId: String(patientId), key: String(it.key), kind: it.kind === 'package' ? 'package' : 'overdue',
+      title: titleOf(it).slice(0, 150), sig: sigOf(it),
+      outcome, reason: String(reason).slice(0, 80), note: String(note).slice(0, 300), until,
+      taskId: taskRef ? taskRef.id : '', by: who.name, byUid: who.uid, at,
+      log: [...(prev && Array.isArray(prev.log) ? prev.log : []),
+        { outcome, reason: String(reason).slice(0, 80), note: String(note).slice(0, 300), until, by: who.name, at }].slice(-30),
+    };
+    await setDoc(doc(db, COL, docId(it.key)), o);
+    outcomes[it.key] = o;
+
+    let reminded = false;
+    if (taskRef) {
+      const name = String(patientName() || '').slice(0, 120);
+      const what = it.kind === 'package' ? `a ${pkgName(it.title).name} session` : catName(it.category);
+      try {
+        await setDoc(taskRef, {
+          patientId: String(patientId), patientName: name,
+          taskText: `Follow up ${name || 'this patient'}: they said they'd book ${what} ${def.said}.`.slice(0, 500),
+          dueDate: until, status: 'Open',
+          assignedToId: who.uid, assignedToName: who.name,
+          createdAt: serverTimestamp(), createdBy: who.name, createdByUid: who.uid,
+          notes: [], history: [{ at, by: who.name, what: 'Added from Opportunities' }],
+        });
+        reminded = true;
+        reminderChanged();
+      } catch (err) {
+        console.warn('Follow-up reminder not added:', err);
+      }
+    }
+    return { o, reminded };
+  }
+
+  async function record(key, outcome, btn) {
+    const it = ((data && data.items) || []).find((x) => x.key === key);
+    const def = OUTCOMES[outcome];
+    if (!it || !def || busy) return;
+    let extra = {};
+    if (outcome === 'not_interested') {
+      extra = await askWhy(it);
+      if (!extra || dead) return;
+    }
+    busy = true;
+    const card = btn.closest('.oppx-card');
+    const btns = card ? [...card.querySelectorAll('[data-opp-out]')] : [btn];
+    btns.forEach((b) => { b.disabled = true; });
+    try {
+      const { o, reminded } = await saveOutcome(it, outcome, extra);
+      if (card) { card.classList.add('is-going'); setTimeout(render, 180); } else render();
+      showToast(def.days
+        ? `Back on Opportunities ${fmtWhen(o.until)}.${reminded ? ' A reminder to follow up is on your list.' : ''}`
+        : 'Saved. It\'s off Opportunities for this patient.');
+    } catch (err) {
+      console.error('Opportunity outcome not saved:', err);
+      showToast(err && err.code === 'permission-denied'
+        ? "Couldn't save. The opp_outcomes Firestore rule needs publishing."
+        : "Couldn't save. Try again.");
+      btns.forEach((b) => { b.disabled = false; });
+    } finally {
+      busy = false;
+    }
+  }
+
+  async function undo(key, btn) {
+    const prev = outcomes[key];
+    if (!prev || busy) return;
+    busy = true;
+    btn.disabled = true;
+    try {
+      const who = me();
+      const at = new Date().toISOString();
+      const o = {
+        ...prev, outcome: 'cleared', reason: '', note: '', until: '', taskId: '', by: who.name, byUid: who.uid, at,
+        log: [...(Array.isArray(prev.log) ? prev.log : []), { outcome: 'cleared', reason: '', note: '', until: '', by: who.name, at }].slice(-30),
+      };
+      await setDoc(doc(db, COL, docId(key)), o);
+      outcomes[key] = o;
+      if (prev.taskId) {
+        completeReminder(prev.taskId, staff).then(reminderChanged)
+          .catch((err) => console.warn('The follow-up reminder was not marked done:', err));
+      }
+      render();
+      showToast('Back on Opportunities.');
+    } catch (err) {
+      console.error('Undo failed:', err);
+      showToast("Couldn't undo. Try again.");
+      if (btn.isConnected) btn.disabled = false;
+    } finally {
+      busy = false;
+    }
+  }
+
   function onClick(e) {
+    const outBtn = e.target.closest('[data-opp-out]');
+    if (outBtn) { record(outBtn.dataset.oppKey, outBtn.dataset.oppOut, outBtn); return; }
+    const undoBtn = e.target.closest('[data-opp-undo]');
+    if (undoBtn) { undo(undoBtn.dataset.oppUndo, undoBtn); return; }
     const hideBtn = e.target.closest('[data-opp-hide]');
     if (hideBtn) {
       const key = hideBtn.dataset.oppHide;
@@ -241,7 +484,7 @@ export function mountOpportunities(container, { patientId } = {}) {
     el.setAttribute('aria-label', 'Opportunities');
     anchor.before(el);
     el.addEventListener('click', onClick);
-    render();   // instant from the cache, if there is one
+    render();
     return true;
   }
   if (!place()) {
@@ -260,11 +503,24 @@ export function mountOpportunities(container, { patientId } = {}) {
       console.warn('Opportunities not loaded', err);   // quietly shows nothing
     }
   }
+  async function loadOutcomes() {
+    try {
+      const snap = await getDocs(query(collection(db, COL), where('patientId', '==', String(patientId))));
+      const next = {};
+      snap.forEach((s) => { const x = s.data(); if (x && x.key) next[x.key] = x; });
+      outcomes = next;
+    } catch (err) {
+      console.warn('Opportunity outcomes not loaded', err);   // the cards still show
+    }
+    outcomesLoaded = true;
+    if (!dead) render();
+  }
   load();
+  loadOutcomes();
 
   // The Pre-Consultation Refresh button reads these again too
   function onRefresh(e) {
-    if (e.target.closest("[data-action='refresh-pc']")) load();
+    if (e.target.closest("[data-action='refresh-pc']")) { load(); loadOutcomes(); }
   }
   container.addEventListener('click', onRefresh);
 

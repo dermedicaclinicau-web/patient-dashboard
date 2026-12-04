@@ -101,9 +101,14 @@ export async function autoRx({ photo, result, staff }) {
 // Always saved to the patient (billing sheets never change stock). Anything not clean is marked Needs checking.
 // → { saved: true, id, name, review }  or  { saved: false, id, name, reasons, reviewer, review }
 export async function autoBilling({ photo, result, products, staff }) {
-  const review = reviewBilling(startReview(result, products), result, products);
+  let review = reviewBilling(startReview(result, products), result, products);
   const reviewerLater = scanReviewer();
   const booking = await findBooking(review).catch(() => null);
+  // No date on the sheet, but matched on the scan date: keep that date, the same as checking it by hand
+  if (booking && booking.fromScan) {
+    result.dateFromScan = booking.date;
+    review = reviewBilling(review.lines, result, products);
+  }
   const a = booking && booking.match;
   const patient = a ? { id: String(a.patientId || ""), name: a.patientName || "", time: a.time || "", staff: a.staff || "" } : null;
   const name = (patient && patient.name) || review.patientName;
@@ -162,7 +167,8 @@ export async function autoDocket({ photo, result, products, staff }) {
   });
   const saved = await saveDocketScan({
     photo, result, review, lines, po,
-    receivedBy: who ? who.name : (staff && staff.name) || "", receivedByUid: who ? who.id : "", receivedAt: at, note: "",
+    receivedBy: who ? who.name : (staff && staff.name) || "",
+    receivedByUid: who ? who.id : String((staff && staff.uid) || ""), receivedAt: at, note: "",
   }, staff);
   return { id: saved.id, po, review };
 }

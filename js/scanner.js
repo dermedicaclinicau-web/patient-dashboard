@@ -1737,63 +1737,7 @@ export function mountScanner(container, { staff = null, kindPicker = true } = {}
     else if (act === "big") { const big = root.querySelector('[data-role="big"]'); if (big) big.hidden = !big.hidden; }
   });
 
-  /* ===================== Scan app: a docket was just read ===================== */
-  const canRecv = () => can("inventory.receive") || can("inventory.order") || can("inventory.manage");
-  // "Receive it now": straight to the docket screen with what was just read (no waiting on the server)
-  async function openDocketNow(d) {
-    if (!d || !d.result || !d.photo) { if (d && d.id) openJob(d.id); return; }
-    stopCamera();
-    if (st.photoUrl) URL.revokeObjectURL(st.photoUrl);
-    Object.assign(st, {
-      photo: d.photo, photoUrl: URL.createObjectURL(d.photo), base64: d.base64 || "", thumb: "", result: d.result,
-      openJob: d.id, readThisSession: true, pendingInfo: null, error: "", changing: false,
-      autoInfo: { kind: "docket" }, readAs: st.kind === "auto" ? "docket" : "",
-    });
-    await productsReady;
-    if (!root.isConnected) return;
-    st.mode = "docket";
-    render();
-  }
 
-  function docketPrompt(d) {
-    const { photo } = d;
-    const url = photo ? URL.createObjectURL(photo) : "";
-    const recv = canRecv();
-    const dlg = document.createElement("dialog");
-    dlg.className = "sa-ask";
-    dlg.innerHTML = `${url ? `<img class="sa-ask-img" src="${url}" alt="The docket" />` : ""}
-      <h3>Delivery docket read</h3>
-      <p>${recv ? "Receive it now, while the delivery is in front of you? It takes about a minute."
-        : "Check it now, and it's saved for the ordering team to receive."}</p>
-      <button type="button" class="sa-big is-pri" data-a="now">${recv ? "Receive it now" : "Check it now"}</button>
-      <button type="button" class="sa-big" data-a="later">Later</button>`;
-    document.body.appendChild(dlg);
-    dlg.addEventListener("close", () => { if (url) URL.revokeObjectURL(url); dlg.remove(); });
-    dlg.addEventListener("click", (ev) => {
-      const b = ev.target.closest("[data-a]");
-      if (!b) return;
-      dlg.close();
-      if (b.dataset.a === "now") openDocketNow(d);
-      else showToast("Kept for later. It's at the bottom of the screen under “to finish”.");
-    });
-    dlg.showModal();
-  }
-  const onDocket = (e) => {
-    if (!app || !root.isConnected) return;
-    const d = e.detail || {};
-    loadJobs(true);
-    if (!d.id || st.mode !== "camera" || document.querySelector("dialog[open]")) {
-      showToast("Delivery docket read. It's at the bottom of the screen under “to finish”.");
-      return;
-    }
-    docketPrompt(d);
-  };
-  window.addEventListener("scan:docket", onDocket);
-
-  // Remembers whether Today is open
-  root.addEventListener("toggle", (e) => {
-    if (e.target && e.target.matches && e.target.matches('[data-role="today"]')) st.todayOpen = e.target.open;
-  }, true);
 
   // Typing: the totals update straight away; the flags update when you leave the box
   root.addEventListener("input", (e) => {
@@ -1890,7 +1834,6 @@ export function mountScanner(container, { staff = null, kindPicker = true } = {}
     clearTimeout(jobsTimer);
     window.removeEventListener("dragover", onWinDrag);
     window.removeEventListener("drop", onWinDrag);
-    window.removeEventListener("scan:docket", onDocket);
   };
   const onVis = () => {
     if (!root.isConnected) { cleanup(); return; }
