@@ -2105,7 +2105,28 @@ match /inv_count_drafts/{id} {
         && okQuote(request.resource.data);
       allow delete: if false;
     }
-
+    // Settings → System emails: who gets each staff email, its wording and reminders (Admins).
+    // Apps Script reads them when it sends (the service account isn't limited by these rules).
+    match /system_emails/{id} {
+      function okWording(w) {
+        return w == null || (w is map && w.keys().hasOnly(['subject', 'body'])
+          && w.subject is string && w.subject.size() <= 200
+          && w.body is string && w.body.size() <= 5000);
+      }
+      allow read: if isAdmin();
+      allow write: if isAdmin() && id in ['docket', 'billing_check']
+        && request.resource.data.keys().hasOnly(['on', 'to', 'attachPhoto', 'wording', 'reminder',
+             'updatedAt', 'updatedBy', 'updatedByUid'])
+        && request.resource.data.on is bool
+        && request.resource.data.to is map
+        && request.resource.data.to.get('roles', []).size() <= 30
+        && request.resource.data.to.get('staffIds', []).size() <= 80
+        && okWording(request.resource.data.get('wording', null))
+        && request.resource.data.reminder is map
+        && okWording(request.resource.data.reminder.get('wording', null))
+        && request.resource.data.updatedByUid == request.auth.uid;
+    }
+    
     // ===================== Safety net =====================
     // Anything not allowed by a rule above stays locked
     // (this includes staff_roles and staff_audit, which only Apps Script writes)

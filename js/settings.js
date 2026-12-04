@@ -22,6 +22,7 @@ const TABS = [
   ["sod", "Start of Day"],
   ["eod", "End of Day"],
   ["flows", "Email flows"],
+  ["system-emails", "System emails"],
 ];
 
 // Treatment plans: three sub-tabs (the last one used is remembered for this browser tab)
@@ -67,8 +68,9 @@ export function mountSettings(container, { param = "", staff = null } = {}) {
   }
 
   const first = String(param || "").split("/")[0];
-  // "flows" is opened by app.js straight into email-flows.js, so it never reaches here
-  const tab = only ? (only.includes(first) ? first : only[0]) : TABS.some(([k]) => k === first && k !== "flows") ? first : "recording";
+  // "flows" and "system-emails" are opened by app.js straight into their own pages, so they never reach here
+  const tab = only ? (only.includes(first) ? first : only[0])
+    : TABS.some(([k]) => k === first && k !== "flows" && k !== "system-emails") ? first : "recording";
 
   root.innerHTML = settingsHeaderHtml(tab, only) + '<div data-role="body"></div>';
   const body = root.querySelector('[data-role="body"]');

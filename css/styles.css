@@ -16715,3 +16715,10 @@ body:not(.scan-app) .dkx-doc { top: calc(var(--topbar-h) + var(--recbar-h, 0px) 
 .po-peek-f{display:flex;flex-wrap:wrap;gap:6px 14px;margin-top:10px;padding-top:9px;border-top:1px solid #eef2f7;font-size:12.5px;color:#475569}
 .po-peek-f b{color:#0f172a}
 @media (max-width:760px){.po-find .fb-select{flex:1 1 140px;min-width:0}}
+
+/* Settings → System emails */
+.se-grid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 20px; align-items: start; margin-top: 12px; }
+.se-col { display: grid; gap: 16px; min-width: 0; }
+.se-note { margin-top: 12px; }
+.se-warn { margin: 8px 0; padding: 8px 12px; border-radius: 10px; background: #fff7ed; color: #9a3412; font-size: 13px; }
+@media (max-width: 1000px) { .se-grid { grid-template-columns: 1fr; } }

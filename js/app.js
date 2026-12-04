@@ -416,6 +416,8 @@ const PAGES = {
       (m, e) => m.mountSodAnnouncements(e, { staff: currentStaff }))(el, param);
     if (top === "flows") return lazyPage("./email-flows.js", "Email flows",
       (m, e, p) => m.mountEmailFlows(e, { param: p, staff: currentStaff }))(el, param);
+    if (top === "system-emails") return lazyPage("./system-emails.js", "System emails",
+      (m, e, p) => m.mountSystemEmails(e, { param: p, staff: currentStaff }))(el, param);
     return settingsPage(el, param);
   },
   help: lazyPage("./knowledge.js", "Help & how-to", (m, el, param) => m.mountKnowledge(el, { param, staff: currentStaff })),
