@@ -203,6 +203,25 @@ const ABBR = { d: "dermedica", derm: "dermedica", dpd: "daily power defense", sp
 const keyWords = (s) => new Set(String(s || "").toLowerCase().replace(/[^a-z0-9]+/g, " ").trim().split(" ")
   .filter(Boolean).flatMap((w) => (ABBR[w] || w).split(" ")).filter((w) => !BRAND_WORDS.has(w)));
 
+  /* ---------- No charge: $0, NA, Xmas… written as the fee ---------- */
+// The whole fee box says it
+const NO_CHARGE_RE = /^\s*(?:\$?\s*0+(?:\.0+)?|n\s*\/?\s*a|n\s*\/\s*c|nil|free|f\.?o\.?c\.?|no\s*charge|comp(?:limentary)?|gift|x-?mas|christmas)\s*$/i;
+// Written beside the product name ("DPD x1 Xmas"). A bare NA only counts in capitals, so it never matches inside a name.
+const NO_CHARGE_IN = /(?:^|[\s(,:;/–-])(\$\s*0(?:\.00?)?|n\/a|n\/c|x-?mas|christmas|free|f\.o\.c\.?|foc|no\s*charge|complimentary|gift)(?=$|[\s).,;:!/–-])/i;
+const NA_IN = /(?:^|[\s(,:;/–-])(NA)(?=$|[\s).,;:!/–-])/;
+
+// → { fee: number | null, free: what was written when it means no charge ("Xmas", "NA", "$0"), or "" }
+function writtenFeeOf(w) {
+  const boxes = [w.feeNote, w.feeText, w.fee].map((v) => String(v ?? "").trim()).filter(Boolean);
+  const freeBox = boxes.find((s) => NO_CHARGE_RE.test(s)) || "";
+  const m = NO_CHARGE_IN.exec(String(w.text || "")) || NA_IN.exec(String(w.text || ""));
+  const freeText = m ? m[1].trim() : "";
+  let fee = num(typeof w.fee === "string" ? w.fee.replace(/[$,\s]/g, "") : w.fee);
+  if (fee === null && (freeBox || freeText)) fee = 0;
+  if (fee !== null) fee = Math.max(0, fee);
+  return { fee, free: freeBox || freeText || (fee === 0 ? "$0" : "") };
+}
+
 // One line per product: what's written on the sheet and what's in the photo. Ids not on the list are dropped.
 export function startReview(result, products) {
   const byId = new Map(products.map((p) => [p.id, p]));
@@ -216,7 +235,8 @@ export function startReview(result, products) {
   };
   (result.written || []).forEach((w) => {
     const l = lineFor(id(w.productId));
-    l.written.push({ text: String(w.text || "").slice(0, 150), qty: Math.max(1, parseInt(w.qty, 10) || 1), fee: num(w.fee) });
+    const f = writtenFeeOf(w);
+    l.written.push({ text: String(w.text || "").slice(0, 150), qty: Math.max(1, parseInt(w.qty, 10) || 1), fee: f.fee, free: f.free });
     l.conf = Math.min(l.conf, conf(w.confidence));
   });
   (result.seen || []).forEach((s) => {
@@ -272,7 +292,7 @@ export function reviewBilling(lines, result, products) {
     const price = p ? num(p.price) : null;
     let fee = null, feeFrom = "";
     if (l.feeEdit !== undefined) { fee = l.feeEdit; feeFrom = "edited"; }
-    else if (writtenFee !== null) { fee = writtenFee; feeFrom = "written"; }
+    else if (writtenFee !== null) { fee = writtenFee; feeFrom = writtenFee === 0 ? "nocharge" : "written"; }
     else if (qty && price !== null) { fee = r2(price * qty); feeFrom = "price"; }
     const take = !p ? 0 : l.take !== undefined ? l.take : qty && l.seen ? qty : !qty && l.seen ? l.seen : 0;
     const shelf = p ? Number((p.stock || {}).shelf) || 0 : 0;
@@ -285,8 +305,11 @@ export function reviewBilling(lines, result, products) {
     else if (feeFrom === "written" && price !== null && Math.abs(fee - price * qty) > 0.5) {
       flags.push(["warn", `Fee ${money(fee)}, retail price ${money(r2(price * qty))}`]);
     }
+    const odd = l.feeEdit === undefined && l.written.find((w) => w.free && w.free !== "$0" && w.fee > 0);
+    if (odd) flags.push(["warn", `Written “${odd.free}”, but a fee of ${money(odd.fee)} was read`]);
     if (p && !l.fixed && l.conf < 0.6) flags.push(["warn", "Check this is the right product"]);
-    return { ...l, product: p, qty, fee, feeFrom, take, flags };
+    const feeNote = feeFrom === "nocharge" ? (l.written.find((w) => w.free) || {}).free || "$0" : "";
+    return { ...l, product: p, qty, fee, feeFrom, feeNote, take, flags };
   });
 
   const productsTotal = r2(out.reduce((a, l) => a + (l.fee || 0), 0));
@@ -459,6 +482,7 @@ export async function saveBillingScan({ photo, result, review, note = "", patien
     lines: review.lines.map((l) => ({
       productId: l.productId, productName: l.product ? l.product.name : "",
       written: l.written.map((w) => w.text).join(" / "), qty: l.qty, fee: l.fee, feeFrom: l.feeFrom || "",
+      feeNote: l.feeNote || "",
       seen: l.seen, take: l.take || 0,
       seenAs: l.seenText.join(" / ").slice(0, 300), fixed: !!l.fixed, flags: l.flags.map((f) => f[1]),
     })),

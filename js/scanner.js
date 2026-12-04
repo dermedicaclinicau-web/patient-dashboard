@@ -751,7 +751,8 @@ export function mountScanner(container, { staff = null, kindPicker = true } = {}
       ${l.product || l.qty ? `<label class="scan-fee scan-fee-edit">
           <span class="scan-fee-in">$<input type="number" min="0" max="99999" step="0.01" inputmode="decimal" data-fee="${i}"
             value="${l.fee ?? ""}" placeholder="0" aria-label="Fee for ${esc(l.product ? l.product.name : "this line")}" /></span>
-          ${l.feeFrom === "price" ? "<small>retail price</small>" : l.feeFrom === "edited" ? "<small>changed</small>" : ""}
+          ${l.feeFrom === "price" ? "<small>retail price</small>" : l.feeFrom === "edited" ? "<small>changed</small>"
+            : l.feeFrom === "nocharge" ? `<small>No charge${l.feeNote && l.feeNote !== "$0" ? ` (${esc(l.feeNote)})` : ""}</small>` : ""}
         </label>` : '<span class="scan-fee"></span>'}
       <span class="scan-seen ${l.seen ? "is-yes" : "is-no"}" aria-label="${l.seen ? "In the photo" : "Not in the photo"}">${l.seen ? "✓" : "✕"}</span>
     </div>`;

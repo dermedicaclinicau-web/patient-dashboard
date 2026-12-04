@@ -79,7 +79,8 @@ export async function openScanReview({ id, products = [], onChanged = () => {} }
         ? lines.map((l) => `<tr><td>${esc(l.productName || "Not matched")}
             <small class="muted">${esc([l.written && `Written “${l.written}”`, l.seen ? `in the photo ×${l.seen}` : ""].filter(Boolean).join(" · "))}</small>
             ${(l.flags || []).map((f) => `<span class="scan-flag is-warn">${esc(f)}</span>`).join("")}</td>
-            <td>${parseInt(l.take, 10) || 0}</td><td>${esc(money(l.fee))}</td></tr>`).join("")
+            <td>${parseInt(l.take, 10) || 0}</td><td>${esc(money(l.fee))}${l.feeFrom === "nocharge"
+              ? `<small class="muted">No charge${l.feeNote && l.feeNote !== "$0" ? ` (${esc(l.feeNote)})` : ""}</small>` : ""}</td></tr>`).join("")
         : '<tr><td colspan="3" class="tb-none">No products recorded.</td></tr>'}</tbody></table>
       <p class="scan-total">Products total ${esc(money(scan.productsTotal || 0))}</p>
       ${scan.note ? `<p class="inv-hint">${esc(scan.note)}</p>` : ""}`;
@@ -339,7 +340,8 @@ export async function openScanReview({ id, products = [], onChanged = () => {} }
       const fee = l.fee === null || l.fee === "" || !Number.isFinite(Number(l.fee)) ? null : r2(Math.max(0, Number(l.fee)));
       return {
         productId: l.productId, productName: p2 ? p2.name : String(l.productName || ""), written: String(l.written || ""),
-        qty: Number(l.qty) || 0, fee, feeFrom: l.feeEdited ? "edited" : String(l.feeFrom || ""), seen: Number(l.seen) || 0,
+        qty: Number(l.qty) || 0, fee, feeFrom: l.feeEdited ? "edited" : String(l.feeFrom || ""),
+        feeNote: l.feeEdited ? "" : String(l.feeNote || ""), seen: Number(l.seen) || 0,
         take: Math.min(99, Math.max(0, parseInt(l.take, 10) || 0)), seenAs: String(l.seenAs || ""), fixed: true,
         flags: Array.isArray(l.flags) ? l.flags.map(String).slice(0, 10) : [],
       };
