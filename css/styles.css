@@ -16722,3 +16722,20 @@ body:not(.scan-app) .dkx-doc { top: calc(var(--topbar-h) + var(--recbar-h, 0px) 
 .se-note { margin-top: 12px; }
 .se-warn { margin: 8px 0; padding: 8px 12px; border-radius: 10px; background: #fff7ed; color: #9a3412; font-size: 13px; }
 @media (max-width: 1000px) { .se-grid { grid-template-columns: 1fr; } }
+
+/* System emails */
+.se-h { margin: 28px 0 4px; font-size: 15px; }
+.se-note { margin: 6px 0 12px; font-size: 13px; }
+.se-builtin { cursor: default; }
+.se-builtin .lh-btn { margin-left: 8px; flex-shrink: 0; }
+.se-ghead { margin: 14px 0 6px; font-size: 11px; font-weight: 700; letter-spacing: .06em; text-transform: uppercase; color: var(--muted, #64748b); }
+.se-ghead:first-of-type { margin-top: 4px; }
+.se-row { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+.se-rules { display: flex; flex-direction: column; gap: 8px; }
+.se-rule { display: grid; grid-template-columns: minmax(0, 1.3fr) minmax(0, 1fr) minmax(0, 1fr) auto; gap: 6px; align-items: center; }
+.se-rule .fb-select, .se-rule .fe-input { min-width: 0; }
+.se-match { display: flex; align-items: center; gap: 8px; font-size: 13px; }
+.se-match .fb-select { width: auto; }
+.se-warn { margin: 8px 0 0; padding: 8px 12px; border-radius: 10px; background: #fff7ed; color: #9a3412; font-size: 13px; }
+.ef-recipe.is-soon { opacity: .55; cursor: not-allowed; }
+@media (max-width: 640px) { .se-rule { grid-template-columns: 1fr 1fr; } }

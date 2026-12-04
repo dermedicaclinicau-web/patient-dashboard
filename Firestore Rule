@@ -2105,28 +2105,39 @@ match /inv_count_drafts/{id} {
         && okQuote(request.resource.data);
       allow delete: if false;
     }
-    // Settings → System emails: who gets each staff email, its wording and reminders (Admins).
-    // Apps Script reads them when it sends (the service account isn't limited by these rules).
+    // Settings → System emails: emails the portal sends to staff, built from cards (Admins).
+    // Apps Script sends them and keeps the records in system_email_runs.
     match /system_emails/{id} {
-      function okWording(w) {
-        return w == null || (w is map && w.keys().hasOnly(['subject', 'body'])
-          && w.subject is string && w.subject.size() <= 200
-          && w.body is string && w.body.size() <= 5000);
+      function okSys(d) {
+        return d.keys().hasOnly(['name', 'description', 'status', 'trigger', 'steps', 'hours', 'style',
+                                 'liveAt', 'sendMode', 'testUid', 'testName',
+                                 'createdAt', 'createdBy', 'createdByUid', 'updatedAt', 'updatedBy', 'updatedByUid'])
+          && d.name is string && d.name.size() > 0 && d.name.size() <= 120
+          && d.get('description', '') is string && d.get('description', '').size() <= 300
+          && d.status in ['draft', 'live', 'archived']
+          && d.trigger is map && d.trigger.moment is string && d.trigger.moment.size() <= 60
+          && d.steps is list && d.steps.size() <= 40
+          && d.get('hours', {}) is map
+          && d.get('style', {}) is map
+          && d.get('sendMode', 'test') in ['test', 'real']
+          && d.get('liveAt', '') is string;
       }
       allow read: if isAdmin();
-      allow write: if isAdmin() && id in ['docket', 'billing_check']
-        && request.resource.data.keys().hasOnly(['on', 'to', 'attachPhoto', 'wording', 'reminder',
-             'updatedAt', 'updatedBy', 'updatedByUid'])
-        && request.resource.data.on is bool
-        && request.resource.data.to is map
-        && request.resource.data.to.get('roles', []).size() <= 30
-        && request.resource.data.to.get('staffIds', []).size() <= 80
-        && okWording(request.resource.data.get('wording', null))
-        && request.resource.data.reminder is map
-        && okWording(request.resource.data.reminder.get('wording', null))
+      allow create: if isAdmin() && okSys(request.resource.data)
+        && request.resource.data.status == 'draft'
+        && request.resource.data.createdByUid == request.auth.uid
         && request.resource.data.updatedByUid == request.auth.uid;
+      allow update: if isAdmin() && okSys(request.resource.data)
+        && request.resource.data.createdByUid == resource.data.createdByUid
+        && request.resource.data.updatedByUid == request.auth.uid;
+      allow delete: if false;   // deleted ones are archived
     }
-    
+    // Each docket, sheet or order going through a system email (Apps Script only)
+    match /system_email_runs/{id} {
+      allow read: if isAdmin();
+      allow write: if false;
+    }
+        
     // ===================== Safety net =====================
     // Anything not allowed by a rule above stays locked
     // (this includes staff_roles and staff_audit, which only Apps Script writes)
