@@ -37,7 +37,7 @@ import { signaturePad, readField, applyVisibility, isBlank, fieldTagValues, ONLI
 import { readDraft, writeDraft, clearDraft, pruneDrafts, askResumeDraft } from "./form-draft.js";
 export { readField, applyVisibility, answerTagText, fieldTagValues } from "./form-live.js";
 import { loadClinicalAlerts, clinicalBannerHtml, allergyChipText } from "./clinical-alerts.js";
-import { can, isAdmin } from "./perms.js";
+import { can, isAdmin, canEditRecord } from "./perms.js";
 import { setFormTab } from "./tab-icon.js";
 import { loadRecentWr, recentTreatment, wrPics, tagQuestion, wrAgo } from "./wr-recent.js";
 import { db, auth } from "./firebase-config.js";
@@ -628,8 +628,11 @@ export async function mountFormFill(container, param, { staff, embedded = null }
     ]);
     if (!patient) { fail("Patient not found", "Go back to the patient list and try again."); return; }
     if (editing) {
-      if (!isAdmin()) { fail("Admins only", "Only an Admin can change a saved form."); return; }
       if (!sub || sub.templateId !== tid || sub.patientId !== pid) { fail("Record not found", "It may have been moved to another patient. Open it from their page."); return; }
+      if (!canEditRecord(sub)) {
+        fail("You can't change this record", "You can only change records you saved yourself, and only if an Admin has turned that on for you.");
+        return;
+      }
       if (sub.deleted) { fail("This record was deleted", "Restore it from the record page first."); return; }
       if (!tpl) tpl = { category: sub.category, status: "", version: sub.version };
     } else if (!tpl || tpl.status !== "live" || !tpl.version) {
@@ -1883,7 +1886,7 @@ export async function mountFormFill(container, param, { staff, embedded = null }
     } catch (err) {
       console.error("Edit form failed:", err);
       msgEl.textContent = err.code === "permission-denied"
-        ? "Couldn't save. Check the form_submissions Firestore rule for Admin edits has been published."
+        ? "Couldn't save. You can only change records you saved yourself, and only if an Admin has turned that on for you."
         : err.code ? "Couldn't save. Check your connection and try again." : err.message;
     } finally {
       saving = false;
@@ -1977,7 +1980,7 @@ export async function mountFormRecord(container, submissionId, { staff } = {}) {
             <button type="button" class="ff-btn" data-act="print">${BAR_ICONS.print}<span>Print here</span></button>
             <button type="button" class="ff-btn" data-act="download">${BAR_ICONS.download}<span>Download PDF</span></button>
             ${canMoveRecords() ? `<button type="button" class="ff-btn" data-act="move" title="Saved to the wrong patient? Move it">${BAR_ICONS.send}<span>Move</span></button>` : ""}
-            ${isAdmin() && !sub.deleted ? `<a class="ff-btn" href="#/fill/${encodeURIComponent(sub.patientId)}/${encodeURIComponent(sub.templateId)}/edit/${encodeURIComponent(sub.id)}" title="Change the answers (Admins only)">${BAR_ICONS.edit}<span>Edit</span></a>` : ""}
+            ${canEditRecord(sub) && !sub.deleted ? `<a class="ff-btn" href="#/fill/${encodeURIComponent(sub.patientId)}/${encodeURIComponent(sub.templateId)}/edit/${encodeURIComponent(sub.id)}" title="Change the answers. The reason is kept on the record.">${BAR_ICONS.edit}<span>Edit</span></a>` : ""}
             ${isAdmin() ? `<button type="button" class="ff-btn" data-act="${sub.deleted ? "restore" : "delete"}">${BAR_ICONS.trash}<span>${sub.deleted ? "Restore" : "Delete"}</span></button>` : ""}
           </div>
         </div>
@@ -2179,7 +2182,7 @@ export async function mountFormRecord(container, submissionId, { staff } = {}) {
   if (just && !next && root.isConnected) {
     showSavedOverlay({
       sub, edited: just.edited, patientHref,
-      editHref: isAdmin() && !sub.deleted
+      editHref: canEditRecord(sub) && !sub.deleted
         ? `#/fill/${encodeURIComponent(sub.patientId)}/${encodeURIComponent(sub.templateId)}/edit/${encodeURIComponent(sub.id)}` : "",
     });
   }

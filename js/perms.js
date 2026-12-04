@@ -13,7 +13,7 @@ export const PERM_KEYS = [
   "menu.inventory", "inventory.view", "inventory.request", "inventory.receive", "inventory.order", "inventory.manage",
   "inventory.kit", "inventory.jt", "inventory.count", "menu.reports", "reports.patients",
   "dash.attention", "dash.appts", "dash.tasks", "dash.kit", "dash.records", "dash.usage", "dash.requests", "dash.stock", "dash.overview",
-  "menu.scanner", "scanner.billing", "scanner.docket", "scanner.rx", "inventory.history", "records.move",
+  "menu.scanner", "scanner.billing", "scanner.docket", "scanner.rx", "inventory.history", "records.move", "records.edit", "records.editOwn",
   "menu.prospects", "prospects.work", "prospects.manage",
   "social.plan", "social.approve", "rx.write",
   "scans.view", "scans.file", "scans.book", "scans.all",
@@ -28,7 +28,9 @@ export const isInjector = () => injector;
 
 export const isAdmin = () => admin;
 export const can = (p) => admin || current.has(p);
-
+// Changing the answers on a saved form: Admins, "any saved form", or "forms they saved" for their own
+export const canEditRecord = (sub) => admin || current.has("records.edit")
+  || (current.has("records.editOwn") && !!sub && sub.createdByUid === (auth.currentUser && auth.currentUser.uid));
 // Body classes like "no-billing-view" let the CSS hide what someone can't use
 export function setPerms(staff) {
   injector = !!(staff && staff.injector === true);

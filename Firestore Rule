@@ -851,9 +851,11 @@ match /inv_count_drafts/{id} {
         && request.resource.data.editedByUid == request.auth.uid
         && request.resource.data.editedAt == request.time
         && dateEditOk();
-      // Admins: change the answers (and the record date) of a saved form. Signatures, the patient, the template
-      // and the first original are locked. Every edit is logged with a reason.
-      allow update: if isAdmin()
+      // Change the answers of a saved form: Admins on any record. Staff with "Change answers on forms they saved"
+      // only on records they saved themselves. Signatures, the patient, the template and the first original are locked.
+      // Every edit is logged with a reason.
+      allow update: if (isAdmin()
+          || (can('records.editOwn') && resource.data.get('createdByUid', '') == request.auth.uid))
         && request.resource.data.diff(resource.data).affectedKeys()
              .hasOnly(['recordDate', 'answers', 'original', 'edits', 'editCount', 'editedAt', 'editedBy', 'editedByUid'])
         && request.resource.data.recordDate is string
@@ -867,31 +869,7 @@ match /inv_count_drafts/{id} {
         && request.resource.data.edits[request.resource.data.edits.size() - 1].reason is string
         && request.resource.data.editCount == resource.data.get('editCount', 0) + 1
         && request.resource.data.editedByUid == request.auth.uid
-        && request.resource.data.editedAt == request.time;
-
-        && request.resource.data.edits[request.resource.data.edits.size() - 1].reason is string
-        && request.resource.data.editCount == resource.data.get('editCount', 0) + 1
-        && request.resource.data.editedByUid == request.auth.uid
-        && request.resource.data.editedAt == request.time;
-      // The person who saved it: change the answers for 24 hours after saving (the same logged edit as an Admin).
-      // The record date, signatures, patient, template and first original stay locked.
-      allow update: if isStaff()
-        && resource.data.createdByUid == request.auth.uid
-        && request.time < resource.data.createdAt + duration.value(24, 'h')
-        && request.resource.data.recordDate == resource.data.recordDate
-        && request.resource.data.diff(resource.data).affectedKeys()
-             .hasOnly(['answers', 'original', 'edits', 'editCount', 'editedAt', 'editedBy', 'editedByUid'])
-        && request.resource.data.original is map
-        && request.resource.data.original.recordDate is string
-        && (!('original' in resource.data) || request.resource.data.original == resource.data.original)
-        && request.resource.data.edits is list
-        && request.resource.data.edits.size() > 0 && request.resource.data.edits.size() <= 30
-        && request.resource.data.edits[request.resource.data.edits.size() - 1].get('kind', '') == 'answers'
-        && request.resource.data.edits[request.resource.data.edits.size() - 1].reason is string
-        && request.resource.data.editCount == resource.data.get('editCount', 0) + 1
-        && request.resource.data.editedByUid == request.auth.uid
-        && request.resource.data.editedAt == request.time;
-      
+        && request.resource.data.editedAt == request.time;      
       // Admins: delete (and restore) a record. It's hidden, never removed, with who and why.
       allow update: if isAdmin()
         && request.resource.data.diff(resource.data).affectedKeys()
