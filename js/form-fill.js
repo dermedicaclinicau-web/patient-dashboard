@@ -168,6 +168,7 @@ function takeCopy(pid, tid) {
 // sessionStorage, so it only ever shows in the tab that saved it.
 const SAVED_KEY = "dm.justSaved";
 const SAVED_OVERLAY = ["treatment", "consent", "prescription"];   // these get the Saved pop-up after saving
+const SAVE_ONLY = ["treatment"];   // filling these in shows only Save: email and print are on the saved record
 function markJustSaved(id, edited = false) {
   try { sessionStorage.setItem(SAVED_KEY, JSON.stringify({ id, edited, at: Date.now() })); } catch { /* private mode */ }
 }
@@ -654,7 +655,8 @@ export async function mountFormFill(container, param, { staff, embedded = null }
   const fields = ver.fields.map(normaliseField).filter(Boolean);
   const showAlerts = ALERT_CATEGORIES.includes(tpl.category) && can("clinical.view");
   const offerLast = tpl.category !== "consent" && !isReturnLeg && !copy && !editing; // consent is always given fresh
-  const offerHand = !embedded && !editing && fields.some((f) => forPatient(f)
+  const saveOnly = !embedded && !editing && SAVE_ONLY.includes(tpl.category);
+  const offerHand = !saveOnly && !embedded && !editing && fields.some((f) => forPatient(f)
     && !LAYOUT.includes(f.type) && !["patient", "calculation", "image"].includes(f.type));
   root.innerHTML = `
     <div class="ff-wrap">
@@ -676,11 +678,12 @@ export async function mountFormFill(container, param, { staff, embedded = null }
             <a class="ff-btn is-quiet" href="${exitHref}">Cancel</a>
             <button type="button" class="ff-btn is-primary" data-save="save">${BAR_ICONS.check}<span>Save changes</span></button>` : `
             <a class="ff-btn is-quiet" href="${exitHref}">Cancel</a>
+            ${saveOnly ? "" : `
             ${offerHand ? `<button type="button" class="ff-btn" data-act="handover">${BAR_ICONS.hand}<span>Hand to patient</span></button>` : ""}
             <button type="button" class="ff-btn" data-save="print">${BAR_ICONS.print}<span>Save &amp; print</span></button>
             <span data-printer-status></span>
             <button type="button" class="ff-btn" data-save="email">${BAR_ICONS.mail}<span>Save &amp; email</span></button>
-            <button type="button" class="ff-btn" data-save="download">${BAR_ICONS.download}<span>Save &amp; download</span></button>
+            <button type="button" class="ff-btn" data-save="download">${BAR_ICONS.download}<span>Save &amp; download</span></button>`}
             <button type="button" class="ff-btn is-primary" data-save="save">${BAR_ICONS.check}<span>Save</span></button>`}
           </div>
         </div>
