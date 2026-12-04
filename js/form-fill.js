@@ -505,7 +505,38 @@ function askWrArea(f, hit, { canCancel = false } = {}) {
     dlg.querySelector('[data-act="touchup"]').focus();
   });
 }
-
+// Treatment records: pictures to mark with nothing on them. A reminder only, never required.
+// items: [{ name, src }]. Resolves "save" (save without markings), or "mark" (go back and add them).
+function askNoMarks(items) {
+  return new Promise((resolve) => {
+    let out = "mark";
+    const one = items.length === 1;
+    const thumb = (it, cls) => (it.src ? `<img class="${cls}" src="${esc(it.src)}" alt="" />` : "");
+    const dlg = document.createElement("dialog");
+    dlg.className = "lh-dialog fe-confirm nm-dlg";
+    dlg.innerHTML = `<div class="lh-form">
+      <div class="nm-head"><span class="nm-ico">${svg(ICONS.signature)}</span>
+        <div><h3>No marking noted${one ? "" : ` on ${items.length} pictures`}</h3>
+          <p>${one ? `<strong>${esc(items[0].name)}</strong> has nothing marked or drawn on it.`
+            : "These pictures have nothing marked or drawn on them."} You can still save: the record shows the picture without markings.</p></div></div>
+      ${one ? thumb(items[0], "nm-one")
+        : `<ul class="nm-list">${items.map((it) => `<li>${thumb(it, "")}<span>${esc(it.name)}</span></li>`).join("")}</ul>`}
+      <div class="lh-actions">
+        <button type="button" class="lh-btn is-quiet" data-act="save">Save without markings</button>
+        <button type="button" class="lh-btn is-primary" data-act="mark">Add markings</button>
+      </div></div>`;
+    dlg.addEventListener("click", (e) => {
+      const b = e.target.closest("[data-act]");
+      if (!b) return;
+      out = b.dataset.act;
+      dlg.close();
+    });
+    dlg.addEventListener("close", () => { dlg.remove(); resolve(out); });   // Esc: back to the form
+    document.body.appendChild(dlg);
+    dlg.showModal();
+    dlg.querySelector('[data-act="mark"]').focus();
+  });
+}
 // The reason for an edit, asked before it's saved. Resolves the text, or null.
 function editReasonDialog() {
   return new Promise((resolve) => {
@@ -1516,6 +1547,43 @@ export async function mountFormFill(container, param, { staff, embedded = null }
       window.open(`${location.pathname}${location.search}${patientHref}`, "_blank");
     }
   });
+
+  /* ---------- Treatment records: a picture with no markings (a reminder, never required) ---------- */
+  const markPics = !editing && tpl.category === "treatment"
+    ? fields.filter((f) => f.type === "image" && f.source !== "staff" && f.annotate && f.fileId) : [];
+  const markOkd = new Set();   // pictures staff chose to save without markings
+  const picName = (f) => String(f.label || f.fileName || "This picture").trim();
+  // Showing, loaded, and nothing on it
+  const unmarked = () => markPics.filter((f) => {
+    const w = wrap(f.id), a = annots[f.id];
+    return w && a && !w.hidden && !f.liveHide && shown.has(f.id) && a.isEmpty();
+  });
+  const clearNoMark = (w) => {
+    w.classList.remove("is-nomark");
+    const n = w.querySelector(".ff-nomark");
+    if (n) n.remove();
+  };
+  function flagUnmarked(list) {
+    $all(sheet, ".is-nomark").forEach(clearNoMark);
+    list.forEach((f) => {
+      const w = wrap(f.id);
+      if (!w) return;
+      w.classList.remove("is-nomark");
+      void w.offsetWidth;   // the outline pulses again each time
+      w.classList.add("is-nomark");
+      w.insertAdjacentHTML("beforeend", `<p class="ff-nomark" role="status">${svg(ICONS.signature)}<span>No marking noted on
+        <strong>${esc(picName(f))}</strong> yet. Tap the picture to place a mark, or draw on it.</span></p>`);
+    });
+  }
+  // The note goes as soon as anything is placed on the picture
+  if (markPics.length) {
+    sheet.addEventListener("input", (e) => {
+      const w = e.target.closest && e.target.closest(".is-nomark");
+      const a = w && annots[w.dataset.fid];
+      if (a && !a.isEmpty()) clearNoMark(w);
+    });
+  }
+
   /* ---------- Checking and saving ---------- */
   function problems() {
     const out = [];
@@ -1629,7 +1697,22 @@ export async function mountFormFill(container, param, { staff, embedded = null }
     const list = problems();
     showProblems(list);
     if (list.length) return;
-
+    // Pictures to mark with nothing on them: a reminder, never required
+    const bare = unmarked().filter((f) => !markOkd.has(f.id));
+    if (bare.length) {
+      const pick = await askNoMarks(bare.map((f) => {
+        const img = wrap(f.id).querySelector(".an-stage img");
+        return { name: picName(f), src: (img && img.src) || "" };
+      }));
+      if (!root.isConnected) return;
+      if (pick !== "save") {
+        flagUnmarked(bare);
+        wrap(bare[0].id).scrollIntoView({ block: "center", behavior: "smooth" });
+        return;
+      }
+      bare.forEach((f) => markOkd.add(f.id));
+      flagUnmarked([]);
+    }
     // Wrinkle Relaxer: any area set to Treatment that was treated in the last 6 weeks
     if (wrAreas.length) {
       if (!wrRecent) {
