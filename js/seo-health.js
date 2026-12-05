@@ -3,6 +3,7 @@
 
 import { db, auth } from "./firebase-config.js";
 import { contentHtml, contentClick, recheckPages, altBody, fixApi, fixErr, askConfirm, injectCss as fxCss } from "./seo-content.js";
+import { peekLeads, leadsByPage } from "./seo-leads.js?v=3";
 import {
   doc, getDoc, setDoc, collection, query, where, getDocs, serverTimestamp,
 } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
@@ -12,8 +13,8 @@ const SEV = {
   medium: { label: "Medium", tone: "amber", rank: 1 },
   low: { label: "Low", tone: "grey", rank: 2 },
 };
-const GROUPS = { speed: "Speed", index: "Indexing", content: "Titles & content", links: "Links", images: "Images", wording: "Advertising wording" };
-const LOG_TYPE = { speed: "Technical", index: "Technical", links: "Links", images: "Content", content: "Title / meta", wording: "Content" };
+const GROUPS = { booking: "Bookings and tracking", speed: "Speed", index: "Indexing", content: "Titles & content", links: "Links", images: "Images", wording: "Advertising wording" };
+const LOG_TYPE = { booking: "Technical", speed: "Technical", index: "Technical", links: "Links", images: "Content", content: "Title / meta", wording: "Content" };
 const HELP = {
   fetch: "Check the page opens in a browser. If it does, the website may be blocking automated checks.",
   blocked: "Ask whoever looks after the website to allow requests from Google's servers (Google Apps Script), or turn off bot blocking for these pages.",
@@ -54,6 +55,13 @@ const HELP = {
   sm_stale: "Google hasn't read the sitemap recently. Resubmit it in Search Console → Sitemaps.",
   sm_pages_out: "These pages are in the sitemap but not in Google. Check each in the In Google view: improve thin or duplicate pages, and take pages nobody should find (tags, old offers, test pages) out of the sitemap.",
   sm_clicks_missing: "These pages get clicks but aren't in the sitemap. Add them. If they're old addresses, redirect them to the current page.",
+  no_tag: "Add the Google Analytics tag to this page. It's usually missing because the page uses a different template or page-builder layout from the rest of the site, or a plugin was set to skip it. Until it's fixed, bookings and enquiries from this page aren't counted.",
+  other_tag: "Use the same Google Analytics ID as the rest of the site, or visits to this page are counted in a different account. Check the page's template and any custom code added to it.",
+  no_tag_site: "Check Google Analytics is installed (Site Kit, Tag Manager or the theme's settings). If it's added through Cloudflare Zaraz or server-side tagging, press Ignore.",
+  no_cta: "Add a clear way to book near the top: a Book a consultation button, an enquiry form, or a phone number people can tap. People who arrive from Google can't book from this page right now.",
+  no_cta_body: "Add a Book a consultation button to the page itself, near the top, and another after the main sections. On phones the menu is folded away, so the button there isn't seen.",
+  cta_low: "Add a Book a consultation button near the top, after the first short paragraph. Most visitors on phones decide in the first screen or two.",
+  booking_down: "Open the link and check it works. If the booking system's address changed, update the link in the website's header, buttons and booking pages.",
 };
 const LIMITS = { lcp: [2500, 4000], inp: [200, 500], cls: [0.1, 0.25] };
 
@@ -78,12 +86,14 @@ const LIM = { title: [30, 60], desc: [120, 155] };
 const spinH = '<span class="seo-fx-spin" aria-hidden="true"></span>';
 // 🧭 Fix with the Advisor: which problems, and the question it starts with
 const ADVK = { cwv_lcp: "speed", cwv_inp: "speed", cwv_cls: "speed", score: "speed", noindex: "index", canonical: "index", no_canonical: "index",
-  g_not_indexed: "index", g_blocked: "index", g_fetch: "index", g_canonical: "index", g_stale: "index", g_robots: "index" };
+  g_not_indexed: "index", g_blocked: "index", g_fetch: "index", g_canonical: "index", g_stale: "index", g_robots: "index",
+  no_cta: "booking", no_cta_body: "booking", cta_low: "booking" };
 const ADVQ = {
   speed: (p) => `The page ${p} is slow on phones. What's slowing it down, and what exactly should we change to make it faster?`,
   bounce: (p) => `Too many visitors from Google leave ${p} straight away. Why, and what should we change at the top of the page, in the title and in the description so it matches what they searched for?`,
   index: (p) => `Google isn't showing ${p} properly in search. What's the cause, and what should we change to fix it?`,
   page: (p) => `What should we fix first on ${p} to get more people from Google to book, and exactly how?`,
+  booking: (p) => `People who find ${p} on Google have no easy way to book. Where should the Book a consultation button and enquiry form go, especially on phones, and what should the button say?`,
 };
 const advBtn = (path, kind, show) => (show
   ? `<button class="seo-btn seo-h-adv" type="button" data-h-adv="${esc(path)}|${kind}" title="Opens the Advisor with this page and problem filled in">🧭 Fix with the Advisor</button>` : "");
@@ -206,7 +216,9 @@ function attachIndex(out) {
   const missing = new Set(X.keyNotInSitemap || []);
   for (const p of out.pages) {
     p.google = X.key?.[p.path] || null;
-    p.issues = (p.issues || []).concat(googleIssues(p.google, X.sitemapUrls ? !missing.has(p.path) : null));
+    const dr = X.dropped?.[p.path];   // in Google at the last check, not now (Seo5.gs)
+    p.issues = (p.issues || []).concat(googleIssues(p.google, X.sitemapUrls ? !missing.has(p.path) : null)
+      .map((i) => (dr && i.code === "g_not_indexed" ? { ...i, since: dr.day, msg: "Dropped out of Google" } : i)));
   }
   const site = [];
   const add = (sev, code, msg, detail, key) => site.push({ group: "index", sev, code, msg, detail: detail || "", key: key || code });
@@ -295,6 +307,17 @@ function applySkip(out) {
   }
   out.site = null;
   attachIndex(out);
+  // Problems across the site from the nightly check (bookings and tracking)
+  const sx = (Array.isArray(out.state.siteIssues) ? out.state.siteIssues : []).map((i) => ({ ...i }));
+  if (sx.length) {
+    out.site = out.site || { path: "Whole site", url: "", issues: [] };
+    out.site.issues = out.site.issues.concat(sx);
+  }
+  // Since the last check: which problems are new, and which cleared
+  const b = String(out.state.build || "");
+  out.buildDay = b.length >= 8 ? `${b.slice(0, 4)}-${b.slice(4, 6)}-${b.slice(6, 8)}` : "";
+  out.goneList = out.pages.flatMap((p) => (p.goneDay && p.goneDay === out.buildDay ? (p.gone || []).map((g) => ({ ...g, path: p.path })) : []))
+    .concat(out.state.siteGoneDay && out.state.siteGoneDay === out.buildDay ? (out.state.siteGone || []).map((g) => ({ ...g, path: "Whole site" })) : []);
   const checkedAt = tsDate(out.state.at);
   for (const p of out.pages.concat(out.site ? [out.site] : [])) {
     for (const i of p.issues || []) {
@@ -305,6 +328,7 @@ function applySkip(out) {
       // Fixed since the last check: waiting to drop off. Fixed before it and still found: the fix didn't take, so it's open again.
       const fixedSince = i.st?.status === "fixed" && (!checkedAt || (tsDate(i.st.at) || 0) > checkedAt);
       i.status = i.st?.status === "ignored" ? "ignored" : fixedSince ? "fixed" : "open";
+      i.isNew = !!i.since && i.since === out.buildDay && i.group !== "speed";
     }
   }
   return out;
@@ -358,12 +382,29 @@ export function viewHealth(wrap, c, ui) {
   
   if (ui.hkpi === undefined) Object.assign(ui, { hkpi: "", hkx: "", hpage: "" });   // the number card that's open, its open row, Issues for one page
   if (ui.hskips === undefined) Object.assign(ui, { hskips: false, hskipAdd: "" });   // the Pages not to check card, and the page filled in
+  if (ui.hnew === undefined) Object.assign(ui, { hnew: false, hgone: false });       // only new problems, the cleared list open
   fxCss();   // the Accept / overlay styles, also when Issues is opened first
   const canWork = c.can("seo.work");
   const isPri = priOf(c);
   const canSkip = c.can("seo.manage");
   const skipBtn = (path) => (canSkip && path && path !== "Whole site"
     ? `<button class="seo-btn seo-sk-btn" type="button" data-h-skip="${esc(path)}" title="For private, members-only, thank-you or test pages: Site health stops checking it">🚫 Don't check</button>` : "");
+  // What's at stake on a page: its clicks (last 28 days) and website enquiries (last 12 months, once they've loaded)
+  const LM = leadsByPage(peekLeads());
+  const clicksBy = new Map();
+  (c.data?.pages || []).forEach((p) => { const k = skipKey(p.path); clicksBy.set(k, (clicksBy.get(k) || 0) + (p.m28?.clicks || 0)); });
+  const siteClicks = [...clicksBy.values()].reduce((a, n) => a + n, 0);
+  const siteEnq = LM ? [...LM.values()].reduce((a, v) => a + (v.enq || 0), 0) : 0;
+  const stakeOf = (path) => {
+    if (path === "Whole site") return { clicks: siteClicks, enq: siteEnq };
+    const k = skipKey(path), l = LM ? LM.get(k) : null;
+    return { clicks: clicksBy.get(k) || 0, enq: l ? l.enq || 0 : 0 };
+  };
+  const stakeW = (s) => Math.log2(2 + s.clicks + s.enq * 20);
+  const SEVW = { high: 10, medium: 3, low: 1 };
+  const scoreI = (i) => SEVW[i.sev] * stakeW(stakeOf(i.path));
+  const stakeTxt = (s) => [s.clicks ? `${c.h.fmtInt(s.clicks)} click${s.clicks === 1 ? "" : "s"} a month` : "",
+    s.enq ? `${s.enq} enquir${s.enq === 1 ? "y" : "ies"} in 12 months` : ""].filter(Boolean).join(" · ");
   let byId = new Map();
   // A page's engagement from SEO's data (any version of its address)
   const engOf = (path) => {
@@ -402,6 +443,9 @@ export function viewHealth(wrap, c, ui) {
     g_rich: "Structured data errors", g_error: "URL Inspection didn't answer",
     sm_none: "No sitemap in Search Console", sm_errors: "Sitemap errors", sm_stale: "Sitemap not read lately",
     sm_pages_out: "Sitemap pages not in Google", sm_clicks_missing: "Pages with clicks missing from the sitemap",
+    no_tag: "Google Analytics missing", other_tag: "A different Analytics ID", no_tag_site: "No Analytics tag found",
+    no_cta: "No way to book", no_cta_body: "Book button only in the menu", cta_low: "Book button far down the page",
+    booking_down: "Booking link doesn't open",
   };
   const fixable = (code) => !!META[code] || ["redirect_links", "broken_link", "many_h1", "alt"].includes(code);
 
@@ -443,9 +487,11 @@ export function viewHealth(wrap, c, ui) {
       if (SEV[i.sev].rank < SEV[g.sev].rank) g.sev = i.sev;
       by.set(i.code, g);
     });
-    return [...by.values()]
-      .map((g) => ({ ...g, w: ({ high: 10, medium: 3, low: 1 })[g.sev] * Math.sqrt(g.site ? g.n : g.pages.size) * (fixable(g.code) ? 1.3 : 1) }))
-      .sort((a, b) => b.w - a.w).slice(0, 3);
+    // How serious, how many pages, and how much those pages bring in (clicks and enquiries)
+    return [...by.values()].map((g) => {
+      const s = [...g.pages].reduce((a, p) => { const v = stakeOf(p); return { clicks: a.clicks + v.clicks, enq: a.enq + v.enq }; }, { clicks: 0, enq: 0 });
+      return { ...g, stake: s, w: SEVW[g.sev] * Math.sqrt(g.site ? g.n : g.pages.size) * stakeW(s) * (fixable(g.code) ? 1.3 : 1) };
+    }).sort((a, b) => b.w - a.w).slice(0, 3);
   }
   function fixedToday(all) {
     const day = (d) => (d && !isNaN(d) ? d.toLocaleDateString("en-AU", { timeZone: "Australia/Perth" }) : "");
@@ -778,6 +824,22 @@ export function viewHealth(wrap, c, ui) {
     draw();
   }
 
+  // Since the last check: new problems, and the ones that cleared
+  function sinceHtml(open) {
+    const nw = open.filter((i) => i.isNew);
+    const gone = (H.goneList || []).filter((g) => !H.skipTest || !H.skipTest(g.path));
+    if (!nw.length && !gone.length) return "";
+    const nh = nw.filter((i) => i.sev === "high").length;
+    return `<div class="seo-sh-since${nh ? " is-bad" : ""}">
+      <b>Since the last check</b>
+      ${nw.length ? `<button type="button" class="seo-sh-sb is-new" data-h-new>${plural(nw.length, "new problem")}${nh ? ` · ${nh} high` : ""}</button>` : ""}
+      ${gone.length ? `<button type="button" class="seo-sh-sb is-gone" data-h-gonex aria-expanded="${!!ui.hgone}">✓ ${gone.length} cleared</button>` : ""}
+      <span class="seo-note">${esc(when(H.state.at))}</span>
+      ${ui.hgone && gone.length ? `<ul class="seo-sh-gl">${gone.map((g) => `<li><span class="seo-sh-donepill">✓ Cleared</span> ${
+        esc(CODE_L[g.code] || g.msg)} <span class="seo-note">· ${esc(g.path)}</span></li>`).join("")}</ul>` : ""}
+    </div>`;
+  }
+
   function kpiHtml(all) {
     switch (ui.hkpi) {
       case "issues": return sevCard(all, "all");
@@ -806,7 +868,8 @@ export function viewHealth(wrap, c, ui) {
       aria-expanded="${ui.hkpi === key}" title="See what's behind this number"><span class="seo-sh-cl">${label}</span><span class="seo-sh-cv">${value}</span>${extra}<span class="seo-sh-cs">${sub}</span></button>`;
     const bar = open.length ? `<span class="seo-sh-bar" aria-hidden="true"><i class="is-h" style="flex:${cnt("high")}"></i><i class="is-m" style="flex:${cnt("medium")}"></i><i class="is-l" style="flex:${cnt("low")}"></i></span>` : "";
     const doRow = (t) => `<div class="seo-sh-do"><span class="seo-w-pill is-${SEV[t.sev].tone}">${SEV[t.sev].label}</span>
-      <span class="seo-sh-dt">${esc(CODE_L[t.code] || t.code)} <span class="seo-note">· ${t.site ? plural(t.n, "problem") : plural(t.pages.size, "page")}</span></span>
+      <span class="seo-sh-dt">${esc(CODE_L[t.code] || t.code)} <span class="seo-note">· ${t.site ? plural(t.n, "problem") : plural(t.pages.size, "page")}${
+        !t.site && stakeTxt(t.stake) ? ` · ≈ ${esc(stakeTxt(t.stake))} at stake` : ""}</span></span>
       <button class="seo-btn" type="button" data-h-do="${esc(t.code)}">${fixable(t.code) ? "✨ Fix in one click" : "See them →"}</button></div>`;
     return `
       <div class="seo-sh-head">Checked ${esc(when(H.state.at))} · <button type="button" class="seo-sh-link" data-h-kpi="pages">${plural(H.pages.length, "priority page")}</button></div>
@@ -839,7 +902,8 @@ export function viewHealth(wrap, c, ui) {
     const ignored = i.status === "ignored", done = i.status === "fixed";
     const lvl = done ? `<span class="seo-sh-donepill">✓ Fixed</span>` : `<span class="seo-w-pill is-${SEV[i.sev].tone}">${SEV[i.sev].label}</span>`;
     return `<div class="seo-h-issue is-${done ? "done" : SEV[i.sev].tone}" data-hx-row>
-      <div class="seo-h-ihead">${lvl}<span class="seo-note">${esc(GROUPS[i.group] || i.group)}</span> · ${where}</div>
+      <div class="seo-h-ihead">${lvl}${i.isNew && !done ? `<span class="seo-sh-new" title="Found at the last check">New</span>` : ""}<span class="seo-note">${esc(GROUPS[i.group] || i.group)}</span> · ${where}${
+        !done && i.path !== "Whole site" && stakeTxt(stakeOf(i.path)) ? `<span class="seo-note seo-sh-stake">· ${esc(stakeTxt(stakeOf(i.path)))}</span>` : ""}</div>
       <div><strong>${esc(i.msg)}</strong>${i.detail ? `<div class="seo-note seo-h-detail">${esc(i.detail)}</div>` : ""}</div>
       ${!done && HELP[i.code] ? `<details class="seo-h-help"><summary>How to fix</summary><p>${esc(HELP[i.code])}</p></details>` : ""}
       ${!ignored ? hxBody(i) : ""}
@@ -1157,14 +1221,14 @@ export function viewHealth(wrap, c, ui) {
   function issuesHtml(all, fx) {
     const match = (i) => (ui.hsev === "all" || i.sev === ui.hsev) && (ui.hgroup === "all" || i.group === ui.hgroup)
       && (!ui.hpage || i.path === ui.hpage) && (!ui.hcode || i.code === ui.hcode)
-      && (!ui.hone || (fixable(i.code) && i.path !== "Whole site"));
+      && (!ui.hone || (fixable(i.code) && i.path !== "Whole site")) && (!ui.hnew || i.isNew);
     const inStatus = all.filter((i) => i.status === ui.hstatus);
     const counts = { open: all.filter((i) => i.status === "open").length, ignored: all.filter((i) => i.status === "ignored").length };
     const gcount = {};
     for (const i of inStatus) gcount[i.group] = (gcount[i.group] || 0) + 1;
     const quick = inStatus.filter((i) => fixable(i.code) && i.path !== "Whole site").length;
     const shown = inStatus.filter(match)
-      .sort((a, b) => (isPri(b.path) - isPri(a.path)) || SEV[a.sev].rank - SEV[b.sev].rank || a.path.localeCompare(b.path));
+      .sort((a, b) => scoreI(b) - scoreI(a) || a.path.localeCompare(b.path));
     const chip = (attr, k, l, on, n) => `<button class="seo-w-chip ${on ? "is-on" : ""}" ${attr}="${k}">${esc(l)}${n != null ? ` <em>${n}</em>` : ""}</button>`;
     const fxs = ui.hstatus === "open" ? fx.filter((i) => !ui.hpage || i.path === ui.hpage) : [];
     const who = [...new Set(fxs.map((i) => i.st?.byName).filter(Boolean))].join(", ");
@@ -1181,6 +1245,7 @@ export function viewHealth(wrap, c, ui) {
         ${Object.entries(GROUPS).map(([k, l]) => chip("data-h-group", k, l, ui.hgroup === k, gcount[k] || 0)).join("")}
         ${quick ? `<button class="seo-w-chip ${ui.hone ? "is-on" : ""}" data-h-one>✨ One click only <em>${quick}</em></button>` : ""}
       </div>
+      ${ui.hnew ? `<div class="seo-row"><span class="seo-w-chip is-on">Only new since the last check <button type="button" class="seo-hk-clear" data-h-newx title="Show every problem">✕</button></span></div>` : ""}
       ${ui.hpage || ui.hcode ? `<div class="seo-row">
         ${ui.hpage ? `<span class="seo-w-chip is-on">Only ${esc(ui.hpage)} <button type="button" class="seo-hk-clear" data-h-page title="Show every page">✕</button></span>` : ""}
         ${ui.hcode ? `<span class="seo-w-chip is-on">Only: ${esc(CODE_L[ui.hcode] || ui.hcode)} <button type="button" class="seo-hk-clear" data-h-code title="Show every problem">✕</button></span>` : ""}
@@ -1331,6 +1396,7 @@ export function viewHealth(wrap, c, ui) {
       ${st.ok === false ? `<div class="seo-warn">The last site health check failed, so this may be out of date: ${esc(st.error || "")}</div>` : ""}
       ${st.blocked ? `<div class="seo-warn">${plural(st.blocked, "key page")} couldn't be read. The website may be blocking automated checks.</div>` : ""}
       ${st.speedProblem ? `<div class="seo-warn">${esc(st.speedProblem)}</div>` : ""}
+      ${sinceHtml(open)}
       ${summary(all)}
       ${ui.hkpi ? kpiHtml(all) : ""}
       ${ui.hskips ? skipsCard() : ""}
@@ -1390,7 +1456,7 @@ export function viewHealth(wrap, c, ui) {
     }
     if (e.target.closest("[data-open]")) return;   // seo.js opens the page panel
     // The number cards: open or close a card, open a row, or go to a view with its filters set
-    const hk = e.target.closest("[data-h-kpi],[data-hk-x],[data-hk-go],[data-h-page],[data-h-do],[data-h-fixed],[data-h-code],[data-h-one]");
+    const hk = e.target.closest("[data-h-kpi],[data-hk-x],[data-hk-go],[data-h-page],[data-h-do],[data-h-fixed],[data-h-code],[data-h-one],[data-h-new],[data-h-newx],[data-h-gonex]");
     if (hk && wrap.contains(hk)) {
       const d = hk.dataset;
       if (d.hkX !== undefined) {
@@ -1404,12 +1470,20 @@ export function viewHealth(wrap, c, ui) {
       if (d.hPage !== undefined) { ui.hpage = ""; draw(); return; }
       if (d.hCode !== undefined) { ui.hcode = ""; draw(); return; }
       if (d.hOne !== undefined) { ui.hone = !ui.hone; draw(); return; }
+      if (d.hNewx !== undefined) { ui.hnew = false; draw(); return; }
+      if (d.hGonex !== undefined) { ui.hgone = !ui.hgone; draw(); return; }
+      if (d.hNew !== undefined) {
+        Object.assign(ui, { hview: "issues", hstatus: "open", hsev: "all", hgroup: "all", hpage: "", hcode: "", hone: false, hnew: true, hkpi: "", hkx: "" });
+        draw();
+        wrap.querySelector(".seo-sh-tabs")?.scrollIntoView({ behavior: "smooth", block: "start" });
+        return;
+      }
       if (d.hFixed !== undefined) { ui.hfix = !ui.hfix; draw(); return; }
       let o = {};
       if (d.hDo !== undefined) o = { view: "issues", code: d.hDo };
       else { try { o = JSON.parse(d.hkGo || "{}"); } catch { o = {}; } }
       ui.hview = o.view || "issues";
-      if (ui.hview === "issues") Object.assign(ui, { hstatus: "open", hsev: o.sev || "all", hgroup: o.group || "all", hpage: o.page || "", hcode: o.code || "", hone: false });
+      if (ui.hview === "issues") Object.assign(ui, { hstatus: "open", hsev: o.sev || "all", hgroup: o.group || "all", hpage: o.page || "", hcode: o.code || "", hone: false, hnew: false });
       ui.hkpi = ""; ui.hkx = "";
       draw();
       wrap.querySelector(".seo-sh-tabs")?.scrollIntoView({ behavior: "smooth", block: "start" });
@@ -1536,6 +1610,15 @@ const CSS = `
 .seo-sk-add label{display:flex;align-items:center;gap:6px;font-size:13px}
 .seo-sk-add input[data-sk-path]{min-width:260px}
 .seo-sk-btn{white-space:nowrap}
+.seo-sh-since{display:flex;flex-wrap:wrap;align-items:center;gap:8px 10px;margin:0 0 12px;padding:10px 14px;border:1px solid #bfdbfe;border-radius:12px;background:#eff6ff;font-size:13px}
+.seo-sh-since.is-bad{border-color:#fecaca;background:#fef2f2}
+.seo-sh-sb{padding:3px 10px;border:1px solid transparent;border-radius:999px;background:#fff;font:inherit;font-size:12.5px;font-weight:600;cursor:pointer}
+.seo-sh-sb.is-new{border-color:#fca5a5;color:#b91c1c}
+.seo-sh-sb.is-gone{border-color:#86efac;color:#15803d}
+.seo-sh-gl{flex-basis:100%;list-style:none;margin:4px 0 0;padding:0}
+.seo-sh-gl li{padding:4px 0;border-top:1px solid #dbeafe}
+.seo-sh-new{padding:1px 7px;border-radius:999px;background:#dc2626;color:#fff;font-size:10.5px;font-weight:700;letter-spacing:.02em}
+.seo-sh-stake{margin-left:2px}
 
 /* ---------- SEO → Site health: summary, tabs, Fixed today ---------- */
 .seo-sh-head{display:flex;flex-wrap:wrap;align-items:baseline;gap:4px 8px;margin:0 0 12px;font-size:13px;color:#64748b}
