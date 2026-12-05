@@ -1,6 +1,110 @@
-// Inventory → Kits: an admin sets an injector's kit to what they physically have
 import { setKitBalance, isKitProduct, batchName, plural, lotId, listAllLots, recordKitFromShelf } from "./inventory-api.js";
 import { escapeHtml as esc, showToast } from "./utils.js";
+import { db } from "./firebase-config.js";
+import { doc, getDoc, setDoc, deleteField } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
+
+// Kit running low at: inv_settings/kit_low → { levels: { "<uid>__<productId>": vials } }.
+// Missing = the usual 1 vial, 0 = not watched. Apps Script reads the same document for the "Kit running low" email.
+const LOW_DOC = () => doc(db, "inv_settings", "kit_low");
+const many = (u) => (/(s|x|ch|sh)$/i.test(u || "") ? `${u}es` : `${u || "unit"}s`);
+
+export async function loadKitLowLevels() {
+  const s = await getDoc(LOW_DOC());
+  return (s.exists() && s.data().levels) || {};
+}
+
+export function kitLowVials(levels, uid, productId) {
+  const v = levels && levels[`${uid}__${productId}`];
+  const n = v === undefined || v === null || v === "" ? 1 : Number(v);
+  return Number.isFinite(n) && n >= 0 ? n : 1;
+}
+
+// vials: a number, or null to go back to the usual 1 vial. Only this one level changes.
+async function saveKitLowLevel(uid, productId, vials, staff) {
+  await setDoc(LOW_DOC(), {
+    levels: { [`${uid}__${productId}`]: vials === null ? deleteField() : vials },
+    updatedAt: new Date().toISOString(),
+    updatedBy: (staff && staff.name) || "",
+    updatedByUid: (staff && staff.uid) || "",
+  }, { merge: true });
+}
+// The "Kit running low at" box: { v } (null = empty, the usual 1 vial) or { error }
+function readLowInput(inp, p) {
+  if (inp.validity && inp.validity.badInput) return { error: `Kit running low at: enter a number of ${many(p.stockUnit)}.` };
+  const raw = inp.value.trim();
+  if (raw === "") return { v: null };
+  const n = Number(raw);
+  if (!Number.isFinite(n) || n < 0 || n > 20) return { error: `Kit running low at: a number from 0 to 20 ${many(p.stockUnit)}.` };
+  return { v: Math.round(n * 10) / 10 };
+}
+
+function lowHintText(r, p, name) {
+  const unitsOf = (v) => (p.dosePer ? ` (${Math.round(v * p.dosePer * 10) / 10} ${p.doseUnit})` : "");
+  return r.error ? r.error
+    : r.v === null ? `Empty: the usual 1 ${p.stockUnit}${unitsOf(1)}.`
+    : r.v === 0 ? `0: no "Kit running low" email about ${p.name} for ${name}.`
+    : `${name} is emailed when their ${p.name} drops below ${plural(r.v, p.stockUnit)}${unitsOf(r.v)}.`;
+}
+
+// Inventory → Kits → Everyone's kits → Change: only the low level, the kit itself isn't touched. Resolves true once saved.
+export function openKitLowDialog({ staff, uid, name, product: p, current = null }) {
+  return new Promise((resolve) => {
+    let ok = false;
+    const cur = current === undefined || current === null || current === "" ? "" : String(current);
+    const dlg = document.createElement("dialog");
+    dlg.className = "lh-dialog inv-dlg";
+    dlg.innerHTML = `<form class="lh-form" novalidate>
+        <div class="lh-dialog-head"><h3>Kit running low at</h3><p>${esc(name)} · ${esc(p.name)}</p></div>
+        <label class="lh-field"><span class="lh-label">Running low below</span>
+          <span class="fe-num"><input class="fe-input" type="number" min="0" max="20" step="0.5" inputmode="decimal"
+            data-f="lowAt" placeholder="1" value="${esc(cur)}" style="width:6rem" /><span>${esc(many(p.stockUnit))}</span></span></label>
+        <small class="muted" data-role="lowhint" style="display:block"></small>
+        <p class="lh-error" role="alert" hidden></p>
+        <div class="lh-actions">
+          <button type="button" class="lh-btn is-quiet" data-act="cancel">Cancel</button>
+          <button type="submit" class="lh-btn is-primary">Save</button>
+        </div>
+      </form>`;
+    document.body.appendChild(dlg);
+    const $ = (s) => dlg.querySelector(s);
+    const inp = $('[data-f="lowAt"]');
+    const err = $(".lh-error");
+    const hint = () => {
+      const r = readLowInput(inp, p);
+      const h = $('[data-role="lowhint"]');
+      h.classList.toggle("muted", !r.error);
+      h.style.color = r.error ? "#b91c1c" : "";
+      h.textContent = lowHintText(r, p, name);
+      return r;
+    };
+    inp.addEventListener("input", () => { err.hidden = true; hint(); });
+    $('[data-act="cancel"]').addEventListener("click", () => dlg.close());
+    dlg.addEventListener("close", () => { dlg.remove(); resolve(ok); });
+    $("form").addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const r = hint();
+      if (r.error) { inp.focus(); return; }
+      const btn = $('[type="submit"]');
+      btn.disabled = true;
+      try {
+        await saveKitLowLevel(uid, p.id, r.v, staff);
+        ok = true;
+        showToast(`Low level saved: ${name} · ${p.name}.`);
+        dlg.close();
+      } catch (ex) {
+        console.error("Kit low level not saved:", ex);
+        err.textContent = ex && ex.code === "permission-denied"
+          ? "Couldn't save. This needs Manage inventory access." : "Couldn't save. Try again.";
+        err.hidden = false;
+        btn.disabled = false;
+      }
+    });
+    hint();
+    dlg.showModal();
+    inp.focus();
+    inp.select();
+  });
+}
 
 // injectors: [{ uid, name }]  products: listProducts()  kits: listKits() (everyone's)
 export function openSetKitDialog({ staff, injectors, products, kits, days = [], uid = "", productId = "", onSaved = () => {} }) {
@@ -25,6 +129,15 @@ export function openSetKitDialog({ staff, injectors, products, kits, days = [], 
       </div>
       <div data-role="rows"></div>
       <p class="kit-set-total" data-role="total"></p>
+      <div class="kit-low" style="border-top:1px solid #e2e8f0;margin:4px 0 8px;padding-top:12px">
+        <div style="display:flex;flex-wrap:wrap;align-items:flex-end;gap:10px">
+          <label class="lh-field" style="margin:0"><span class="lh-label">Kit running low at</span>
+            <span class="fe-num"><input class="fe-input" type="number" min="0" max="20" step="0.5" inputmode="decimal"
+              data-f="lowAt" placeholder="1" style="width:6rem" disabled /><span data-role="lowunit"></span></span></label>
+          <button type="button" class="lh-btn is-quiet" data-act="low-save" disabled>Save low level</button>
+        </div>
+        <small class="muted" data-role="lowhint" style="display:block;margin-top:6px">Loading…</small>
+      </div>
       <label class="lh-field"><span class="lh-label">Note</span>
         <input class="fe-input" data-f="note" value="Moved over from the old app" maxlength="300" /></label>
       <p class="lh-error" role="alert" hidden></p>
@@ -41,6 +154,43 @@ export function openSetKitDialog({ staff, injectors, products, kits, days = [], 
   const product = () => kitProducts.find((p) => p.id === $('[data-f="product"]').value);
   const who = () => injectors.find((s) => s.uid === $('[data-f="who"]').value);
   let wasUnits = 0;
+
+  // Kit running low at: one level per injector and product. Empty = the usual 1 vial, 0 = no email.
+  let levels = {};
+  let lowReady = false;
+  const lowKey = () => `${who().uid}__${product().id}`;
+  const savedLow = () => {
+    const v = levels[lowKey()];
+    return v === undefined || v === null || v === "" ? null : Number(v);
+  };
+  const readLow = () => readLowInput($('[data-f="lowAt"]'), product());
+  const lowHint = () => {
+    const r = readLow();
+    const hint = $('[data-role="lowhint"]');
+    if (lowReady) {
+      hint.classList.toggle("muted", !r.error);
+      hint.style.color = r.error ? "#b91c1c" : "";
+      hint.textContent = lowHintText(r, product(), who().name);
+    }
+    $('[data-act="low-save"]').disabled = !lowReady || !!r.error || r.v === savedLow();
+  };
+  const fillLow = () => {
+    const inp = $('[data-f="lowAt"]');
+    const v = savedLow();
+    inp.value = v === null ? "" : String(v);
+    inp.disabled = !lowReady;
+    $('[data-role="lowunit"]').textContent = many(product().stockUnit);
+    lowHint();
+  };
+  const saveLow = async () => {
+    const r = readLow();
+    if (r.error) throw new Error(r.error);
+    if (r.v === savedLow()) return false;
+    const key = lowKey();
+    await saveKitLowLevel(who().uid, product().id, r.v, staff);
+    if (r.v === null) delete levels[key]; else levels[key] = r.v;
+    return true;
+  };
 
   const rowHtml = (p, r = {}) => `<tr>
       ${p.tracked ? `<td><input class="fe-input" data-c="batch" value="${esc(r.batch || "")}" style="text-transform:uppercase" /></td>
@@ -87,6 +237,7 @@ export function openSetKitDialog({ staff, injectors, products, kits, days = [], 
       </table>
       ${p.tracked ? `<button type="button" class="lh-btn is-quiet" data-act="add">+ Add ${esc(batchName(p).toLowerCase())}</button>` : ""}`;
     total();
+    fillLow();
   };
 
   const readRows = () => [...dlg.querySelectorAll(".kit-set-table tbody tr")].map((tr) => {
@@ -102,7 +253,18 @@ export function openSetKitDialog({ staff, injectors, products, kits, days = [], 
   };
 
   dlg.addEventListener("change", (e) => { if (e.target.matches('[data-f="who"], [data-f="product"]')) { showErr(""); render(); } });
-  dlg.addEventListener("input", () => { showErr(""); total(); });
+  dlg.addEventListener("input", (e) => {
+    showErr("");
+    if (e.target.dataset.f === "lowAt") lowHint(); else total();
+  });
+  // Enter in the low level box saves the low level, not the kit
+  dlg.addEventListener("keydown", (e) => {
+    if (e.key === "Enter" && e.target.dataset.f === "lowAt") {
+      e.preventDefault();
+      const b = $('[data-act="low-save"]');
+      if (!b.disabled) b.click();
+    }
+  });
   dlg.addEventListener("click", (e) => {
     const b = e.target.closest("[data-act]");
     if (!b) return;
@@ -114,10 +276,26 @@ export function openSetKitDialog({ staff, injectors, products, kits, days = [], 
       if (!body.children.length) body.insertAdjacentHTML("beforeend", rowHtml(product()));
       total();
     }
+    if (b.dataset.act === "low-save") {
+      b.disabled = true;
+      showErr("");
+      const label = `${who().name} · ${product().name}`;
+      saveLow()
+        .then((did) => { if (did) showToast(`Low level saved: ${label}.`); lowHint(); })
+        .catch((ex) => {
+          console.error("Kit low level not saved:", ex);
+          showErr(ex && ex.code === "permission-denied"
+            ? "Couldn't save the low level. This needs Manage inventory access."
+            : (ex && ex.message) || "Couldn't save the low level. Try again.");
+          lowHint();
+        });
+    }
   });
 
   $("form").addEventListener("submit", async (e) => {
     e.preventDefault();
+    const low = lowReady ? readLow() : { v: null };
+    if (low.error) { showErr(low.error); $('[data-f="lowAt"]').focus(); return; }
     const btn = $('[type="submit"]');
     btn.disabled = true;
     btn.textContent = "Saving…";
@@ -127,7 +305,13 @@ export function openSetKitDialog({ staff, injectors, products, kits, days = [], 
       const r = await setKitBalance({
         staffUid: s.uid, staffName: s.name, product: product(), rows: readRows(), note: $('[data-f="note"]').value,
       }, staff);
-      showToast(`${s.name}'s kit: ${r.before} → ${r.after} ${r.unit}.`);
+      // A low level typed but not saved yet goes with the kit (only once the levels have loaded)
+      let lowNote = "";
+      if (lowReady) {
+        try { if (await saveLow()) lowNote = " Low level saved."; }
+        catch (ex) { console.error("Kit low level not saved:", ex); lowNote = " The low level wasn't saved."; }
+      }
+      showToast(`${s.name}'s kit: ${r.before} → ${r.after} ${r.unit}.${lowNote}`);
       dlg.close();
       onSaved();
     } catch (ex) {
@@ -143,6 +327,13 @@ export function openSetKitDialog({ staff, injectors, products, kits, days = [], 
   dlg.addEventListener("close", () => dlg.remove());
   render();
   dlg.showModal();
+
+  loadKitLowLevels()
+    .then((l) => { levels = l; lowReady = true; if (dlg.isConnected) fillLow(); })
+    .catch((ex) => {
+      console.warn("Kit low levels not loaded:", ex);
+      if (dlg.isConnected) $('[data-role="lowhint"]').textContent = "Couldn't load the low levels. Close this and open it again.";
+    });
 }
 
 // Vials already in an injector's kit (set by hand) that were never taken off the Shelf

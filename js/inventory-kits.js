@@ -10,6 +10,7 @@ import { callApi } from "./appointments.js";
 import { openKitDays } from "./kit-days.js";
 import { confirmDialog } from "./dialog.js";
 import { showToast } from "./utils.js";
+import { loadKitLowLevels, kitLowVials, openKitLowDialog } from "./kit-admin.js";
 
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 const niceDate = (key) => {
@@ -163,14 +164,15 @@ export async function renderKits(body, { staff, products, lots, canKit, canJt, c
   box.innerHTML = '<div class="skeleton" style="height:240px;border-radius:14px"></div>';
   body.replaceChildren(box);
 
-  let kits = [], rels = [], moves = [], loans = [], shorts = [];
+  let kits = [], rels = [], moves = [], loans = [], shorts = [], levels = null;
   try {
-    [kits, rels, moves, loans, shorts] = await Promise.all([
+    [kits, rels, moves, loans, shorts, levels] = await Promise.all([
       listKits({ mine: !canApprove }),
       listReleases().catch(() => []),
       canKit ? listMyKitMoves().catch(() => []) : Promise.resolve([]),
       listLoans().catch(() => []),
       canApprove ? listShortUsage().catch(() => []) : Promise.resolve([]),
+      canApprove ? loadKitLowLevels().catch(() => null) : Promise.resolve(null),
     ]);
   } catch (err) {
     console.error("Kits load failed:", err);
@@ -223,6 +225,39 @@ export async function renderKits(body, { staff, products, lots, canKit, canJt, c
         </div>
       </article>`;
   }
+  // Everyone's kit per product, against their "Kit running low at" level (the same check as the email)
+  const lowRows = (() => {
+    if (!canApprove) return [];
+    const m = new Map();
+    kits.forEach((k) => {
+      const p = byId.get(k.productId);
+      if (!p || !isKitProduct(p) || !p.dosePer) return;
+      const key = `${k.staffUid}__${k.productId}`;
+      const g = m.get(key) || { key, uid: k.staffUid, name: k.staffName, p, units: 0 };
+      g.units += kitUnits(k);
+      m.set(key, g);
+    });
+    return [...m.values()].map((g) => {
+      const vials = kitLowVials(levels, g.uid, g.p.id);
+      const lowAt = vials * g.p.dosePer;
+      const tone = g.units <= 0 ? "empty" : vials > 0 && g.units < lowAt ? "low" : "ok";
+      return { ...g, vials, lowAt, tone, set: !!levels && g.key in levels };
+    }).sort((a, b) => a.name.localeCompare(b.name) || a.p.name.localeCompare(b.p.name));
+  })();
+  const levelsHtml = () => !lowRows.length ? "" : `
+    <h4 style="margin:4px 0 8px">Kit running low at</h4>
+    ${levels ? "" : '<p class="tb-bad">The low levels couldn\'t be loaded, so everyone shows the usual 1 vial.</p>'}
+    <table class="inv-table"><thead><tr><th>Staff</th><th>Product</th><th>In kit</th><th>Running low below</th><th>Status</th>${
+      canManage ? "<th></th>" : ""}</tr></thead><tbody>${lowRows.map((g) => `<tr>
+      <td>${esc(g.name)}</td><td>${esc(g.p.name)}</td>
+      <td><strong>${fmt(g.units)}</strong> ${esc(g.p.doseUnit)}</td>
+      <td>${g.vials === 0 ? '<span class="muted">Not watched</span>'
+        : `${esc(plural(g.vials, g.p.stockUnit))} <span class="muted">(${fmt(g.lowAt)} ${esc(g.p.doseUnit)})${g.set ? "" : " · usual"}</span>`}</td>
+      <td>${g.tone === "empty" ? '<span class="inv-flag is-bad">Empty</span>'
+        : g.tone === "low" ? '<span class="inv-flag is-warn">Running low</span>' : '<span class="muted">Good</span>'}</td>
+      ${canManage ? `<td><button type="button" class="lh-btn is-quiet" data-kit="low" data-key="${esc(g.key)}">Change</button></td>` : ""}
+    </tr>`).join("")}</tbody></table>
+    <h4 style="margin:16px 0 8px">By batch</h4>`;
   const myKitHtml = () => !canKit ? "" : `
     <section class="kit-sec"><h3 class="kit-h">My kit <button type="button" class="rc-link" data-kit="days">See my kit days</button></h3>${kitProducts.length
       ? `<div class="kit-cards">${kitProducts.map(myCard).join("")}</div>`
@@ -273,7 +308,7 @@ export async function renderKits(body, { staff, products, lots, canKit, canJt, c
 
   const allKitsHtml = () => !canApprove ? "" : `
     <section class="kit-sec"><h3 class="kit-h">Everyone's kits <button type="button" class="rc-link" data-kit="days">Kit days</button></h3>${kits.length
-      ? `<table class="inv-table"><thead><tr><th>Staff</th><th>Product</th><th>Batch / Lot</th><th>Expiry</th><th>Opened</th><th>Unopened</th><th>Total</th><th>Updated</th></tr></thead><tbody>${
+      ? `${levelsHtml()}<table class="inv-table"><thead><tr><th>Staff</th><th>Product</th><th>Batch / Lot</th><th>Expiry</th><th>Opened</th><th>Unopened</th><th>Total</th><th>Updated</th></tr></thead><tbody>${
         kits.slice().sort((a, b) => a.staffName.localeCompare(b.staffName) || a.productName.localeCompare(b.productName)).map((k) => `<tr>
           <td>${esc(k.staffName)}</td><td>${esc(k.productName)}</td><td>${esc(k.batch || "—")}</td>
           <td>${esc(niceDate(k.expiry))}${expFlag(k.expiry)}</td>
@@ -373,6 +408,11 @@ export async function renderKits(body, { staff, products, lots, canKit, canJt, c
     const r = b.dataset.rel ? rels.find((x) => x.id === b.dataset.rel) : null;
     const l = b.dataset.loan ? loans.find((x) => x.id === b.dataset.loan) : null;
     if (act === "days") { openKitDays({ staff, canAll: canApprove }); return; }
+    if (act === "low") {
+      const g = lowRows.find((x) => x.key === b.dataset.key);
+      if (g) run(openKitLowDialog({ staff, uid: g.uid, name: g.name, product: g.p, current: levels ? levels[g.key] : null }));
+      return;
+    }
     if (act === "take" && p) run(takeFromShelfDialog(p, staff, lots));
     else if (act === "borrow" && p) run(borrowDialog(p, staff));
     else if (act === "request" && p) requestDialog(p);
