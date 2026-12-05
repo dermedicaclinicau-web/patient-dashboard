@@ -296,7 +296,7 @@ service cloud.firestore {
     // Products. Details are edited by managers; stock totals only change alongside a logged stock movement.
     match /inv_products/{id} {
       allow read: if isStaff();
-      allow create: if invManage() && request.resource.data.name is string
+      allow create: if invOrder() && request.resource.data.name is string
         && request.resource.data.stock.shelf == 0 && request.resource.data.stock.jt == 0;
       allow update: if (invManage() && !request.resource.data.diff(resource.data).affectedKeys().hasAny(['stock', 'stockAt']))
         || ((invSell() || invReport() || invRefund()) && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['stock', 'stockAt']));

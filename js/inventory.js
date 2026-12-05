@@ -13,7 +13,7 @@ import {
   rebuildPlan, applyRebuild, listCountsOn, getInvoiceSettings, saveInvoiceSettings,
   listBaseCounts, saveBaseCount, planFromBases, productLedger, suggestInvoiceLinks, invoiceNameKey,
   removeBaseCount, canUndoCorrection, undoCorrection, productSales, settlePendingSales, settleShortSales,
-  settleInvoiceFixes, countFixPlan, fixCountDifference, closeCountLines, fillRequestFromJt,
+  settleInvoiceFixes, countFixPlan, fixCountDifference, closeCountLines, fillRequestFromJt, linkRequestItem,
 } from "./inventory-api.js";
 import { getPlaces, savePlaces, orderedPlaces, placeName, placedQty, newPlaceId, PLACE_KINDS, MAIN_SHELF,
   getTopUpLevels, saveTopUpLevels, topUpPlan, topUpFlags, topUpPlace,
@@ -149,6 +149,7 @@ const REQ_CSS = `
 .rq2-tag.is-info{background:#dbeafe;color:#1d4ed8}
 .rq2-tag.is-green{background:#dcfce7;color:#166534}
 .rq2-tag.is-amber{background:#fef3c7;color:#92400e}
+.rq2-addp{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-top:6px}
 .rq2-stat.is-good{background:#f0fdfa;border-color:#99f6e4}.rq2-stat.is-good span,.rq2-stat.is-good b{color:#0f766e}
 .rq2-chev{color:#94a3b8;font-size:14px}
 .rq2-body{padding:0 14px 14px 44px}
@@ -2710,9 +2711,11 @@ export function mountInventory(container, { param = "", staff = null } = {}) {
   }
 
   /* ---------- Product editor ---------- */
-  function editProduct(p) {
+  // prefill: starting values for a new product (e.g. from an order request). onSaved(id): instead of reloading.
+  function editProduct(p, { prefill = null, note = "", onSaved = null } = {}) {
     const isNew = !p;
-    const x = p || { category: st.cat || "general", stockUnit: "", orderUnit: "", packSize: 1, reorder: {}, active: true, tracked: false };
+    const x = p || { category: st.cat || "general", stockUnit: "", orderUnit: "", packSize: 1, reorder: {}, active: true, tracked: false,
+      ...(prefill || {}) };
     const hasStock = !!p && (p.stock.shelf + p.stock.jt) > 0;
     const val = (v) => esc(v === null || v === undefined ? "" : v);
     // One "other supplier" row: supplier, their code, their price, and (optional) a different pack
@@ -2747,7 +2750,7 @@ export function mountInventory(container, { param = "", staff = null } = {}) {
       <form class="pe-form" novalidate>
         <header class="pe-head">
           <h3>${isNew ? "New product" : `Edit ${esc(x.name)}`}</h3>
-          <p>Fill in the four steps. Everything folded underneath is optional and can be set later.</p>
+          <p>${note ? esc(note) : "Fill in the four steps. Everything folded underneath is optional and can be set later."}</p>
         </header>
         <div class="pe-preview"><span class="pe-preview-ic">${icon('<path d="M20 6 9 17l-5-5"/>')}</span><p data-role="pack"></p></div>
 
@@ -2763,9 +2766,9 @@ export function mountInventory(container, { param = "", staff = null } = {}) {
                 <option value="">No supplier yet</option>${st.suppliers.map((s) =>
                   `<option value="${esc(s.id)}"${x.supplierId === s.id ? " selected" : ""}>${esc(s.name)}</option>`).join("")}</select></label>
             </div>
-            <div class="lh-field"><span class="lh-label">Photos <em class="pe-opt">optional · up to ${PRODUCT_PHOTO_MAX}</em></span>
+            ${canManage ? `<div class="lh-field"><span class="lh-label">Photos <em class="pe-opt">optional · up to ${PRODUCT_PHOTO_MAX}</em></span>
               <div class="pe-photos" data-role="photos"></div>
-              <small class="fe-note">The front of the box, and one item on its own. The Scanner will use them to recognise it.</small></div>
+              <small class="fe-note">The front of the box, and one item on its own. The Scanner will use them to recognise it.</small></div>` : ""}
             <label class="pe-toggle"><input type="checkbox" name="active"${x.active !== false ? " checked" : ""} /><span class="pe-tog" aria-hidden="true"></span>
               <span><strong>Active</strong><small>Shown in stock and ordering. Switch off to hide it; its stock and history are kept.</small></span></label>
           </section>
@@ -3145,7 +3148,7 @@ export function mountInventory(container, { param = "", staff = null } = {}) {
         dlg.close();
         showToast(`${isNew ? "Product added" : "Product saved"}${photoFails
           ? `. ${plural(photoFails, "photo")} couldn't be added: open it and add ${photoFails === 1 ? "it" : "them"} again.` : ""}`);
-        load();
+        if (onSaved) onSaved(savedId); else load();
       } catch (ex) {
         console.error("Save product failed:", ex);
         err.textContent = errText(ex, "Couldn't save. Try again.");
@@ -5340,6 +5343,7 @@ export function mountInventory(container, { param = "", staff = null } = {}) {
     const isOpen = r.status === "open";
     const handled = ["ordered", "declined", "received"].includes(r.status) && (r.response || r.handledBy);
     const plan = jtPlan(r);
+    const wa = awaitingApproval(r);
     const chip = (p, loc) => `<span class="rq2-stock${p.stock[loc] <= 0 ? " is-out" : lowAt(p, loc) ? " is-low" : ""}">${p.stock[loc]}</span>`;
     const step = (x) => (x.state === "done" ? '<span class="rq2-tag is-green">Filled from JT ✓</span>'
       : x.state === "jt" ? '<span class="rq2-tag is-green">JT storage has enough</span>'
@@ -5350,7 +5354,12 @@ export function mountInventory(container, { param = "", staff = null } = {}) {
       const onPo = itemOnPo(r.id, x.i, st.pos);
       const sup = p ? (supplierOf(p.supplierId) || {}).name || "" : "";
       return `<tr>
-        <td><strong>${esc(it.name)}</strong>${it.productId ? "" : ' <span class="rq2-tag is-purple">Not on the product list</span>'}${
+        <td><strong>${esc(p ? p.name : it.name)}</strong>${it.linked && p && it.askedName !== p.name
+          ? ` <small class="muted">asked as “${esc(it.askedName)}”</small>` : ""}${
+          it.productId ? (it.linked ? ' <span class="rq2-tag is-green">Added to the product list</span>' : "")
+          : ` <span class="rq2-tag is-purple">Not on the product list</span>${canMove && isOpen && !wa ? `<span class="rq2-addp">
+              <button type="button" class="lh-btn" data-rqnewp="${esc(r.id)}" data-i="${x.i}">+ Add to product list</button>
+              <button type="button" class="rc-link" data-rqlinkp="${esc(r.id)}" data-i="${x.i}">It's already on the list</button></span>` : ""}`}${
           onPo ? ` <a class="inv-flag is-info" href="#/inventory/po/${esc(onPo.id)}">On ${esc(onPo.number)} · ${esc(deliveryStatus(onPo))}</a>` : ""}</td>
         <td>${esc(plural(it.qty, it.unit))}${(it.added || []).length
           ? `<br><small class="muted">incl. ${esc(it.added.map((a) => `${a.qty} from ${a.by}`).join(", "))}</small>` : ""}</td>
@@ -5358,7 +5367,6 @@ export function mountInventory(container, { param = "", staff = null } = {}) {
         <td class="muted">${esc(sup || "—")}</td>
         ${isOpen ? `<td>${step(x)}</td>` : ""}</tr>`;
     }).join("");
-    const wa = awaitingApproval(r);
     const fillable = canFill && isOpen && !wa && plan.some((x) => x.state === "jt" || x.state === "part");
     const allJt = plan.every((x) => x.state === "done" || x.state === "jt");
     const needOrder = plan.some((x) => x.state === "order" || x.state === "part");
@@ -5452,6 +5460,108 @@ export function mountInventory(container, { param = "", staff = null } = {}) {
       }
     });
   }
+
+  /* ---------- Order requests: an item typed by hand, added to (or found on) the product list ---------- */
+  // A boxed product: did "3" mean 3 boxes or 3 single items? Resolves "order", "stock", or null (cancelled)
+  function askUnitKind(p, it, r) {
+    const per = Math.max(1, parseInt(p.packSize, 10) || 1);
+    const ou = p.orderUnit || "box", su = p.stockUnit || "item";
+    if (per < 2 || ou.toLowerCase() === su.toLowerCase()) return Promise.resolve("order");
+    return new Promise((resolve) => {
+      let out = null;
+      const dlg = openDialog("inv-dlg", `
+        <form class="lh-form" novalidate>
+          <div class="lh-dialog-head"><h3>${esc(it.qty)} of what?</h3>
+            <p>${esc(r.requestedBy || "They")} asked for <strong>${esc(it.qty)}</strong> of “${esc(it.askedName || it.name)}”.
+              ${esc(p.name)} comes as a ${esc(ou)} of ${per} ${esc(unitPlural(su))}. Which did they mean?</p></div>
+          <div class="tb-staff">
+            <label class="fe-check"><input type="radio" name="k" value="order" checked /> ${esc(plural(it.qty, ou))}
+              <small class="muted">(${esc(plural(it.qty * per, su))})</small></label>
+            <label class="fe-check"><input type="radio" name="k" value="stock" /> ${esc(plural(it.qty, su))}</label>
+          </div>
+          <div class="lh-actions">
+            <button type="button" class="lh-btn is-quiet" data-act="cancel">Cancel</button>
+            <button type="submit" class="lh-btn is-primary">Link it</button>
+          </div>
+        </form>`);
+      const form = dlg.querySelector("form");
+      dlg.querySelector('[data-act="cancel"]').addEventListener("click", () => dlg.close());
+      form.addEventListener("submit", (e) => { e.preventDefault(); out = form.elements.k.value; dlg.close(); });
+      dlg.addEventListener("close", () => resolve(out));
+    });
+  }
+
+  async function linkItem(r, i, p) {
+    const it = r.items[i];
+    const kind = await askUnitKind(p, it, r);
+    if (!kind) return false;
+    await linkRequestItem(r, i, p, { unitKind: kind }, staff);
+    showToast(`“${it.askedName || it.name}” is now ${p.name} on ${reqNumber(r)}. It can go on a purchase order.`);
+    st.reqOpen.add(r.id);
+    await load();
+    return true;
+  }
+
+  // + Add to product list: the New product window with the name filled in, then linked to the request
+  function addRequestProduct(rid, i) {
+    const r = st.requests.find((x) => x.id === rid);
+    const it = r && r.items[i];
+    if (!it) return;
+    editProduct(null, {
+      prefill: { name: it.name, supplierId: it.supplierId || "" },
+      note: `From ${reqNumber(r)}: ${r.requestedBy || "someone"} asked for ${it.qty} of “${it.name}”. Once it's added, it's linked to the request.`,
+      onSaved: async (id) => {
+        await load();
+        const p = st.products.find((x) => x.id === id);
+        const fresh = st.requests.find((x) => x.id === rid) || r;
+        if (!p) return;
+        try { await linkItem(fresh, i, p); }
+        catch (err) {
+          console.error("Request item not linked:", err);
+          showToast(errText(err, `${p.name} was added, but couldn't be linked to ${reqNumber(r)}. Use “It's already on the list”.`));
+        }
+      },
+    });
+  }
+
+  // It's already on the list: choose the product (the closest name is chosen first)
+  function linkRequestProductDialog(rid, i) {
+    const r = st.requests.find((x) => x.id === rid);
+    const it = r && r.items[i];
+    if (!it) return;
+    const list = st.products.filter((p) => p.active);
+    if (!list.length) { showToast("There are no products yet. Use + Add to product list."); return; }
+    const g = suggestInvoiceLinks([{ name: it.name, n: 1 }], list)[0] || {};
+    const guess = g.product ? g.product.id : g.candidates && g.candidates.length ? g.candidates[0].id : "";
+    const dlg = openDialog("inv-dlg", `
+      <form class="lh-form" novalidate>
+        <div class="lh-dialog-head"><h3>Which product is “${esc(it.name)}”?</h3>
+          <p>From ${esc(reqNumber(r))}. The request keeps what ${esc(r.requestedBy || "they")} typed, and it's ordered as the product you choose.</p></div>
+        <label class="lh-field"><span class="lh-label">Product</span>
+          <select class="fb-select" name="pid"><option value="">Choose a product…</option>${INV_CATEGORIES.map((c) => {
+            const items = list.filter((p) => p.category === c.key).sort((a, b) => a.name.localeCompare(b.name, "en-AU"));
+            return items.length ? `<optgroup label="${esc(c.label)}">${items.map((p) =>
+              `<option value="${esc(p.id)}"${p.id === guess ? " selected" : ""}>${esc(p.name)}</option>`).join("")}</optgroup>` : "";
+          }).join("")}</select>
+          ${guess ? '<small class="fe-note">The closest name is chosen. Check it\'s right.</small>' : ""}</label>
+        <p class="lh-error" role="alert" hidden></p>
+        <div class="lh-actions">
+          <button type="button" class="lh-btn is-quiet" data-act="cancel">Cancel</button>
+          <button type="submit" class="lh-btn is-primary">Next</button>
+        </div>
+      </form>`);
+    const form = dlg.querySelector("form");
+    const err = dlg.querySelector(".lh-error");
+    dlg.querySelector('[data-act="cancel"]').addEventListener("click", () => dlg.close());
+    form.addEventListener("submit", (e) => {
+      e.preventDefault();
+      const p = list.find((x) => x.id === form.elements.pid.value);
+      if (!p) { err.textContent = "Choose the product."; err.hidden = false; return; }
+      dlg.close();
+      linkItem(r, i, p).catch((ex) => { console.error("Request item not linked:", ex); showToast(errText(ex, "Couldn't link it. Try again.")); });
+    });
+  }
+
   /* ---------- Make a purchase order from requests: step by step ---------- */
   // 1 What to order (only these requests, the same product added together, with other requests for the same supplier
   // offered) · 2 Who from (skipped when there's nothing to choose) · 3 Check the amounts and create the draft(s).
@@ -6351,6 +6461,10 @@ export function mountInventory(container, { param = "", staff = null } = {}) {
       return;
     }
     if (e.target.closest('[data-act="rq-bulk"]')) { bulkOrdered(); return; }
+    const rqNew = e.target.closest("[data-rqnewp]");
+    if (rqNew) { addRequestProduct(rqNew.dataset.rqnewp, Number(rqNew.dataset.i)); return; }
+    const rqLink = e.target.closest("[data-rqlinkp]");
+    if (rqLink) { linkRequestProductDialog(rqLink.dataset.rqlinkp, Number(rqLink.dataset.i)); return; }
     const rqPo = e.target.closest("[data-rqpo]");
     if (rqPo) { poWizard([rqPo.dataset.rqpo]); return; }
     const rqFill = e.target.closest("[data-rqfill]");

@@ -1098,7 +1098,14 @@ function normaliseRequest(d) {
   const x = d.data() || {};
   return {
     id: d.id, ...x,
-    items: Array.isArray(x.items) ? x.items : [],
+    // Items typed by hand that were later added to (or found on) the product list: the link is kept in itemLinks,
+    // so what was asked for stays as it was typed
+    items: (Array.isArray(x.items) ? x.items : []).map((it, i) => {
+      const lk = x.itemLinks && typeof x.itemLinks === "object" ? x.itemLinks[i] || x.itemLinks[String(i)] : null;
+      if (!it || it.productId || !lk || !lk.productId) return it;
+      return { ...it, productId: String(lk.productId), unitKind: lk.unitKind === "stock" ? "stock" : "order",
+        unit: String(lk.unit || it.unit || "unit"), askedName: it.name, linked: true };
+    }),
     events: Array.isArray(x.events) ? x.events : [],
     poIds: Array.isArray(x.poIds) ? x.poIds : [],
     status: REQ_STATUS[x.status] ? x.status : "open",
@@ -1168,7 +1175,26 @@ export async function cancelRequest(id, staff) {
     events: arrayUnion({ at: new Date().toISOString(), by, action: "Cancelled", note: "" }),
   });
 }
-
+// An item typed on an order request ("not on the product list"), linked to a product once it's been added or found.
+// unitKind: what the amount asked for means now ("order": boxes, "stock": single items).
+export async function linkRequestItem(request, index, product, { unitKind = "order" } = {}, staff) {
+  const i = parseInt(index, 10);
+  const it = request && request.items[i];
+  if (!it) throw new Error("This item isn't on the request any more. Reload and try again.");
+  if (it.productId && !it.linked) throw new Error("This item is already a product on the list.");
+  if (awaitingApproval(request)) throw new Error("This request is waiting for approval.");
+  if (request.status !== "open") throw new Error("This request isn't open any more.");
+  const kind = unitKind === "stock" ? "stock" : "order";
+  const by = who(staff);
+  const at = new Date().toISOString();
+  await updateDoc(doc(db, "inv_requests", request.id), {
+    [`itemLinks.${i}`]: { productId: product.id, unitKind: kind, unit: kind === "stock" ? product.stockUnit : product.orderUnit,
+      by, byUid: uid(), at },
+    updatedAt: serverTimestamp(),
+    events: arrayUnion({ at, by, action: "Item linked to the product list",
+      note: `${it.askedName || it.name} → ${product.name}`.slice(0, 300) }),
+  });
+}
 // Who is emailed about new requests, and who approves them
 export async function getRequestSettings() {
   const snap = await getDoc(doc(db, "inv_settings", "requests"));
