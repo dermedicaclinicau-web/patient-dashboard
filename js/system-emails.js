@@ -57,6 +57,9 @@ const I = {
   flow: ic('<circle cx="6" cy="5" r="2"/><circle cx="18" cy="19" r="2"/><path d="M8 5h6a4 4 0 0 1 0 8H10a4 4 0 0 0 0 8h6"/>'),
   sun: ic('<circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/>'),
   moon: ic('<path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z"/>'),
+  syringe: ic('<path d="M18 2l4 4"/><path d="M17 7l3-3"/><path d="M19 9L8.7 19.3a1 1 0 0 1-1.4 0l-2.6-2.6a1 1 0 0 1 0-1.4L15 5"/><path d="M9 11l4 4"/><path d="M5 19l-3 3"/>'),
+  alert: ic('<path d="M10.3 3.9L1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/>'),
+  list: ic('<line x1="8" y1="6" x2="21" y2="6"/><line x1="8" y1="12" x2="21" y2="12"/><line x1="8" y1="18" x2="21" y2="18"/><circle cx="4" cy="6" r="1"/><circle cx="4" cy="12" r="1"/><circle cx="4" cy="18" r="1"/>'),
 };
 
 /* ===================== Moments: what can start a system email ===================== */
@@ -138,6 +141,39 @@ const MOMENTS = [
     finished: "it's closed",
   },
   {
+    key: "kit.low", group: "Inventory", icon: "syringe", label: "An injector's kit is running low", short: "Kit running low",
+    record: "kit", tick: null, photo: false,
+    people: [["staff", "The injector"]],
+    blanks: [["Staff name", "Nurse Kim"], ["Product", "Example Toxin 100u"], ["Units left", "60 units"], ["Vials unopened", "0"],
+      ["Opened vial", "60 units"], ["Low level", "1 vial (100 units)"], ["Days waiting", "1 day"]],
+    blocks: ["Kit table", "Open button"], need: "Open button", button: "Restock my kit",
+    fields: [["staff", "Injector", "text"], ["product", "Product", "text"], ["units", "Units left", "number"],
+      ["vials", "Unopened vials", "number"]],
+    finished: "they restock it to at least one full vial",
+  },
+  {
+    key: "stock.unstocked", group: "Inventory", icon: "alert", label: "Something was used that wasn't in stock", short: "Used, not in stock",
+    record: "item", tick: ["inventory.manage", "Manage inventory"], photo: false,
+    people: [["usedBy", "Whoever checked it out"]],
+    blanks: [["Product", "Example Cartridge 1.5mm"], ["Quantity", "1 item"], ["Where", "Room 5"], ["Used by", "Nurse Kim"],
+      ["Used at", "4 Dec, 2:10 pm"], ["Reason", "None recorded in stock anywhere"], ["Days waiting", "1 day"]],
+    blocks: ["Open button"], need: "Open button", button: "Sort out the stock",
+    fields: [["product", "Product", "text"], ["qty", "Quantity", "number"], ["place", "Where", "text"],
+      ["reason", "Reason", "choice", [["none-in-stock", "None in stock anywhere"], ["short", "Not enough in stock"], ["save-failed", "The stock change didn't save"]]],
+      ["kind", "Used in", "choice", [["room", "A room"], ["machine", "A machine"]]]],
+    finished: "it's settled or ignored",
+  },
+  {
+    key: "request.waiting", group: "Inventory", icon: "list", label: "An order request is waiting for approval", short: "Order request",
+    record: "request", tick: null, photo: false,
+    people: [["approver", "The order approver"], ["requestedBy", "Whoever asked"]],
+    blanks: [["Requested by", "Jody"], ["Items", "Example Serum 30ml, Example Cleanser 200ml"], ["Item count", "2"],
+      ["Urgency", "Urgent"], ["Requested at", "4 Dec, 9:15 am"], ["Note", "Completely out on the Shelf"], ["Days waiting", "1 day"]],
+    blocks: ["Request table", "Open button"], need: "Open button", button: "Approve or decline",
+    fields: [["requestedBy", "Requested by", "text"], ["items", "Number of items", "number"], ["urgent", "It's urgent", "bool"]],
+    finished: "it's approved, declined or cancelled",
+  },
+  {
     key: "eod.done", group: "Start & End of Day", icon: "moon", label: "A staff member ends their day", short: "End of Day",
     record: "day", tick: null, photo: false, event: true,
     people: [["staff", "The staff member themselves"]],
@@ -191,6 +227,8 @@ function sampleBlock(name, m, acc) {
     <li>Written “Xmas”, but a fee of $45 was read</li></ul>`;
   if (name === "Answers") return qaHtml([["How did today go?", "Busy but smooth"], ["Anything to restock?", "Gauze in Room 3"], ["Any incidents?", "No"]], acc);
   if (name === "Kit counts") return qaHtml([["Example Toxin 100u", "250 units · matches"], ["Example Filler 1ml", "3 · 1 short"]], acc, "Product", "Counted");
+  if (name === "Kit table") return qaHtml([["Batch 550349 · exp 2028-03-31", "0 vials unopened · 60 units open"]], acc, "Batch", "In the kit");
+  if (name === "Request table") return tableHtml([["Example Serum 30ml", "6 items"], ["Example Cleanser 200ml", "4 items"]], acc);
   return "";
 }
 // A part on a line of its own replaces the whole paragraph (the same as Apps Script does)
@@ -457,6 +495,49 @@ function recipe(m) {
       steps: [card("email", { to: "admins", photo: false, subject: "Start of Day kit difference: {Staff name}, {Date}",
         body: P("Hi,", "<strong>{Staff name}</strong> started their day at {Started at}. Their kit count has "
           + "{Kit differences} difference(s), and {Overnight differences} since their last End of Day.", "{Kit counts}") })],
+    };
+  }
+  if (m.key === "kit.low") {
+    return {
+      name: "Kit running low",
+      description: "Tells an injector when their kit drops below one full vial, and reminds them 2 working days later.",
+      trigger: { moment: m.key },
+      steps: [
+        card("email", { to: "person", person: "staff", photo: false, subject: "Your kit is running low: {Product}",
+          body: P("Hi {Staff name},", "You have <strong>{Units left}</strong> of {Product} left in your kit, less than {Low level}.",
+            "{Kit table}", "{Open button}", "Take more from the Shelf, or ask for a JT storage release if the Shelf has none.") }),
+        card("wait", { unit: "workdays", num: 2 }),
+        card("email", { to: "person", person: "staff", photo: false, subject: "Reminder: your kit is still low on {Product}",
+          body: P("Hi {Staff name},", "Your kit has had less than {Low level} of {Product} for {Days waiting}.", "{Kit table}", "{Open button}") }),
+      ],
+    };
+  }
+  if (m.key === "stock.unstocked") {
+    return {
+      name: "Used, but not in stock",
+      description: "Tells the stock team when a checkout saved something that wasn't in stock, and reminds them 2 working days later.",
+      trigger: { moment: m.key },
+      steps: [
+        card("email", { ...to, photo: false, subject: "Used, not in stock: {Product}",
+          body: P("Hi,", "<strong>{Used by}</strong> used {Quantity} of <strong>{Product}</strong> in {Where} at {Used at}, but it wasn't in stock: {Reason}.",
+            "The checkout was saved. Please check the stock and settle it.", "{Open button}") }),
+        card("wait", { unit: "workdays", num: 2 }),
+        card("email", { ...to, photo: false, subject: "Reminder: still to settle, {Product}",
+          body: P("Hi,", "{Product} ({Quantity}, {Where}) has been waiting to be settled for {Days waiting}.", "{Open button}") }),
+      ],
+    };
+  }
+  if (m.key === "request.waiting") {
+    return {
+      name: "Order request waiting for approval",
+      description: "Reminds the order approver about a request still waiting after a working day.",
+      trigger: { moment: m.key },
+      steps: [
+        card("wait", { unit: "workdays", num: 1 }),
+        card("email", { to: "person", person: "approver", photo: false, subject: "Still waiting for approval: order request from {Requested by}",
+          body: P("Hi,", "An order request from <strong>{Requested by}</strong> ({Urgency}) has been waiting {Days waiting}:",
+            "{Request table}", "{Open button}") }),
+      ],
     };
   }
   if (m.key === "docket.waiting") {
