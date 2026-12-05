@@ -20,6 +20,7 @@ import { renderGbp, clearGbp, loadGbp, peekGbp, gbpTotals, gbpTabHtml } from "./
 import { renderSocial } from "./seo-social.js";
 import { renderTeamReport } from "./seo-team.js";
 import { trackSeoTime } from "./seo-activity.js";
+import { loadTasks, tasksStale, clearTasks, workHtml, moverTag } from "./seo-workcard.js";
 const TABS = [
   { id: "overview", label: "Overview" },
   { id: "advisor", label: "Advisor" },
@@ -218,12 +219,13 @@ function sumRange(days, from, to) {
 }
 
 /** Change chip. invert: lower is better (position). abs: show absolute difference instead of % */
-function delta(cur, prev, { invert = false, abs = false, digits = 1 } = {}) {
+// dir: the arrow shows which way the number moved (bounce rate). Otherwise it shows better or worse (position).
+function delta(cur, prev, { invert = false, abs = false, digits = 1, dir = false } = {}) {
   if (cur == null || prev == null) return `<span class="seo-d flat">—</span>`;
   const diff = cur - prev;
   if (Math.abs(diff) < 1e-9) return `<span class="seo-d flat">no change</span>`;
   const good = invert ? diff < 0 : diff > 0;
-  const arrow = good ? "▲" : "▼";
+  const arrow = (dir ? diff > 0 : good) ? "▲" : "▼";
   const txt = abs ? Math.abs(diff).toFixed(digits) : prev ? Math.abs((diff / prev) * 100).toFixed(0) + "%" : "new";
   return `<span class="seo-d ${good ? "up" : "down"}">${arrow} ${txt}</span>`;
 }
@@ -323,14 +325,18 @@ function lineChart(points, { invert = false, fmt = fmtInt, marks = [], cmp = nul
     return `<rect x="${(x(i) - step / 2).toFixed(1)}" y="${T}" width="${step.toFixed(1)}" height="${h}" fill="transparent"><title>${esc(tip)}</title></rect>`;
   }).join("");
 
+  // Change log marks. A mark can carry its own colour (its page's line on the Pages chart)
   const byIdx = {};
   for (const mk of marks) {
     const i = points.findIndex((p) => mk.date >= p.start && mk.date <= p.end);
-    if (i >= 0) (byIdx[i] = byIdx[i] || []).push(mk.title);
+    if (i >= 0) (byIdx[i] = byIdx[i] || []).push(mk);
   }
-  const mks = Object.entries(byIdx).map(([i, titles]) => {
+  const mks = Object.entries(byIdx).map(([i, list]) => {
     const xx = x(+i).toFixed(1);
-    return `<g class="seo-mark"><line x1="${xx}" x2="${xx}" y1="${T}" y2="${T + h}"/><circle cx="${xx}" cy="${T + 5}" r="5"/><title>${esc(titles.join("\n"))}</title></g>`;
+    const cols = [...new Set(list.map((m) => m.color || ""))];
+    const col = cols.length === 1 && cols[0] ? cols[0] : "";
+    return `<g class="seo-mark"><line x1="${xx}" x2="${xx}" y1="${T}" y2="${T + h}"${col ? ` style="stroke:${col}"` : ""}/>
+      <circle cx="${xx}" cy="${T + 5}" r="${list.length > 1 ? 6 : 5}"${col ? ` style="fill:${col}"` : ""}/><title>${esc(list.map((m) => m.title).join("\n"))}</title></g>`;
   }).join("");
 
   // Numbers on the chart: each line's peaks (highest first, skipping any that would overlap) and its latest point.
@@ -682,7 +688,7 @@ export async function mountSeo(el, opts = {}) {
     body.innerHTML = `<div class="seo-empty">Loading…</div>`;
     try {
       [data, work] = await Promise.all([loadData(force), loadWork(force)]);
-      if (force) { W = null; wForce = true; clearAds(); clearLeads(); clearGbp(); }
+      if (force) { W = null; wForce = true; clearAds(); clearLeads(); clearGbp(); clearTasks(); }
       renderMeta();
       render();
       // The Ads numbers load in the background, then the Overview and Keywords show them
@@ -747,6 +753,10 @@ export async function mountSeo(el, opts = {}) {
     if (tab === "reports") { renderTeamReport(body, ctx()); return; }
     if (tab === "pages" && ui.pview === "clusters") { renderClusters(body, ctx()); return; }
     if (tab !== "overview" && tab !== "pages") { renderWorkTab(tab, body, ctx()); return; }
+    // Today's tasks for the Work and results card (read again after a minute, so ticks made in Tasks show)
+    if (tab === "overview" && tasksStale()) {
+      loadTasks().then(() => { if (root.isConnected && tab === "overview") render(); }).catch(() => {});
+    }
     body.innerHTML = warn + (tab === "overview" ? overviewHtml() : pagesShellHtml());
     if (tab === "pages") renderTable();
   }
@@ -788,7 +798,7 @@ export async function mountSeo(el, opts = {}) {
       <tbody>${rows.map(({ p, b, was }) => `<tr data-open="${esc(p.id)}">
         <td><div class="seo-path" title="${esc(p.path)}">${starHtml(ctx(), p.path)}${esc(titleOf(work, data, p.path))}</div></td>
         <td>${fmtInt(p.eng.c[0])}</td><td>${bChip(b, p.eng.c[0])}</td>
-        <td>${was == null ? "—" : delta(b * 100, was * 100, { invert: true, abs: true, digits: 0 })}</td>
+        <td>${was == null ? "—" : delta(b * 100, was * 100, { invert: true, abs: true, digits: 0, dir: true })}</td>
         <td>${fmtDur(p.eng.c[2] / p.eng.c[0])}</td>
         <td>${p.eng.m[0] >= 10 ? bChip(bRate(p.eng.m), p.eng.m[0]) : "—"}</td>
         <td>${p.eng.d[0] >= 10 ? bChip(bRate(p.eng.d), p.eng.d[0]) : "—"}</td></tr>`).join("")}</tbody></table></div>`
@@ -843,14 +853,15 @@ export async function mountSeo(el, opts = {}) {
       kpi("Organic sessions", "sessions", fmtInt, {}, "GA4"),
       tile("Bounce rate", fmtB(cur.bounce),
         prev && cur.bounce != null && prev.bounce != null
-          ? delta(cur.bounce * 100, prev.bounce * 100, { invert: true, abs: true, digits: 1 }).replace(/<\/span>$/, " pts</span>") : "",
+          ? delta(cur.bounce * 100, prev.bounce * 100, { invert: true, abs: true, digits: 1, dir: true }).replace(/<\/span>$/, " pts</span>") : "",
         [prev && prev.bounce != null ? `vs ${fmtB(prev.bounce)}` : "", "left straight away · lower is better"], "bounce"),
       kpi("Organic key events", "conversions", fmtInt, {}, "GA4"),
       kpi("AI assistant visits", "aiSessions", fmtInt, {}, "ChatGPT, Perplexity…"),
     ].join("");
 
     // The chart: days, weeks or months across the chosen dates, and the comparison lined up underneath
-    let gran = ui.gran === "auto" ? autoGran(r.n) : ui.gran;
+    // Single pages have a few clicks a day, so weeks read better there
+    let gran = ui.gran === "auto" ? (ui.tshow === "pages" && r.n > 14 && r.n <= 400 ? "week" : autoGran(r.n)) : ui.gran;
     if ((gran === "day" && r.n > 120) || (gran === "month" && r.n < 45)) gran = autoGran(r.n);
     const hasPI = data.pages.some((p) => Array.isArray(p.dailyIArr) && p.dailyIArr.length);
     const mk = METRICS[ui.metric] && (!METRICS[ui.metric].brand || hasBrand) ? ui.metric : "clicks";
@@ -872,7 +883,11 @@ export async function mountSeo(el, opts = {}) {
       const groups = ui.tpages.map((path, i) => ({ path, color: TCOLORS[i % TCOLORS.length], title: titleOf(work, data, path),
         pages: data.pages.filter((p) => tkey(p.path) === tkey(path)) }));
       const keys = new Set(ui.tpages.map(tkey));
-      trendMarks = (work?.log || []).filter((e) => e.date && keys.has(tkey(e.url || ""))).map((e) => ({ date: e.date, title: e.title || "Change" }));
+      const gOf = new Map(groups.map((g) => [tkey(g.path), g]));
+      trendMarks = (work?.log || []).filter((e) => e.date && keys.has(tkey(e.url || ""))).map((e) => {
+        const g = gOf.get(tkey(e.url));
+        return { date: e.date, title: `${fmtDate(e.date)} · ${shortT(g.title)}: ${e.title || "Change"}`, color: ui.tmode === "sum" ? "" : g.color };
+      });
       if (ui.tmode === "sum") {
         const all = groups.flatMap((g) => g.pages);
         lineColor = "#7c3aed";
@@ -958,12 +973,15 @@ export async function mountSeo(el, opts = {}) {
     const losers = showCmp ? moved.filter((m) => m.was != null && m.now < m.was).sort((a, b) => (a.now - a.was) - (b.now - b.was)).slice(0, 8) : [];
     const top = showCmp ? [] : moved.slice().sort((a, b) => b.now - a.now).slice(0, 8);
     const cx = ctx();
-    const list = (arr) => arr.length
+    const list = (arr, losing = false) => arr.length
       ? `<ul class="seo-list seo-movers">${arr.map((m) => `
           <li data-open="${m.p.id}"><span class="seo-path" title="${esc(m.p.url)}">${starHtml(cx, m.p.path)}${esc(titleOf(work, data, m.p.path))}
-            <small>${esc(m.p.path)}</small></span>
+            <small>${esc(m.p.path)}</small>${moverTag(cx, m.p.path, losing)}</span>
           <span class="seo-mv-n">${fmtInt(m.now)} ${m.was != null ? delta(m.now, m.was) : ""}</span></li>`).join("")}</ul>`
       : `<div class="seo-note">Nothing notable for these dates.</div>`;
+    // Work and results: what was done in these dates, and what to do next
+    const wk = workHtml(cx, { r, cur, prev, cmp: cmp && cmp.ok ? cmp : null, winners, losers,
+      driversOk: hasDaily || (ui.preset === "28" && ui.compare === "prev") });
     const moveRange = !hasDaily ? "last 28 days vs the 28 before"
       : `${fmtDate(r.from, false)} – ${fmtDate(r.to)}${prev ? ` vs ${fmtDate(cmp.from, false)} – ${fmtDate(cmp.to)}` : ""}`;
 
@@ -1013,15 +1031,17 @@ export async function mountSeo(el, opts = {}) {
       // 5. Bookings and enquiries from Google visitors (GA4 key events)
       const pk = pct(cur.conversions, prev.conversions);
       if (pk != null && Math.abs(pk) >= 25 && Math.abs(cur.conversions - prev.conversions) >= 5) {
-        lines.push([pk > 0 ? "up" : "down", `Key events from Google visitors (bookings and enquiries tracked in GA4) ${pk > 0 ? "rose" : "fell"} ${Math.abs(pk)}%: ${fmtInt(cur.conversions)} vs ${fmtInt(prev.conversions)}.`]);
+        lines.splice(pk <= -40 ? 1 : lines.length, 0, [pk > 0 ? "up" : "down", `Key events from Google visitors (bookings and enquiries tracked in GA4) ${pk > 0 ? "rose" : "fell"} ${Math.abs(pk)}%: ${fmtInt(cur.conversions)} vs ${fmtInt(prev.conversions)}.`]);
       }
 
       // 5b. Google Ads in the same dates (once its numbers are loaded)
       const ads = adsTotals(r.from, r.to);
       const adsWas = ads && cmp.from >= ads.first ? adsTotals(cmp.from, cmp.to) : null;
       if (ads && (ads.cost || ads.clicks)) {
-        const pa = adsWas ? pct(ads.cost, adsWas.cost) : null;
-        lines.push(["flat", `Google Ads: $${fmtInt(ads.cost)} spent${pa != null && Math.abs(pa) >= 10 ? ` (${pa > 0 ? "+" : "−"}${Math.abs(pa)}%)` : ""}, ${
+        // Under $50 before: a percentage says nothing, so the earlier spend is shown instead
+        const pa = adsWas && adsWas.cost >= 50 ? pct(ads.cost, adsWas.cost) : null;
+        const adsBefore = adsWas && adsWas.cost < 50 && ads.cost >= 50 ? ` (up from $${fmtInt(adsWas.cost)})` : "";
+        lines.push(["flat", `Google Ads: $${fmtInt(ads.cost)} spent${pa != null && Math.abs(pa) >= 10 ? ` (${pa > 0 ? "+" : "−"}${Math.abs(pa)}%)` : ""}${adsBefore}, ${
           fmtInt(ads.clicks)} ad clicks${ads.enq != null ? `, ${fmtInt(ads.enq)} enquir${ads.enq === 1 ? "y" : "ies"}${
           ads.enq ? ` ($${fmtInt(ads.cost / ads.enq)} each)` : ""}` : ""}. <button class="seo-w-link" type="button" data-tab="ads">Open Ads</button>`]);
       }
@@ -1033,7 +1053,7 @@ export async function mountSeo(el, opts = {}) {
         const tone = !was ? "flat" : ld.enq > was.enq ? "up" : ld.enq < was.enq ? "down" : "flat";
         lines.push([tone, `Enquiries from free search: <strong>${fmtInt(ld.enq)}</strong>${was ? ` (was ${fmtInt(was.enq)})` : ""}${
           ld.other ? ` · Google ${fmtInt(ld.google)}, other ${fmtInt(ld.other)}` : ""} · ${fmtInt(ld.came)} came in${
-          ld.top ? ` · most from ${esc(ld.top.path)} (${fmtInt(ld.top.n)})` : ""}`]);
+          ld.top ? ` · most from ${esc(titleOf(work, data, ld.top.path))} (${fmtInt(ld.top.n)})` : ""}`]);
       }
       const nop = leadsNoPage(r.from, r.to);
       if (nop) {
@@ -1093,6 +1113,7 @@ export async function mountSeo(el, opts = {}) {
         <span class="seo-note">${esc(rangeText)}</span>
       </div>
       ${fresh ? `<p class="seo-note" style="margin:-4px 0 12px">The last ${fresh} day${fresh === 1 ? "" : "s"} may still change: Search Console takes about 3 days to settle. They're shaded on the chart.</p>` : ""}
+      ${wk.line}
       <div class="seo-kpis">${kpis}</div>
       ${ui.kpi === "bounce" ? bounceHtml(cur, prev, cmp) : ui.kpi && LABELS[ui.kpi] ? (W
         ? drillHtml(ctx(), { key: ui.kpi, label: LABELS[ui.kpi], r, cmp: cmp && cmp.ok ? cmp : null, compareMode: ui.compare,
@@ -1100,6 +1121,7 @@ export async function mountSeo(el, opts = {}) {
         : (loadWindows(wForce).then((x) => { W = x; wForce = false; if (tab === "overview") render(); })
             .catch((e) => { console.warn("Drill-downs not loaded:", e); W = {}; if (tab === "overview") render(); }),
           `<div class="seo-card seo-empty">Loading…</div>`)) : ""}
+      ${wk.card}
       ${changedHtml}
       ${priorityCardHtml(ctx(), prc)}
       <div class="seo-card">
@@ -1135,13 +1157,14 @@ export async function mountSeo(el, opts = {}) {
         ${pageMode && ui.tmode === "sep" && prev ? `<div class="seo-note">Choose Combined to compare these pages with ${esc(cmp.name.toLowerCase())}.</div>` : ""}
         ${wantPages && ui.tpages.length === 2 ? compareHtml(ctx(), { a: ui.tpages[0], b: ui.tpages[1], r, colors: TCOLORS, pageVal, hasPI }) : ""}
         ${wantPages && ui.tpages.length > 2 ? `<p class="seo-note" style="margin-top:8px">Choose exactly 2 pages to see them head to head.</p>` : ""}
-        ${work?.log?.length ? `<div class="seo-note">Orange dotted lines are changes from the Change log. Hover the dot to see them.</div>` : ""}
+        ${work?.log?.length ? `<div class="seo-note">${pageMode && ui.tmode === "sep" ? "Dotted lines are changes to these pages, in the colour of the page's line."
+          : "Orange dotted lines are changes from the Change log."} Hover the dot to see them.</div>` : ""}
         ${m.invert ? `<div class="seo-note">Position axis is flipped: up means ranking higher.</div>` : ""}
         ${hasBrand ? `<div class="seo-note">Brand = searches with your brand words (SEO → Settings). Non-brand includes rare searches Google hides.</div>` : ""}
       </div>
       ${showCmp ? `<div class="seo-grid2">
         <div class="seo-card"><h3>Gaining clicks <small class="seo-note">${esc(moveRange)}</small></h3>${list(winners)}</div>
-        <div class="seo-card"><h3>Losing clicks <small class="seo-note">${esc(moveRange)}</small></h3>${list(losers)}</div>
+        <div class="seo-card"><h3>Losing clicks <small class="seo-note">${esc(moveRange)}</small></h3>${list(losers, true)}</div>
       </div>` : `<div class="seo-card"><h3>Pages with the most clicks <small class="seo-note">${esc(moveRange)}</small></h3>${list(top)}</div>`}
       ${hasDaily ? "" : `<p class="seo-note">These lists use the last 28 days until the nightly update adds each page's daily clicks.</p>`}`;
   }
@@ -1290,7 +1313,7 @@ export async function mountSeo(el, opts = {}) {
           ? "Visitors on phones leave much more often: check how the top of the page looks and loads on a phone."
           : "Most Google visitors leave straight away: make sure the first screen answers what they searched for, with a clear next step.";
         return `<div class="seo-bn-panel"><div class="seo-row" style="margin:0"><strong>Bounce rate</strong>${bChip(b, e ? e.c[0] : p.m28.sessions)}
-            ${was != null ? `${delta(b * 100, was * 100, { invert: true, abs: true, digits: 0 })}<span class="seo-note">points vs the 28 days before</span>` : ""}</div>
+            ${was != null ? `${delta(b * 100, was * 100, { invert: true, abs: true, digits: 0, dir: true })}<span class="seo-note">points vs the 28 days before</span>` : ""}</div>
           <p class="seo-note" style="margin:4px 0 0">${[e && e.c[0] ? `Engaged time ${fmtDur(e.c[2] / e.c[0])} a visit` : "",
             mob != null ? `Mobile ${fmtB(mob)}` : "", desk != null ? `Desktop ${fmtB(desk)}` : ""].filter(Boolean).join(" · ")}</p>
           ${tip ? `<p class="seo-bn-tip">💡 ${esc(tip)}</p>` : ""}</div>`;
@@ -1387,7 +1410,7 @@ export async function mountSeo(el, opts = {}) {
       root.querySelector("[data-tpq]")?.focus();   // ready for the next one
       return;
     }
-    if (ds.tshow !== undefined) { ui.tshow = ds.tshow; saveTr(); render(); return; }
+    if (ds.tshow !== undefined) { ui.tshow = ds.tshow; if (ui.gran === "day") ui.gran = "auto"; saveTr(); saveOv(); render(); return; }
     if (ds.tprm !== undefined) { ui.tpages = ui.tpages.filter((p) => tkey(p) !== tkey(ds.tprm)); saveTr(); render(); return; }
     if (ds.tclear !== undefined) { ui.tpages = []; saveTr(); render(); return; }
     if (ds.tmode !== undefined) { ui.tmode = ds.tmode === "sum" ? "sum" : "sep"; saveTr(); render(); return; }
