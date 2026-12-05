@@ -41,7 +41,8 @@ import { can, isAdmin, canEditRecord } from "./perms.js";
 import { setFormTab } from "./tab-icon.js";
 import { loadRecentWr, recentTreatment, wrPics, tagQuestion, wrAgo } from "./wr-recent.js";
 import { db, auth } from "./firebase-config.js";
-import { doc, getDoc, updateDoc, arrayUnion, increment, serverTimestamp } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
+import { doc, getDoc, updateDoc, arrayUnion, increment, serverTimestamp, collection, query, where, getDocs, onSnapshot }
+  from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
 
 const ic = (p) => `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${p}</svg>`;
 const BAR_ICONS = {
@@ -229,8 +230,9 @@ function sheetHtml({ name, fields, settings, letterhead }) {
     }).join("")}</div>`;
 }
 
-// Consent check and Prescription check: what was found, or buttons to fill one in now (here, or in a new tab)
-function consentHtml(f, res, { canStart = false, waiting = false } = {}) {
+// Consent check and Prescription check: what was found, or buttons to fill one in now (here, or in a new tab).
+// live: the form being filled in (Check again, and when it was last checked). The saved record shows neither.
+function consentHtml(f, res, { canStart = false, waiting = false, live = false, checking = false, checkedAt = null } = {}) {
   const rx = f.type === "prescription_status";
   const months = Number(f.months) || (rx ? 6 : 12);
   const icon = svg(ICONS[f.type] || ICONS.consent_status);
@@ -242,15 +244,25 @@ function consentHtml(f, res, { canStart = false, waiting = false } = {}) {
   const kind = rx ? "Prescription" : "Consent";
   const noun = rx ? "prescription" : "consent";
   const id = esc(f.consentFormId || "");
-  return `<div class="fe-consent is-warn">${icon}<span>No ${rx ? "prescription" : "signed consent"} in the last ${months} months.${
-    f.block ? ` This form can't be saved until ${rx ? "there's a valid prescription" : "one is signed"}.` : ""}${
-    waiting ? `<small class="fe-consent-wait">Opened in a new tab. This updates by itself when it's saved.</small>` : ""}</span>${
-    canStart && f.consentFormId ? `<span class="fe-consent-acts">
-      <button type="button" class="ff-btn is-primary fe-consent-go" data-consent-tab="${id}" data-kind="${kind}"
+  const at = checkedAt ? checkedAt.toLocaleTimeString("en-AU", { hour: "numeric", minute: "2-digit" }) : "";
+  const note = waiting
+    ? `<small class="fe-consent-wait">Opened in a new tab. This updates by itself when it's saved.</small>`
+    : live && (at || checking)
+      ? `<small class="fe-consent-wait">${checking ? "Checking again…" : `Last checked ${esc(at)}. This updates by itself when one is saved.`}</small>`
+      : "";
+  const again = live
+    ? `<button type="button" class="ff-btn is-quiet" data-consent-recheck${checking ? " disabled" : ""}>${checking ? "Checking…" : "Check again"}</button>`
+    : "";
+  const fill = canStart && f.consentFormId
+    ? `<button type="button" class="ff-btn is-primary fe-consent-go" data-consent-tab="${id}" data-kind="${kind}"
         title="Opens the ${noun} in a new tab. This form stays open and updates when it's saved.">${
-        waiting ? `Go to the ${noun} tab ↗` : `Fill in ${noun} now ↗`}</button>
-    </span>` : ""}</div>`;
+        waiting ? `Go to the ${noun} tab ↗` : `Fill in ${noun} now ↗`}</button>`
+    : "";
+  return `<div class="fe-consent is-warn">${icon}<span>No ${rx ? "prescription" : "signed consent"} in the last ${months} months.${
+    f.block ? ` This form can't be saved until ${rx ? "there's a valid prescription" : "one is signed"}.` : ""}${note}</span>${
+    again || fill ? `<span class="fe-consent-acts" style="display:flex;flex-wrap:wrap;gap:8px;justify-content:flex-end">${again}${fill}</span>` : ""}</div>`;
 }
+
 function writeField(f, w, v) {
   const set = (el, val) => { if (el) el.value = val ?? ""; };
   switch (f.type) {
@@ -366,15 +378,29 @@ function coreName(s) {
     .join(" ");
 }
 
+// This patient's saved forms straight from Firestore (never a cached copy), so one saved a moment ago is found
+const subQuery = (patient) => query(collection(db, "form_submissions"), where("patientId", "in",
+  [...new Set([patient.id, patient.pttId, ...patientIds(patient)].filter(Boolean).map(String))].slice(0, 30)));
+async function freshSubs(patient) {
+  const snap = await getDocs(subQuery(patient));
+  return snap.docs.map((d) => {
+    const x = d.data();
+    return { id: d.id, templateId: String(x.templateId || ""), templateName: String(x.templateName || ""),
+      category: String(x.category || ""), recordDate: String(x.recordDate || ""), deleted: x.deleted === true };
+  });
+}
+
 // Consent check: the chosen consent form filled in on the portal, or a consent with the same name
 // (years and "Consent Form" ignored), on the portal or in the older consent records.
 // Prescription check: the chosen prescription form filled in on the portal, or a prescription with the same name
-// (years and "S4 / Prescription" ignored) from the patient's Prescription cards: older records, portal forms or scanned.
+// (years and "S4 / Prescription" ignored) on the portal or on the patient's Prescription cards (older records or scanned).
 async function checkConsents(consentFields, patient) {
   const needConsents = consentFields.some((f) => f.type === "consent_status");
   const needRx = consentFields.some((f) => f.type === "prescription_status");
-  const [subs, recs, forms, rxData] = await Promise.all([
-    listSubmissionsForPatient([patient.id, ...patientIds(patient)]),
+  const [listed, fresh, recs, forms, rxData] = await Promise.all([
+    listSubmissionsForPatient([patient.id, ...patientIds(patient)])
+      .catch((err) => { console.warn("Saved forms list not read:", err); return null; }),
+    freshSubs(patient).catch((err) => { console.warn("Saved forms not read fresh:", err); return null; }),
     needConsents
       ? fetchPatientRecords(patient).catch((err) => { console.warn("Older consents not checked:", err); return null; })
       : null,
@@ -383,6 +409,13 @@ async function checkConsents(consentFields, patient) {
       ? fetchBillingAndRx(patient).catch((err) => { console.warn("Older prescriptions not checked:", err); return null; })
       : null,
   ]);
+  if (!listed && !fresh) throw new Error("This patient's saved forms couldn't be read.");
+  // The fresh read wins (a deleted form drops out); the usual list fills in anything it can't see
+  const byId = new Map((listed || []).map((s) => [s.id, s]));
+  (fresh || []).forEach((s) => byId.set(s.id, { ...(byId.get(s.id) || {}), ...s }));
+  const subs = [...byId.values()].filter((s) => s.deleted !== true);
+  const newest = (list) => list.sort((a, b) => String(b.recordDate).localeCompare(String(a.recordDate)))[0] || null;
+
   // Every prescription on the patient's two Prescription cards, newest first (null if they couldn't be loaded)
   const allRx = rxData && (rxData.injectables || rxData.rx)
     ? [...(rxData.injectables || []), ...(rxData.rx || [])]
@@ -391,59 +424,43 @@ async function checkConsents(consentFields, patient) {
 
   const out = {};
   consentFields.forEach((f) => {
+    const isRx = f.type === "prescription_status";
     const cut = new Date();
-    cut.setMonth(cut.getMonth() - (Number(f.months) || (f.type === "prescription_status" ? 6 : 12)));
+    cut.setMonth(cut.getMonth() - (Number(f.months) || (isRx ? 6 : 12)));
     cut.setHours(0, 0, 0, 0);
     const cutKey = isoOf(cut);
     const tpl = forms.find((t) => t.id === f.consentFormId);
     const want = tpl ? coreName(tpl.name) : "";
     const pdf = (r) => (!r.portalId && /^https:\/\//i.test(r.link || "") ? r.link : "");
+    const found = (date, submissionId, name, link = "") => { out[f.id] = { found: true, date, submissionId, name, link }; };
 
-    // 1) The chosen form, filled in on the portal (most recent first)
-    const hit = f.consentFormId
-      ? subs.filter((s) => s.templateId === f.consentFormId && s.recordDate >= cutKey)
-          .sort((a, b) => String(b.recordDate).localeCompare(String(a.recordDate)))[0]
-      : null;
-    if (hit) {
-      out[f.id] = { found: true, date: hit.recordDate, submissionId: hit.id, name: hit.templateName };
-      return;
+    // 1) The chosen form, filled in on the portal
+    const hit = f.consentFormId ? newest(subs.filter((s) => s.templateId === f.consentFormId && s.recordDate >= cutKey)) : null;
+    if (hit) { found(hit.recordDate, hit.id, hit.templateName); return; }
+
+    // 2) The same kind of form with the same name, filled in on the portal
+    if (want) {
+      const same = newest(subs.filter((s) => s.category === (isRx ? "prescription" : "consent")
+        && s.recordDate >= cutKey && coreName(s.templateName) === want));
+      if (same) { found(same.recordDate, same.id, same.templateName); return; }
     }
 
-    // 2) Consent checks: a consent with the same name, portal or older record
-    if (f.type === "consent_status" && recs && want) {
+    // 3) Consent checks: an older consent record with the same name
+    if (!isRx && recs && want) {
       const c = recs.consents.find((x) => x.date && x.date >= cut && coreName(x.title) === want);
-      if (c) {
-        out[f.id] = { found: true, date: isoOf(c.date), submissionId: c.portalId || "", name: c.title, link: pdf(c) };
-        return;
-      }
+      if (c) { found(isoOf(c.date), c.portalId || "", c.title, pdf(c)); return; }
     }
 
-    // 3) Prescription checks: a prescription with the same name on either Prescription card
-    if (f.type === "prescription_status" && want) {
-      if (allRx) {
-        const p = allRx.find((x) => x.date && x.date >= cut && coreName(x.title) === want);
-        if (p) {
-          out[f.id] = { found: true, date: isoOf(p.date), submissionId: p.portalId || "", name: p.title, link: pdf(p) };
-          return;
-        }
-      } else {
-        // The cards couldn't be loaded: portal prescriptions only
-        const p = subs
-          .filter((s) => s.category === "prescription" && s.recordDate >= cutKey && coreName(s.templateName) === want)
-          .sort((a, b) => String(b.recordDate).localeCompare(String(a.recordDate)))[0];
-        if (p) {
-          out[f.id] = { found: true, date: p.recordDate, submissionId: p.id, name: p.templateName };
-          return;
-        }
-      }
+    // 4) Prescription checks: the same name on either Prescription card (older records and scanned)
+    if (isRx && allRx && want) {
+      const p = allRx.find((x) => x.date && x.date >= cut && coreName(x.title) === want);
+      if (p) { found(isoOf(p.date), p.portalId || "", p.title, pdf(p)); return; }
     }
 
-    // Nothing found
     out[f.id] = { found: false, date: "", submissionId: "", name: "" };
   });
   return out;
 }
-
 // Editing a saved form: the parts that can't be changed are shown as they were saved
 function showSavedViews(sheet, fields, sub, staff) {
   fields.forEach((f) => {
@@ -1143,24 +1160,34 @@ export async function mountFormFill(container, param, { staff, embedded = null }
       if (f) resetMarks(f);
     });
   }
-  // Consent checks run in the background, and again when a consent is saved in another tab
+  // Consent and prescription checks: in the background, and again whenever one is saved for this patient
+  // (another tab, another device, an online form), when this tab comes back into view, or with Check again
   const consentFields = fields.filter((f) => f.type === "consent_status" || f.type === "prescription_status");
   let consentReady = !consentFields.length;
   const waitingFor = new Set();   // consent forms opened in a new tab and not found yet
   let consentJob = null;
+  let consentAgain = false;       // asked again while a check was running: one more once it finishes
+  let lastChecked = null;
   const paintConsents = () => consentFields.forEach((f) => {
     const el = wrap(f.id) && wrap(f.id).querySelector(".fe-consent");
-    if (el) el.outerHTML = consentHtml(f, consent[f.id], { canStart: !embedded && !editing, waiting: waitingFor.has(f.consentFormId) }); // no leaving the overlay mid-task
+    if (el) el.outerHTML = consentHtml(f, consent[f.id], {
+      canStart: !embedded && !editing,   // no leaving the overlay mid-task
+      live: !editing,
+      waiting: waitingFor.has(f.consentFormId),
+      checking: !!consentJob && consentReady,   // "Checking…" on a recheck, not the first check
+      checkedAt: lastChecked,
+    });
   });
   function runConsentCheck(again = false) {
     if (!consentFields.length) return Promise.resolve();
-    if (consentJob) return consentJob;
+    if (consentJob) { if (again) consentAgain = true; return consentJob; }
     const before = new Set(consentFields.filter((f) => consent[f.id] && consent[f.id].found).map((f) => f.id));
     consentJob = checkConsents(consentFields, patient)
-      .then((res) => Object.assign(consent, res))
+      .then((res) => { Object.assign(consent, res); lastChecked = new Date(); })
       .catch((err) => {
         console.warn("Consent check failed:", err);
         if (!again) consentFields.forEach((f) => { consent[f.id] = { found: false, date: "", submissionId: "", name: "" }; });
+        else showToast("Couldn't check the records just now. Try Check again in a moment.");
       })
       .finally(() => {
         consentJob = null;
@@ -1173,7 +1200,9 @@ export async function mountFormFill(container, param, { staff, embedded = null }
         if (again && found.length) {
           showToast(`${found.map((f) => consent[f.id].name || "It").join(", ")} is now on file. Carry on with ${ver.name}.`);
         }
+        if (consentAgain) { consentAgain = false; runConsentCheck(true); }
       });
+    if (again && consentReady) paintConsents();
     return consentJob;
   }
   if (editing) {   // the checks stay as they were when it was saved
@@ -1182,23 +1211,51 @@ export async function mountFormFill(container, param, { staff, embedded = null }
     paintConsents();
   } else runConsentCheck();
 
-  if (consentFields.length && !embedded && !editing) {
-    // A consent or prescription saved for this patient in another tab: check again
+  let stopConsentWatch = () => {};   // the Task Manager overlay calls this when it closes
+  if (consentFields.length && !editing) {
+    let timer = 0;
+    const soon = () => { clearTimeout(timer); timer = setTimeout(() => { if (root.isConnected) runConsentCheck(true); }, 300); };
+    const relevant = (templateId, category) => ["consent", "prescription"].includes(category)
+      || consentFields.some((f) => f.consentFormId === templateId);
+
+    // 1) Live: a form saved or changed for this patient anywhere (another tab or device, an online form)
+    let first = true;
+    const offLive = onSnapshot(subQuery(patient), (snap) => {
+      if (!root.isConnected) { cleanup(); return; }
+      if (first) { first = false; return; }   // what was already there: the first check covers it
+      if (snap.docChanges().some((c) => {
+        const x = c.doc.data() || {};
+        return relevant(String(x.templateId || ""), String(x.category || ""));
+      })) soon();
+    }, (err) => console.warn("Live consent check stopped:", err));
+
+    // 2) Another tab on this computer says it saved one (usually just before Firestore's own update)
     const offSaved = onFormSaved((m) => {
-      if (!root.isConnected) { offSaved(); return; }
-      if (m.patientId !== patient.id) return;
-      if (consentFields.some((f) => f.consentFormId === m.templateId) || ["consent", "prescription"].includes(m.category)) {
-        runConsentCheck(true);
-      }
+      if (!root.isConnected) { cleanup(); return; }
+      if (m.patientId === patient.id && relevant(m.templateId, m.category)) soon();
     });
-    // Backup: coming back to this tab while waiting for one
+
+    // 3) Back on this tab with something still missing
     const onVis = () => {
-      if (!root.isConnected) { document.removeEventListener("visibilitychange", onVis); return; }
-      if (document.visibilityState === "visible" && waitingFor.size) runConsentCheck(true);
+      if (!root.isConnected) { cleanup(); return; }
+      if (document.visibilityState !== "visible") return;
+      const missing = consentFields.some((f) => !(consent[f.id] && consent[f.id].found));
+      if (waitingFor.size || (missing && (!lastChecked || Date.now() - lastChecked.getTime() > 15000))) soon();
     };
     document.addEventListener("visibilitychange", onVis);
-  }
 
+    const onLeave = () => setTimeout(() => { if (!root.isConnected) cleanup(); }, 0);
+    window.addEventListener("hashchange", onLeave);
+    stopConsentWatch = () => cleanup();
+    function cleanup() {
+      clearTimeout(timer);
+      offLive();
+      offSaved();
+      document.removeEventListener("visibilitychange", onVis);
+      window.removeEventListener("hashchange", onLeave);
+    }
+  }
+  
   /* ---------- Wrinkle Relaxer: an area treated again within 6 weeks ---------- */
   const isWr = !embedded && !editing && tpl.category === "treatment" && formGroup({ name: ver.name,
     settings: { ...(ver.settings || {}), ...(tpl.settings && typeof tpl.settings.group === "string" ? { group: tpl.settings.group } : {}) } }) === "wr";
@@ -1625,6 +1682,7 @@ export async function mountFormFill(container, param, { staff, embedded = null }
   }
 
   root.addEventListener("click", (e) => {
+    if (e.target.closest("[data-consent-recheck]")) { runConsentCheck(true); return; }
     // "Fill in consent / prescription now": a new tab, so this form stays exactly as it is
     const btn = e.target.closest("[data-consent-tab], [data-consent-go]");
     if (btn) {
@@ -1905,7 +1963,7 @@ export async function mountFormFill(container, param, { staff, embedded = null }
       finishDraft();
       // Any other tab with this patient's form open checks its consents again
       announceSaved({ type: "form-saved", patientId: patient.id, templateId: tid, category: tpl.category, submissionId: id });
-      if (embedded) { embedded.onSaved(id, kind); return; }
+      if (embedded) { stopConsentWatch(); embedded.onSaved(id, kind); return; }
       if (tabMode) {
         window.name = "";   // this tab is an ordinary tab again
         if (kind === "save") { showTabDone(); return; }
@@ -2033,6 +2091,7 @@ export async function mountFormFill(container, param, { staff, embedded = null }
         confirmLabel: "Close without saving", tone: "warning",
       }))) return;
       dirty = false;
+      stopConsentWatch();
       embedded.onCancel();
     });
   }
