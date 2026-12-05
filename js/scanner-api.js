@@ -157,12 +157,16 @@ export async function readForQueue(kind, base64, products, rxProducts) {
 /* ---------- Record usage: the products in a photo, and how many of each ---------- */
 // Read with op "use" (Apps Script scanUse_), so staff without Scanner ticks can use it. Every product is sent.
 // → [{ productId ("" when it isn't on the list), count, text, conf }]
-export async function readConsumables(base64, products) {
+// aliases: { productId: ["words read on its label before", …] }, learned from earlier checkouts
+export async function readConsumables(base64, products, aliases = {}) {
   let res;
   try {
     res = await scanCall({
       action: "scanner", op: "use", mime: "image/jpeg", image: base64,
-      products: stableList(products).map((p) => ({ id: p.id, name: p.name, brand: p.brand || "" })),
+      products: stableList(products).map((p) => {
+        const seen = (aliases[p.id] || []).filter((t) => t && t.toLowerCase() !== String(p.name).toLowerCase()).slice(0, 3);
+        return { id: p.id, name: seen.length ? `${p.name} (label also read as: ${seen.join(" / ")})` : p.name, brand: p.brand || "" };
+      }),
     });
   } catch (err) {
     if (err && err.code === "UNAUTHORIZED") throw err;

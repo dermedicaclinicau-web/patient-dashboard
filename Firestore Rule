@@ -500,6 +500,19 @@ service cloud.firestore {
       allow delete: if false;
     }
 
+    // Checkout to room or device: what the scanner has learned (label words → product, what each room usually takes,
+    // and photos of products as they were scanned here). Shared by every device; anyone on staff adds to it.
+    match /scan_memory/{id} {
+      allow read: if isStaff();
+      allow create, update: if isStaff() && id == 'main'
+        && request.resource.data.keys().hasOnly(['labels', 'places', 'seen', 'updatedAt', 'updatedByUid'])
+        && request.resource.data.get('labels', {}) is map && request.resource.data.get('labels', {}).size() <= 800
+        && request.resource.data.get('places', {}) is map && request.resource.data.get('places', {}).size() <= 100
+        && request.resource.data.get('seen', {}) is map && request.resource.data.get('seen', {}).size() <= 1000
+        && request.resource.data.updatedByUid == request.auth.uid;
+      allow delete: if false;
+    }
+    
     // End of Day questions: all staff read them; Admins, Build tasks and the End of Day tick edit them
     match /app_settings/{id} {
       allow read: if isStaff();
@@ -2213,7 +2226,7 @@ match /inv_count_drafts/{id} {
         && request.resource.data.get('mins', []).hasAll(resource.data.get('mins', []));
       allow delete: if false;
     }
-    
+
     // ===================== Safety net =====================
     // Anything not allowed by a rule above stays locked
     // (this includes staff_roles and staff_audit, which only Apps Script writes)
