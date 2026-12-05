@@ -5,7 +5,7 @@
 // Reads seo_tasks and seo_task_days/<today> (the same as Tasks). Everything else comes from loadWork().
 import { db } from "./firebase-config.js";
 import { doc, getDoc, getDocs, collection } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
-import { npath, titleOf, pageOf, trackChip, VERDICT, KIND_LABEL } from "./seo-work.js";
+import { npath, titleOf, pageOf, trackChip, VERDICT, KIND_LABEL, complianceWords, priorityOf } from "./seo-work.js";
 import { priorityRows } from "./seo-priority.js";
 
 const DAY = new Intl.DateTimeFormat("en-CA", { timeZone: "Australia/Perth" });
@@ -373,6 +373,158 @@ export function workHtml(c, a) {
   return { line, card };
 }
 
+/* ---------- From search to revenue: a click on Google, a visit, a booking, money ---------- */
+
+// a: { r, cur, prev, cmp, money, leads: { loaded, now, was, rev } }
+function journeyHtml(c, a) {
+  const h = c.h, { cur, prev } = a, L = a.leads || {};
+  const ld = L.now && L.now.enq != null ? L.now : null, was = L.was, rv = L.rev;
+  const pc = (x, y) => (x != null && y != null && y >= 5 ? Math.round(((x - y) / y) * 100) : null);
+  const steps = [
+    { label: "Clicks from Google", v: cur.clicks, p: prev?.clicks, note: "Search Console" },
+    { label: "Visits from search", v: cur.sessions, p: prev?.sessions, note: "GA4 · Google and other search engines" },
+    { label: "Key events", v: cur.conversions, p: prev?.conversions,
+      note: cur.sessions ? `${((cur.conversions / cur.sessions) * 100).toFixed(1)}% of visits · bookings and forms (GA4)` : "bookings and forms (GA4)" },
+    { label: "Enquiries", v: ld ? ld.enq : null, p: was ? was.enq : null,
+      note: ld && cur.sessions ? `${((ld.enq / cur.sessions) * 100).toFixed(1)}% of visits · from free search` : "from free search" },
+    { label: "Came in", v: ld ? ld.came : null, p: was ? was.came : null,
+      note: ld && ld.enq ? `${Math.round((ld.came / ld.enq) * 100)}% of enquiries` : "" },
+  ];
+  const chg = steps.map((s) => pc(s.v, s.p));
+  let worst = -1;
+  chg.forEach((x, i) => { if (x != null && x <= -15 && (worst < 0 || x < chg[worst])) worst = i; });
+  const cell = (s, i) => `<div class="seo-ow-js${i === worst ? " is-worst" : ""}">
+    ${i === worst ? `<span class="seo-ow-jflag">Biggest fall</span>` : ""}
+    <span class="l">${s.label}</span>
+    <b>${s.v == null ? (L.loaded ? "—" : "…") : h.fmtInt(s.v)}</b>
+    ${s.v != null && s.p != null ? h.delta(s.v, s.p) : ""}
+    <small>${h.esc(s.note)}</small></div>`;
+  const money = a.money || ((n) => "$" + h.fmtInt(n));
+  const revCell = `<div class="seo-ow-js is-money"><span class="l">Revenue so far</span>
+    <b>${rv && rv.payers != null ? money(rv.rev || 0) : L.loaded ? "—" : "…"}</b>
+    <small>${rv && rv.payers ? `from ${plural(rv.payers, "patient")}${rv.rev && ld && ld.enq ? ` · ${money(rv.rev / ld.enq)} an enquiry` : ""} · inc GST`
+      : "once the invoice history is loaded"}</small></div>`;
+
+  // Plain tips: where the chain is breaking
+  const tips = [];
+  const vP = chg[1], kP = chg[2];
+  if (vP != null && kP != null && kP - vP <= -25) {
+    tips.push(`Visits ${vP >= 0 ? "rose" : "fell"} ${Math.abs(vP)}% but key events fell ${Math.abs(kP)}%: people are still arriving, but fewer book or enquire. Check the booking button, the enquiry form and the GA4 tracking first.`);
+  }
+  if (ld && ld.enq >= 10 && cur.conversions < ld.enq * 0.67) {
+    tips.push(`There were more enquiries (${h.fmtInt(ld.enq)}) than key events (${h.fmtInt(cur.conversions)}), so GA4 is probably missing some bookings or forms. Worth checking what counts as a key event.`);
+  }
+  if (ld && ld.enq >= 10 && ld.came / ld.enq < 0.4) {
+    tips.push(`Fewer than half of enquiries came in (${Math.round((ld.came / ld.enq) * 100)}%). The gap may be the follow-up after the enquiry, not SEO.`);
+  }
+  if (!tips.length && worst >= 0) tips.push(`The biggest fall is in ${steps[worst].label.toLowerCase()} (${chg[worst]}%). Start there.`);
+
+  return `<div class="seo-card seo-ow-jr">
+    <div class="seo-ow-colh"><h3>From search to revenue</h3>
+      <span class="seo-note">${h.fmtDate(a.r.from, false)} – ${h.fmtDate(a.r.to)}${a.cmp ? ` · vs ${h.esc(a.cmp.name.toLowerCase())}` : ""}</span>
+      <span class="seo-sp"></span><button class="seo-w-link" type="button" data-tab="pages">By page</button></div>
+    <div class="seo-ow-jrow">${[...steps.map(cell), revCell].join(`<span class="seo-ow-jarr" aria-hidden="true">›</span>`)}</div>
+    ${tips.length ? `<div class="seo-ow-jtips">${tips.map((x) => `<p>💡 ${h.esc(x)}</p>`).join("")}</div>` : ""}
+    <p class="seo-note" style="margin:8px 0 0">Enquiries and Came in are website enquiries from free search. Phone calls and walk-ins aren't counted.
+      Revenue counts what those patients paid up to 12 months after they enquired, so recent dates look lower.</p></div>`;
+}
+
+/* ---------- Topics up and down (last 28 days vs the 28 before, from Keywords) ---------- */
+
+function topicsHtml(c) {
+  const w = c.work, h = c.h;
+  const head = `<div class="seo-ow-colh"><h3>Topics up and down</h3><span class="seo-note">last 28 days vs the 28 before</span></div>`;
+  if (!(w.queries || []).length) return `<div class="seo-card">${head}<p class="seo-note">Search data isn't loaded yet.</p></div>`;
+  const g = new Map();
+  for (const q of w.queries) {
+    if (!q.topic || q.topic === "__brand" || q.topic === "__other") continue;
+    const x = g.get(q.topic) || { name: q.topic, c: 0, pc: 0, i: 0, pi: 0, pw: 0, ppw: 0 };
+    x.c += q.c || 0; x.pc += q.pc || 0; x.i += q.i || 0; x.pi += q.pi || 0;
+    if (q.pos != null) x.pw += q.pos * (q.i || 0);
+    if (q.ppos != null) x.ppw += q.ppos * (q.pi || 0);
+    g.set(q.topic, x);
+  }
+  const list = [...g.values()].sort((a, b) => b.i - a.i).slice(0, 8);
+  if (!list.length) {
+    return `<div class="seo-card">${head}<p class="seo-note">No topics set up yet, so searches can't be grouped.
+      ${c.can("seo.manage") ? `<button class="seo-w-link" type="button" data-tab="settings">Set them up in Settings</button>` : ""}</p></div>`;
+  }
+  const pct = (x) => (x.pc >= 5 ? Math.round(((x.c - x.pc) / x.pc) * 100) : null);
+  const tone = (x) => { const p = pct(x); return p == null ? "flat" : p >= 10 ? "up" : p <= -10 ? "down" : "flat"; };
+  const maxI = Math.max(1, ...list.map((x) => x.i));
+  const up = list.filter((x) => tone(x) === "up").sort((a, b) => (b.c - b.pc) - (a.c - a.pc))[0];
+  const down = list.filter((x) => tone(x) === "down").sort((a, b) => (a.c - a.pc) - (b.c - b.pc))[0];
+  const say = [up && `Growing: <strong>${h.esc(up.name)}</strong> (${pct(up) > 0 ? "+" : ""}${pct(up)}%)`,
+    down && `Slipping: <strong>${h.esc(down.name)}</strong> (${pct(down)}%)`].filter(Boolean).join(" · ");
+  return `<div class="seo-card">${head}
+    ${say ? `<p class="seo-ow-say2">${say}</p>` : `<p class="seo-ow-say2">No topic moved more than 10%.</p>`}
+    <div class="seo-ow-tps">${list.map((x) => {
+      const pos = x.i ? x.pw / x.i : null, ppos = x.pi ? x.ppw / x.pi : null;
+      return `<button type="button" class="seo-ow-tp is-${tone(x)}" data-ktopic="${h.esc(x.name)}" title="Open these searches in Keywords">
+        <span class="n">${h.esc(x.name)}</span>
+        <span class="v"><b>${h.fmtInt(x.c)}</b> clicks ${h.delta(x.c, x.pc)}</span>
+        <span class="seo-note">Position ${h.fmtPos(pos)} ${pos != null && ppos != null ? h.delta(pos, ppos, { invert: true, abs: true }) : ""}</span>
+        <span class="seo-ow-tpbar" title="${h.fmtInt(x.i)} impressions"><i style="width:${(x.i / maxI) * 100}%"></i></span></button>`;
+    }).join("")}</div>
+    <p class="seo-note" style="margin:8px 0 0">The bar shows how often each topic is seen in Google. Brand searches are left out.</p></div>`;
+}
+
+/* ---------- Quick wins: just off page 1, or ranking well but few people clicking ---------- */
+
+function winsHtml(c) {
+  const w = c.work, h = c.h;
+  const head = `<div class="seo-ow-colh"><h3>Quick wins</h3><span class="seo-note">last 28 days</span><span class="seo-sp"></span>
+    <button class="seo-w-link" type="button" data-tab="opps">All ideas</button></div>`;
+  if (!(w.queries || []).length) return `<div class="seo-card">${head}<p class="seo-note">Search data isn't loaded yet.</p></div>`;
+  // Searches with words the advertising rules don't allow can't be targeted, so they're left out
+  const banned = complianceWords(w).map((b) => new RegExp(`(^|[^a-z0-9])${b.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}([^a-z0-9]|$)`, "i"));
+  const bad = (t) => banned.some((re) => re.test(t));
+  const EXP = [0.28, 0.16, 0.11, 0.08, 0.06, 0.045];   // rough click rate for positions 1–6
+  const all = [];
+  for (const q of w.queries) {
+    if (q.topic === "__brand" || q.pos == null || !q.pages || !q.pages[0] || bad(q.q)) continue;
+    const page = q.pages[0].path;
+    if (q.pos >= 8 && q.pos <= 20 && q.i >= 50) {
+      all.push({ kind: "close", q, page, gain: Math.max(0, Math.round(q.i * EXP[2] - q.c)) });
+    } else if (q.pos <= 6 && q.i >= 100) {
+      const exp = EXP[Math.max(0, Math.round(q.pos) - 1)];
+      if (q.ctr < exp * 0.5) all.push({ kind: "ctr", q, page, exp, gain: Math.max(0, Math.round(q.i * exp - q.c)) });
+    }
+  }
+  const seen = new Set();
+  const list = all.map((x) => ({ ...x, pri: !!priorityOf(w, x.page) }))
+    .sort((a, b) => b.gain * (b.pri ? 1.5 : 1) - a.gain * (a.pri ? 1.5 : 1))
+    .filter((x) => x.gain >= 3 && !seen.has(npath(x.page)) && seen.add(npath(x.page))).slice(0, 3);
+  if (!list.length) {
+    return `<div class="seo-card">${head}<p class="seo-note">No quick wins right now: no searches just off page 1, or ranking well with few clicks, with enough impressions.</p></div>`;
+  }
+  const total = list.reduce((s, x) => s + x.gain, 0);
+  return `<div class="seo-card">${head}
+    <ol class="seo-ow-wins">${list.map((x) => {
+      const o = workOn(c, x.page), id = pageOf(c.data, x.page)?.id || "";
+      const tag = o.log ? `<span class="seo-ow-tag is-blue">Changed ${h.fmtDate(o.log.date, false)}</span>`
+        : o.open ? `<span class="seo-ow-tag is-blue">Task waiting</span>` : "";
+      const why = x.kind === "close"
+        ? `Position ${h.fmtPos(x.q.pos)}, just off page 1. Reaching the top 3 could bring about ${h.fmtInt(x.gain)} more clicks a month.`
+        : `Position ${h.fmtPos(x.q.pos)}, but only ${(x.q.ctr * 100).toFixed(1)}% click (about ${Math.round(x.exp * 100)}% is usual there). A better title and description could bring about ${h.fmtInt(x.gain)} more.`;
+      const act = x.kind === "ctr"
+        ? `<button class="seo-btn" type="button" data-wsfix="${h.esc(`${x.page}|both|${x.q.q}`)}">Write a new title</button>`
+        : id ? `<button class="seo-btn" type="button" data-open="${h.esc(id)}">Open its plan</button>` : "";
+      return `<li><span class="seo-ow-wg" title="Clicks a month, a rough estimate">≈ +${h.fmtInt(x.gain)}</span>
+        <div class="tx"><strong>“${h.esc(x.q.q)}”${x.pri ? ` <span class="seo-star is-on" title="Priority page">★</span>` : ""}</strong>
+          <span class="seo-note">${h.esc(shortT(titleOf(w, c.data, x.page), 50))} · ${h.fmtInt(x.q.i)} impressions</span>
+          <span>${h.esc(why)}</span>${tag}</div>
+        <div class="acts">${act}<button class="seo-w-link" type="button" data-kq="${h.esc(x.q.q)}">See in Keywords</button></div></li>`;
+    }).join("")}</ol>
+    <p class="seo-note" style="margin:6px 0 0">Together about ${h.fmtInt(total)} more clicks a month. A rough estimate, so use it to choose what to do first.</p></div>`;
+}
+
+// The three cards together, for the Overview
+export function extrasHtml(c, a) {
+  injectCss();
+  return `${journeyHtml(c, a)}<div class="seo-ow-two">${topicsHtml(c)}${winsHtml(c)}</div>`;
+}
+
 /* ---------- styles ---------- */
 
 const CSS = `
@@ -457,6 +609,41 @@ button.seo-ow-stat:hover{border-color:#93c5fd;box-shadow:0 2px 10px rgba(37,99,2
 .seo-ow-tag{display:inline-block;margin-top:3px;padding:0 7px;border-radius:999px;font-size:11px;font-weight:600;background:#f1f5f9;color:#475569}
 .seo-ow-tag.is-green{background:#ecfdf5;color:#047857}.seo-ow-tag.is-red{background:#fef2f2;color:#b91c1c}
 .seo-ow-tag.is-blue{background:#eff6ff;color:#1d4ed8}.seo-ow-tag.is-amber{background:#fffbeb;color:#b45309}
+.seo-ow-jr{background:linear-gradient(180deg,#fff,#fbfdff)}
+.seo-ow-jrow{display:flex;align-items:stretch;gap:4px;overflow-x:auto;padding:12px 2px 2px}
+.seo-ow-js{position:relative;flex:1 1 0;min-width:130px;display:flex;flex-direction:column;gap:2px;padding:12px;border:1px solid var(--border,#e5e7eb);border-radius:12px;background:var(--card,#fff)}
+.seo-ow-js .l{font-size:12px;color:var(--text-muted,#6b7280)}
+.seo-ow-js b{font-size:20px;line-height:1.2}
+.seo-ow-js small{font-size:11.5px;line-height:1.35;color:var(--text-muted,#6b7280)}
+.seo-ow-js.is-worst{border-color:#fca5a5;background:#fff7f7;box-shadow:0 0 0 1px #fca5a5}
+.seo-ow-js.is-money{border-color:#bbf7d0;background:#f0fdf4}
+.seo-ow-js.is-money b{color:#047857}
+.seo-ow-jflag{position:absolute;top:-9px;left:10px;padding:0 7px;border-radius:999px;background:#dc2626;color:#fff;font-size:10.5px;font-weight:700;line-height:18px}
+.seo-ow-jarr{align-self:center;flex:none;color:#cbd5e1;font-size:22px;font-weight:700}
+.seo-ow-jtips{margin-top:10px;padding:10px 12px;border-radius:10px;background:#eff6ff;font-size:13px;line-height:1.45}
+.seo-ow-jtips p{margin:0}.seo-ow-jtips p+p{margin-top:6px}
+.seo-ow-two{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:16px}
+.seo-ow-two > .seo-card{min-width:0}
+.seo-ow-say2{margin:0 0 10px;font-size:13px}
+.seo-ow-tps{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:8px}
+.seo-ow-tp{display:flex;flex-direction:column;gap:3px;padding:10px 12px;border:1px solid var(--border,#e5e7eb);border-left:4px solid #94a3b8;border-radius:10px;
+  background:var(--card,#fff);font:inherit;color:inherit;text-align:left;cursor:pointer;transition:border-color .15s,box-shadow .15s}
+.seo-ow-tp:hover{box-shadow:0 2px 10px rgba(37,99,235,.08)}
+.seo-ow-tp.is-up{border-left-color:#16a34a}.seo-ow-tp.is-down{border-left-color:#dc2626}
+.seo-ow-tp .n{font-weight:600;font-size:13px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.seo-ow-tp .v{font-size:13px}
+.seo-ow-tp .v b{font-size:16px}
+.seo-ow-tpbar{display:block;height:4px;margin-top:3px;border-radius:2px;background:#eef2f7;overflow:hidden}
+.seo-ow-tpbar i{display:block;height:100%;background:#93c5fd}
+.seo-ow-wins{list-style:none;margin:0;padding:0}
+.seo-ow-wins li{display:grid;grid-template-columns:64px minmax(0,1fr) auto;gap:12px;align-items:start;padding:10px 0;border-top:1px solid var(--border,#e5e7eb);font-size:13px;line-height:1.45}
+.seo-ow-wins li:first-child{border-top:0}
+.seo-ow-wg{display:inline-flex;align-items:center;justify-content:center;padding:6px 0;border-radius:10px;background:#ecfdf5;color:#047857;font-weight:800;font-size:14px}
+.seo-ow-wins .tx{display:flex;flex-direction:column;gap:2px;min-width:0}
+.seo-ow-wins .seo-ow-tag{align-self:flex-start}
+.seo-ow-wins .acts{display:flex;flex-direction:column;align-items:flex-end;gap:6px}
+@media (max-width:1000px){.seo-ow-two{grid-template-columns:1fr}}
+@media (max-width:560px){.seo-ow-wins li{grid-template-columns:56px minmax(0,1fr)}.seo-ow-wins .acts{grid-column:2;flex-direction:row;align-items:center}}
 @media (max-width:1100px){.seo-ow-hero{grid-template-columns:1fr}}
 @media (max-width:900px){.seo-ow{grid-template-columns:1fr}}
 @media (max-width:560px){.seo-ow-todo li{grid-template-columns:28px minmax(0,1fr)}.seo-ow-todo .seo-btn{grid-column:2;justify-self:start}

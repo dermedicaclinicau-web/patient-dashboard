@@ -20,7 +20,7 @@ import { renderGbp, clearGbp, loadGbp, peekGbp, gbpTotals, gbpTabHtml } from "./
 import { renderSocial } from "./seo-social.js";
 import { renderTeamReport } from "./seo-team.js";
 import { trackSeoTime } from "./seo-activity.js";
-import { loadTasks, tasksStale, clearTasks, workHtml, moverTag } from "./seo-workcard.js";
+import { loadTasks, tasksStale, clearTasks, workHtml, moverTag, extrasHtml } from "./seo-workcard.js";
 const TABS = [
   { id: "overview", label: "Overview" },
   { id: "advisor", label: "Advisor" },
@@ -982,6 +982,11 @@ export async function mountSeo(el, opts = {}) {
     // Work and results: what was done in these dates, and what to do next
     const wk = workHtml(cx, { r, cur, prev, cmp: cmp && cmp.ok ? cmp : null, winners, losers,
       driversOk: hasDaily || (ui.preset === "28" && ui.compare === "prev") });
+    // From search to revenue, Topics up and down, Quick wins
+    const ldNow = leadsTotals(r.from, r.to);
+    const ex = extrasHtml(cx, { r, cur, prev, cmp: cmp && cmp.ok ? cmp : null, money,
+      leads: { loaded: !!peekLeads(), now: ldNow, rev: leadsRevenue(r.from, r.to),
+        was: ldNow && prev && cmp.from >= ldNow.first ? leadsTotals(cmp.from, cmp.to) : null } });
     const moveRange = !hasDaily ? "last 28 days vs the 28 before"
       : `${fmtDate(r.from, false)} – ${fmtDate(r.to)}${prev ? ` vs ${fmtDate(cmp.from, false)} – ${fmtDate(cmp.to)}` : ""}`;
 
@@ -1122,6 +1127,7 @@ export async function mountSeo(el, opts = {}) {
             .catch((e) => { console.warn("Drill-downs not loaded:", e); W = {}; if (tab === "overview") render(); }),
           `<div class="seo-card seo-empty">Loading…</div>`)) : ""}
       ${wk.card}
+      ${ex}
       ${changedHtml}
       ${priorityCardHtml(ctx(), prc)}
       <div class="seo-card">
@@ -1344,7 +1350,7 @@ export async function mountSeo(el, opts = {}) {
   /* ----- events (delegated) ----- */
 
   root.addEventListener("click", (e) => {
-    const t = e.target.closest("[data-wsfix],[data-wsedit],[data-tnum],[data-cmp2],[data-cmpcl],[data-tpick],[data-tshow],[data-tprm],[data-tquick],[data-tclear],[data-tmode],[data-drx],[data-kpi],[data-drtab],[data-drclose],[data-kq],[data-drask],[data-advpage],[data-prtoggle],[data-prf],[data-prall],[data-pview],[data-star],[data-pedit],[data-pcancel],[data-psave],[data-tab],[data-preset],[data-gran],[data-metric],[data-sort],[data-open],[data-close],[data-more],[data-reload],[data-logpage],[data-copyplan]");
+    const t = e.target.closest("[data-ktopic],[data-wsfix],[data-wsedit],[data-tnum],[data-cmp2],[data-cmpcl],[data-tpick],[data-tshow],[data-tprm],[data-tquick],[data-tclear],[data-tmode],[data-drx],[data-kpi],[data-drtab],[data-drclose],[data-kq],[data-drask],[data-advpage],[data-prtoggle],[data-prf],[data-prall],[data-pview],[data-star],[data-pedit],[data-pcancel],[data-psave],[data-tab],[data-preset],[data-gran],[data-metric],[data-sort],[data-open],[data-close],[data-more],[data-reload],[data-logpage],[data-copyplan]");
     if (!t || !root.contains(t)) return;
     const ds = t.dataset;
 
@@ -1428,6 +1434,14 @@ export async function mountSeo(el, opts = {}) {
     if (ds.kq !== undefined) {   // a search: open it in Keywords
       work.ui = work.ui || { topic: "__all", qsort: "i", qdir: -1, qfilter: "", qlimit: 100, qopen: null, ostatus: "open", otype: "all" };
       Object.assign(work.ui, { topic: "__all", qfilter: ds.kq, qopen: ds.kq, qlimit: 100 });
+      tab = "keywords";
+      history.replaceState(null, "", "#/seo/keywords");
+      render();
+      return;
+    }
+    if (ds.ktopic !== undefined) {   // a topic tile: open its searches in Keywords
+      work.ui = work.ui || { topic: "__all", qsort: "i", qdir: -1, qfilter: "", qlimit: 100, qopen: null, ostatus: "open", otype: "all" };
+      Object.assign(work.ui, { topic: ds.ktopic, qfilter: "", qopen: null, qlimit: 100 });
       tab = "keywords";
       history.replaceState(null, "", "#/seo/keywords");
       render();
