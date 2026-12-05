@@ -5,7 +5,7 @@
 import { db, auth } from "./firebase-config.js";
 import { doc, setDoc, serverTimestamp } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
 // Must be exactly the same address seo.js imports seo-work.js from, or the browser loads it twice
-import { npath, pageStory, prioritySettings, priorityOf, suggestPriority, titleOf, logPriority, pageOf } from "./seo-work.js?v=15";
+import { npath, pageStory, prioritySettings, priorityOf, suggestPriority, titleOf, logPriority, pageOf } from "./seo-work.js";
 
 const MAX = 50;   // priority pages (Site health checks them all each night)
 export const GOALS = [["top3", "Top 3", 3], ["top5", "Top 5", 5], ["page1", "Page 1", 10], ["", "No goal", null]];

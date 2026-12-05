@@ -257,8 +257,18 @@ const ADDABLE = ["email", "wait", "branch", "todo", "stop"];
 const IS_BRANCH = (s) => s.type === "branch";
 const WAIT_UNITS = [["hours", "hours", 72], ["workdays", "working days", 30], ["days", "days", 60], ["nextday", "Until 9 am the next working day", 0]];
 const DUE_DAYS = [[0, "Today"], [1, "Tomorrow"], [2, "In 2 days"], [3, "In 3 days"], [7, "In a week"]];
-const HOUR_FROM = [[7, "7 am"], [8, "8 am"], [9, "9 am"]];
-const HOUR_TO = [[17, "5 pm"], [18, "6 pm"], [19, "7 pm"]];
+// Every hour of the day: From is midnight to 11 pm, Until is 1 am to midnight
+const hourLabel = (h) => (h === 0 || h === 24 ? "Midnight" : h === 12 ? "12 pm" : h < 12 ? `${h} am` : `${h - 12} pm`);
+const HOUR_FROM = Array.from({ length: 24 }, (_, h) => [h, hourLabel(h)]);
+const HOUR_TO = Array.from({ length: 24 }, (_, i) => [i + 1, hourLabel(i + 1)]);
+const DAYS = [[1, "Mon"], [2, "Tue"], [3, "Wed"], [4, "Thu"], [5, "Fri"], [6, "Sat"], [0, "Sun"]];
+// The sending window in plain words
+const hoursText = (h) => (h.from === 0 && h.to === 24 ? "at any time of day" : `${label(HOUR_FROM, h.from)} to ${label(HOUR_TO, h.to)}`);
+const daysText = (h) => {
+  const s = h.days.join(",");
+  return s === "0,1,2,3,4,5,6" ? "every day" : s === "1,2,3,4,5" ? "Monday to Friday" : s === "1,2,3,4,5,6" ? "Monday to Saturday"
+    : DAYS.filter(([d]) => h.days.includes(d)).map(([, l]) => l).join(", ");
+};
 const OPS = {
   text: [["is", "is"], ["not", "isn't"], ["has", "contains"]],
   number: [["gt", "is more than"], ["lt", "is less than"], ["eq", "is"]],
@@ -400,6 +410,7 @@ function flowProblems(flow) {
   const out = [];
   const m = momentBy(flow.trigger.moment);
   if (!flow.name.trim()) out.push("Give it a name.");
+  if (flow.hours.from >= flow.hours.to) out.push("When emails go out: choose an Until time after the From time.");
   if (!m) { out.push("Choose what starts it."); return out; }
   const tp = rulesProblem(flow.trigger.rules, m, false);
   if (tp) out.push(`Start rules: ${tp}.`);
@@ -416,6 +427,22 @@ function flowProblems(flow) {
 
 /* ===================== Saving ===================== */
 
+// When emails go out: hours, days of the week, and clinic closed days.
+// skipClosed is what the older Apps Script reads ("not on weekends or clinic closed days"), so it's kept in step:
+// on only for Monday to Friday with closed days off. Any other choice sends every day until Apps Script reads the days.
+function withSkip(h) {
+  h.skipClosed = !!h.closed && h.days.join(",") === "1,2,3,4,5";
+  return h;
+}
+function hoursOf(h = {}) {
+  let days = Array.isArray(h.days) ? h.days.map(Number).filter((n) => Number.isInteger(n) && n >= 0 && n <= 6)
+    : h.skipClosed === false ? [0, 1, 2, 3, 4, 5, 6] : [1, 2, 3, 4, 5];
+  days = [...new Set(days)].sort();
+  if (!days.length) days = [1, 2, 3, 4, 5];
+  const closed = typeof h.closed === "boolean" ? h.closed : h.skipClosed !== false;
+  return withSkip({ from: pickNum(HOUR_FROM, h.from, 8), to: pickNum(HOUR_TO, h.to, 18), days, closed });
+}
+
 function snapshot(d = {}) {
   const t = d.trigger || {}, h = d.hours || {};
   return {
@@ -424,7 +451,7 @@ function snapshot(d = {}) {
     trigger: { moment: momentBy(t.moment) ? t.moment : "docket.waiting",
   existing: t.existing === true && !(momentBy(t.moment) || {}).event, rules: cleanRules(t.rules) },
     steps: cleanSteps(d.steps),
-    hours: { from: pickNum(HOUR_FROM, h.from, 8), to: pickNum(HOUR_TO, h.to, 18), skipClosed: h.skipClosed !== false },
+    hours: hoursOf(h),
     style: { background: EMAIL_BACKGROUNDS[0], accent: EMAIL_ACCENTS[0], width: 600, logo: true, footer: true, ...(d.style || {}) },
   };
 }
@@ -985,8 +1012,8 @@ async function mountEditor(root, id, staff) {
       <p><b>Starts:</b> ${esc(m.label)}.${esc(rules)}</p>
       ${flow.steps.length ? `<ol class="ef-story-steps">${flow.steps.map(storyStep).join("")}</ol>`
         : '<p class="ef-story-none">No cards yet. Press + under the trigger to add the first one.</p>'}
-      <p><b>Stops by itself</b> as soon as ${esc(m.finished)}. Emails go out ${esc(label(HOUR_FROM, h.from))} to ${esc(label(HOUR_TO, h.to))}
-        Perth time${h.skipClosed ? ", not on weekends or clinic closed days" : ""}.</p>
+      <p><b>Stops by itself</b> as soon as ${esc(m.finished)}. Emails go out ${esc(hoursText(h))}, ${esc(daysText(h))},
+        Perth time${h.closed ? ", not on clinic closed days" : ""}.</p>
       ${m.builtin ? `<p class="muted">${esc(m.record.charAt(0).toUpperCase() + m.record.slice(1))}s this doesn't start for still get the built-in email.</p>` : ""}
       ${probs.length ? `<p class="ef-story-warn"><b>${probs.length} thing${probs.length === 1 ? "" : "s"} to finish before it can be turned on.</b> ${esc(probs[0])}</p>`
         : status === "live" ? "" : '<p class="ef-story-ok">Ready to turn on.</p>'}`;
@@ -1237,8 +1264,12 @@ async function mountEditor(root, id, staff) {
           <label class="tb-field"><span>From</span><select class="fb-select" data-f="hours.from">${opt(HOUR_FROM, h.from)}</select></label>
           <label class="tb-field"><span>Until</span><select class="fb-select" data-f="hours.to">${opt(HOUR_TO, h.to)}</select></label>
         </div>
-        <label class="fe-check"><input type="checkbox" data-f="hours.skipClosed"${h.skipClosed ? " checked" : ""} /> Not on weekends or clinic closed days</label>
-        <small class="muted">Perth time. One that comes due outside these hours goes out at the next start.</small>
+        <div class="tb-field"><span>On these days</span>
+          <div style="display:flex;flex-wrap:wrap;gap:4px 14px">${DAYS.map(([d, l]) => `<label class="fe-check"><input type="checkbox" data-day="${d}"${
+            h.days.includes(d) ? " checked" : ""} /> ${l}</label>`).join("")}</div></div>
+        <label class="fe-check"><input type="checkbox" data-f="hours.closed"${h.closed ? " checked" : ""} /> Not on clinic closed days</label>
+        <small class="muted">Perth time. Midnight to midnight means any time of day. One that comes due outside these hours or days
+          goes out at the next allowed time. Changing these also moves any already waiting, within 5 minutes.</small>
       </section>
       <section class="ef-sec"><h4>Email design</h4>
         <div class="tb-field"><span>Background</span>${sw("background", EMAIL_BACKGROUNDS)}</div>
@@ -1411,6 +1442,7 @@ async function mountEditor(root, id, staff) {
     if (path === "name" || path === "description") { flow[path] = v; return; }
     const [a, b] = path.split(".");
     flow[a][b] = ["hours.from", "hours.to"].includes(path) ? Number(v) : v;
+    if (a === "hours") withSkip(flow.hours);
   }
 
   side.addEventListener("focusin", (e) => { if (e.target.matches("[data-tokens]")) lastText = e.target; });
@@ -1437,6 +1469,15 @@ async function mountEditor(root, id, staff) {
     }
     if (d.style !== undefined) {
       flow.style[d.style] = el.type === "checkbox" ? el.checked : el.value;
+      changed();
+      return;
+    }
+    if (d.day !== undefined) {   // a day of the week ticked or unticked
+      const set = new Set(flow.hours.days);
+      if (el.checked) set.add(Number(d.day)); else set.delete(Number(d.day));
+      if (!set.size) { el.checked = true; showToast("Choose at least one day."); return; }
+      flow.hours.days = [...set].sort();
+      withSkip(flow.hours);
       changed();
       return;
     }
@@ -1486,6 +1527,8 @@ async function mountEditor(root, id, staff) {
     if (e.target.closest('[data-act="runs-refresh"]')) { runs = null; renderRuns(); return; }
     const sr = e.target.closest("[data-stoprun]");
     if (sr) { stopRun(sr); return; }
+    const sn = e.target.closest("[data-sendnow]");
+    if (sn) { sendNow(sn); return; }
 
     const ra = e.target.closest('[data-act="rule-add"]');
     if (ra) {
@@ -1591,7 +1634,9 @@ async function mountEditor(root, id, staff) {
       <small>${esc([`Started ${when(Date.parse(r.startedAt || "")) || ""}`, `${Number(r.sent) || 0} sent`].join(" · "))}</small>
       ${next ? `<small>${esc(next)}</small>` : ""}
       ${r.reason && r.status !== "active" ? `<small>${esc(r.reason)}</small>` : ""}
-      ${r.status === "active" ? `<div class="ef-run-acts"><button type="button" class="lh-btn is-quiet" data-stoprun="${esc(r.id)}">Stop for this one</button></div>` : ""}
+      ${r.status === "active" ? `<div class="ef-run-acts">
+        <button type="button" class="lh-btn" data-sendnow="${esc(r.id)}">Send now</button>
+        <button type="button" class="lh-btn is-quiet" data-stoprun="${esc(r.id)}">Stop for this one</button></div>` : ""}
     </div>`;
   }
   function renderRuns() {
@@ -1627,6 +1672,38 @@ async function mountEditor(root, id, staff) {
     } catch (ex) {
       console.error("Stop failed:", ex);
       showToast(ex && ex.code === "NOT_ACTIVE" ? "It has already finished." : "Couldn't stop it. Try again.");
+      if (btn.isConnected) btn.disabled = false;
+    }
+  }
+
+  /* ---------- Send now: the next card goes straight away, whatever the hours ---------- */
+  const NOW_ERR = {
+    QUOTA: "The clinic's email limit for today is nearly used up. Try again tomorrow.",
+    NOT_FOUND: "That one isn't there any more. Press Refresh.",
+    FORBIDDEN: "Only Admins can do this.",
+    UNAUTHORIZED: "Your login has timed out. Log out and back in, then try again.",
+  };
+  async function sendNow(btn) {
+    const run = (runs || []).find((x) => x.id === btn.dataset.sendnow);
+    if (!(await confirmDialog({
+      title: "Send it now?",
+      message: `The next card for “${(run && run.title) || "this one"}” runs now, whatever the sending hours, and any wait it's in is skipped. Cards after it carry on as normal.`
+        + (run && run.mode === "test" ? "\n\nIt started while testing, so the email comes to you, marked [Test]." : ""),
+      confirmLabel: "Send now", tone: "info",
+    }))) return;
+    btn.disabled = true;
+    try {
+      const r = await callApi({ action: "systemEmail", op: "sendNow", runId: btn.dataset.sendnow });
+      if (!r || r.ok === false) throw Object.assign(new Error("Not sent"), { code: r && r.error });
+      if (r.problem) showToast(r.problem);
+      else if (r.status === "failed") showToast(`It couldn't send: ${r.reason || "check Apps Script → Executions."}`);
+      else if (r.sent) showToast(r.status === "done" ? "Sent. That was the last card." : "Sent.");
+      else showToast(r.status === "done" ? "Finished: there was nothing more to send." : "Moved on to the next card.");
+      runs = null;
+      renderRuns();
+    } catch (ex) {
+      console.error("Send now failed:", ex);
+      showToast(NOW_ERR[ex && ex.code] || "Couldn't send it. Try again.");
       if (btn.isConnected) btn.disabled = false;
     }
   }

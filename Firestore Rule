@@ -1737,6 +1737,12 @@ match /inv_count_drafts/{id} {
         && (isAdmin() || !request.resource.data.keys().hasAny(['keyPages', 'priorityInfo', 'tasksPerDay', 'tasks']));
       allow update: if can('seo.manage') && id == 'main'
         && (isAdmin() || !request.resource.data.diff(resource.data).affectedKeys().hasAny(['keyPages', 'priorityInfo', 'tasksPerDay', 'tasks', 'clusters', 'clusterDismissed']));
+      // Site health → Pages not to check: SEO settings access, stamped with who saved it
+      allow create, update: if can('seo.manage') && id == 'healthskip'
+        && request.resource.data.keys().hasOnly(['json', 'count', 'updatedAt', 'by', 'byName'])
+        && request.resource.data.json is string && request.resource.data.json.size() <= 100000
+        && request.resource.data.count is int && request.resource.data.count <= 300
+        && request.resource.data.by == request.auth.uid;
       allow delete: if false;
     }
 
