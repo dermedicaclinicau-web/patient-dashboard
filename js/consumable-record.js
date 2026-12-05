@@ -2,12 +2,13 @@
 // 1 Where are you? · 2 Take a photo of exactly what you're taking · 3 Is this right? · 4 Saved.
 // The AI finds the products; staff check them against the product photos, then it comes off that room's stock
 // (the Main shelf when the room has none). A product already on a treatment record today is only logged, unless staff say it's extra.
+// A machine consumable (e.g. an Ultraformer cartridge) is fitted to its machine when it's saved: one spare comes off stock
+// (the machine's own first, then the Main shelf, oldest expiry first) and the one on the machine is marked finished. Nothing to choose.
 import {
   getPlaces, orderedPlaces, listProducts, isKitProduct, isMachineProduct, isSharedProduct,
   recordRoomUse, roomUseContext, getMyLastPlace, setMyLastPlace, plural, unitPlural, catLabel,
-  listAllLots, listOpenContainers, openContainer, machineLeft, expiryState, fefo, batchName,
+  listAllLots, listOpenContainers, openContainer, finishContainer, expiryState, fefo, batchName,
 } from "./inventory-api.js";
-import { chooseVialDialog } from "./consumables-field.js";
 import { preparePhoto, readConsumables, uploadUsePhoto } from "./scanner-api.js";
 import { showToast } from "./utils.js";
 
@@ -30,35 +31,32 @@ const thumbOf = (p) => (p && p.photos && p.photos[0]
 const BOXY = /\b(box|boxes|pack|packs|packet|packets|carton|cartons|bag|bags|case)\b/i;
 const per = (p) => Math.max(1, parseInt(p && p.packSize, 10) || 1);
 const fmt = (n) => String(+Number(n || 0).toFixed(2));
+const isMc = (p) => !!p && isMachineProduct(p);
 
 export function mountConsumableRecord(el, { staff, onExit = null } = {}) {
   if (!el) return;
   injectStyles();
   const st = { step: "place", places: [], products: [], place: null, last: "", photo: null, base64: "", photoUrl: "",
     items: [], ctx: new Map(), busy: false, err: "", saved: [], big: false,
-    machines: [], fit: null };   // machine consumables (e.g. Ultraformer cartridges), and what's fitted / spare
+    fit: null };   // machine consumables: spares and what's fitted, read when one is in the list
   const prodOf = (id) => st.products.find((p) => p.id === id) || null;
   const placeOf = (id) => st.places.find((x) => x.id === id) || null;
   const units = (it, p) => (it.mode === "box" ? it.n * per(p) : it.n);
 
-  /* ---------- Machine consumables: fit a new one (lines are recorded on the treatment record) ---------- */
-  // The chosen device's consumables, or those of any device in the chosen room
-  const machineProds = () => (!st.place ? [] : st.machines.filter((p) => p.machine === st.place.id
-    || (placeOf(p.machine) && placeOf(p.machine).room === st.place.id)));
+  /* ---------- Machine consumables: fitted when saved (lines are recorded on the treatment record) ---------- */
   const machineName = (p) => (placeOf(p.machine) || {}).name || "the machine";
-  // What's left on the one fitted, and the spares that could be fitted next (the machine's own first, never expired)
+  // The ones fitted now, what's left on them, and the spares that could be fitted (the machine's own first, never expired)
   function fitInfo(p) {
     const f = st.fit || { lots: [], open: [] };
-    const left = Math.round(f.open.filter((c) => c.productId === p.id && c.kind === "machine" && c.place === p.machine)
-      .reduce((a, c) => a + Math.max(0, (c.size || p.dosePer) - (Number(c.used) || 0)), 0) * 100) / 100;
+    const fitted = f.open.filter((c) => c.productId === p.id && c.kind === "machine" && c.place === p.machine);
+    const left = Math.round(fitted.reduce((a, c) => a + Math.max(0, (c.size || p.dosePer) - (Number(c.used) || 0)), 0) * 100) / 100;
     const lots = f.lots.filter((x) => x.productId === p.id && x.loc === "shelf" && x.qty > 0
         && (!x.place || x.place === p.machine) && expiryState(x.expiry) !== "expired")
-      .map((x) => ({ ...x, where: x.place ? machineName(p) : "Main shelf" }))
+      .map((x) => ({ ...x, where: x.place ? machineName(p) : "the Main shelf" }))
       .sort((a, b) => Number(b.place === p.machine) - Number(a.place === p.machine) || fefo(a, b));
-    return { left, lots };
+    return { fitted, left, lots };
   }
   async function loadFit() {
-    if (!machineProds().length) return;
     try {
       const [lots, open] = await Promise.all([listAllLots(), listOpenContainers()]);
       st.fit = { lots, open };
@@ -66,28 +64,31 @@ export function mountConsumableRecord(el, { staff, onExit = null } = {}) {
       console.warn("Machine stock not loaded:", err);
       st.fit = { lots: [], open: [], failed: true };
     }
-    if (el.isConnected && st.step === "photo") draw();
   }
-  function fitHtml() {
-    const list = machineProds();
-    if (!list.length) return "";
-    return `<div class="cr-fit"><h3 class="cr-h">Changing a cartridge?</h3>${list.map((p) => {
-      let sub = "Checking what's fitted…", low = false;
-      if (st.fit && st.fit.failed) sub = "Couldn't check what's fitted";
-      else if (st.fit) {
-        const f = fitInfo(p);
-        const m = machineLeft(p, f.left);
-        low = !!m.low;
-        sub = f.left > 0
-          ? `${fmt(f.left)} ${p.doseUnit} left on the one fitted${m.treatments !== null ? ` · about ${plural(m.treatments, "treatment")}` : ""}`
-          : "Nothing fitted";
-      }
-      return `<div class="cr-fit-row"><span class="cr-ph sm">${thumbOf(p)}</span>
-        <span class="cr-fit-t"><strong>${esc(p.name)}</strong><small${low ? ' class="is-low"' : ""}>${esc(machineName(p))} · ${esc(sub)}</small></span>
-        <button type="button" class="cr-btn is-pri" data-fit="${esc(p.id)}"${st.busy ? " disabled" : ""}>Fit new</button></div>`;
-    }).join("")}
-      <p class="cr-fit-note">Only when you put a new one on the machine. The lines used are recorded on the treatment record.</p></div>`;
+  const hasMc = () => st.items.some((it) => isMc(prodOf(it.productId)));
+  async function ensureFit() { if (hasMc() && (!st.fit || st.fit.failed)) await loadFit(); }
+
+  // Fits one: off stock and onto the machine, then the one that was on it is marked finished
+  async function fitOne(p) {
+    await loadFit();   // fresh: a spare may have been used, or one fitted, since the list was shown
+    if (st.fit.failed) throw new Error("couldn't check the machine. Try again");
+    const f = fitInfo(p);
+    const lot = f.lots[0];
+    if (!lot) throw new Error(`none in stock on ${machineName(p)} or the Main shelf`);
+    await openContainer(p, lot, staff);
+    let replaced = 0;
+    for (const c of f.fitted) {
+      const left = Math.max(0, (c.size || p.dosePer) - (Number(c.used) || 0));
+      try {
+        await finishContainer(c, left > 0.05
+          ? { reason: "Other", note: `Replaced with a new one: ${fmt(left)} ${p.doseUnit} were left on it` }
+          : { reason: "Empty" }, staff);
+        replaced++;
+      } catch (ex) { console.warn("The old one wasn't marked finished:", ex); }
+    }
+    return { lot, replaced };
   }
+
   // A product found in the photo, or added by hand. Boxes when the photo shows a box; single items otherwise.
   const newItem = (productId, n = 1, text = "", conf = 1, fromPhoto = false) => {
     const p = prodOf(productId);
@@ -96,13 +97,19 @@ export function mountConsumableRecord(el, { staff, onExit = null } = {}) {
   };
 
   async function ensureCtx() {
-    const need = [...new Set(st.items.map((it) => it.productId).filter((id) => id && !st.ctx.has(id)))];
+    const need = [...new Set(st.items.map((it) => it.productId)
+      .filter((id) => id && !st.ctx.has(id) && !isMc(prodOf(id))))];
     if (need.length) {
       const m = await roomUseContext(st.place.id, need).catch((err) => { console.warn("Room stock not loaded:", err); return new Map(); });
       m.forEach((v, k) => st.ctx.set(k, v));
     }
-    // Already on a treatment record today: only logged, unless staff say it's extra
-    st.items.forEach((it) => { if (it.deduct === null && it.productId) { const c = st.ctx.get(it.productId); it.deduct = !(c && c.treated); } });
+    st.items.forEach((it) => {
+      const p = prodOf(it.productId);
+      if (isMc(p)) { Object.assign(it, { n: 1, mode: "each", deduct: true }); return; }   // one fitted at a time
+      // Already on a treatment record today: only logged, unless staff say it's extra
+      if (it.deduct === null && it.productId) { const c = st.ctx.get(it.productId); it.deduct = !(c && c.treated); }
+    });
+    await ensureFit();
   }
 
   /* ---------- Screens ---------- */
@@ -129,7 +136,6 @@ export function mountConsumableRecord(el, { staff, onExit = null } = {}) {
 
   function photoHtml() {
     return `${head("Take a photo", `In <strong>${esc(st.place.name)}</strong>`, "place")}
-      ${fitHtml()}
       <div class="cr-guide">
         <span class="cr-guide-ic">${ic(IC.camera)}</span>
         <ol>
@@ -151,6 +157,30 @@ export function mountConsumableRecord(el, { staff, onExit = null } = {}) {
       <p class="cr-wait"><span class="cr-spin" aria-hidden="true"></span>Reading the labels. This takes a few seconds.</p>`;
   }
 
+  const itemActs = (i) => `<div class="cr-item-acts"><button type="button" class="cr-link" data-pick="${i}">Not this? Change</button>
+      <button type="button" class="cr-link is-quiet" data-rm="${i}">Remove</button></div>`;
+
+  // A cartridge: what happens when it's saved
+  function machineItemHtml(it, i, p) {
+    const f = st.fit && !st.fit.failed ? fitInfo(p) : null;
+    const lot = f ? f.lots[0] : null;
+    const none = !!f && !lot;
+    const line = !st.fit ? "Checking the machine…"
+      : !f ? "Couldn't check the machine. It's checked again when you save."
+      : lot ? `Fitted to ${machineName(p)} when you save · from ${lot.where}${lot.batch ? ` (${batchName(p)} ${lot.batch})` : ""}` : "";
+    const old = f && f.left > 0 ? `The one on it now (${fmt(f.left)} ${p.doseUnit} left) is marked finished.` : "";
+    return `<div class="cr-item${none ? " is-unknown" : ""}">
+      <span class="cr-ph">${thumbOf(p)}</span>
+      <div class="cr-item-main">
+        <strong>${esc(p.name)}</strong>
+        <small>${esc([p.brand, `1 ${p.stockUnit}`].filter(Boolean).join(" · "))}</small>
+        ${none ? `<span class="cr-tag">None in stock on ${esc(machineName(p))} or the Main shelf, so it can't be fitted</span>`
+          : `<small class="cr-eq">${esc(line)}</small>`}
+        ${old ? `<small>${esc(old)}</small>` : ""}
+        ${itemActs(i)}
+      </div></div>`;
+  }
+
   function itemHtml(it, i) {
     const p = prodOf(it.productId);
     if (!p) {
@@ -159,6 +189,7 @@ export function mountConsumableRecord(el, { staff, onExit = null } = {}) {
           <div class="cr-item-acts"><button type="button" class="cr-btn is-pri" data-pick="${i}">Choose the product</button>
             <button type="button" class="cr-btn" data-rm="${i}">Remove</button></div></div></div>`;
     }
+    if (isMc(p)) return machineItemHtml(it, i, p);
     const c = st.ctx.get(p.id);
     const u = p.stockUnit, ou = p.orderUnit || "box", boxed = per(p) > 1;
     const total = units(it, p);
@@ -185,8 +216,7 @@ export function mountConsumableRecord(el, { staff, onExit = null } = {}) {
         </div>
         ${boxed && it.mode === "box" ? `<small class="cr-eq">= ${esc(plural(total, u))}</small>` : ""}
         ${warn}
-        <div class="cr-item-acts"><button type="button" class="cr-link" data-pick="${i}">Not this? Change</button>
-          <button type="button" class="cr-link is-quiet" data-rm="${i}">Remove</button></div>
+        ${itemActs(i)}
       </div></div>`;
   }
 
@@ -223,9 +253,9 @@ export function mountConsumableRecord(el, { staff, onExit = null } = {}) {
     try {
       const [places, products, last] = await Promise.all([getPlaces(), listProducts(), getMyLastPlace().catch(() => "")]);
       st.places = orderedPlaces(places.filter((x) => x.active && (x.kind === "room" || x.kind === "machine")));
-      // Kits, machine consumables and shared containers have their own records
-      st.products = products.filter((p) => p.active && !isKitProduct(p) && !isMachineProduct(p) && !isSharedProduct(p));
-      st.machines = products.filter((p) => p.active && isMachineProduct(p) && p.machine);
+      // Kits and shared containers have their own records. Machine consumables are fitted when saved.
+      st.products = products.filter((p) => p.active && !isKitProduct(p) && !isSharedProduct(p)
+        && (!isMachineProduct(p) || p.machine));
       st.last = last;
     } catch (err) {
       console.error("Record usage didn't load:", err);
@@ -300,43 +330,6 @@ export function mountConsumableRecord(el, { staff, onExit = null } = {}) {
     });
   }
 
-  /* ---------- Fit a new one on the machine ---------- */
-  async function fitNew(id) {
-    const p = st.machines.find((x) => x.id === id);
-    if (!p || st.busy) return;
-    st.err = "";
-    await loadFit();   // the latest spares and what's fitted
-    if (!el.isConnected) return;
-    const f = fitInfo(p);
-    if (!f.lots.length) {
-      st.err = `There's no spare ${p.name} on ${machineName(p)} or the Main shelf. Ask the ordering team for more.`;
-      draw();
-      return;
-    }
-    const lot = await chooseVialDialog(p, f.lots, { where: `${machineName(p)} or the Main shelf`, openLeft: f.left, verb: "Fit" });
-    if (!lot || !el.isConnected) return;
-    st.busy = true;
-    draw();
-    try {
-      await openContainer(p, lot, staff);
-    } catch (ex) {
-      console.error("Fit new failed:", ex);
-      st.busy = false;
-      st.err = ex && ex.code === "permission-denied"
-        ? "Couldn't fit it: no access. Ask an Admin to check the stock rules."
-        : ex && ex.message && !ex.code ? ex.message : "Couldn't fit it. Try again.";
-      draw();
-      return;
-    }
-    st.busy = false;
-    setMyLastPlace(st.place.id).catch(() => {});
-    st.last = st.place.id;
-    st.saved = [{ p, qty: 1, unit: p.stockUnit,
-      note: `Fitted to ${machineName(p)}${lot.batch ? ` · ${batchName(p)} ${lot.batch}` : ""} · ${fmt(p.dosePer)} ${p.doseUnit} ready` }];
-    st.step = "done";
-    draw();
-  }
-
   /* ---------- Saving ---------- */
   async function save() {
     const ready = st.items.filter((it) => prodOf(it.productId) && it.n > 0);
@@ -345,13 +338,26 @@ export function mountConsumableRecord(el, { staff, onExit = null } = {}) {
     st.err = "";
     draw();
     let photo = null;
-    if (st.photo) {
+    if (st.photo && ready.some((it) => !isMc(prodOf(it.productId)))) {
       try { photo = await uploadUsePhoto(st.photo); }
       catch (ex) { console.warn("Usage photo not saved:", ex); }   // the usage is still saved
     }
     const saved = [], failed = [];
+    const fail = (p, ex) => failed.push(`${p.name}: ${ex && ex.code === "permission-denied" ? "no access" : (ex && ex.message) || "couldn't save"}`);
     for (const it of ready) {
       const p = prodOf(it.productId);
+      if (isMc(p)) {
+        try {
+          const r = await fitOne(p);
+          saved.push({ p, qty: 1, unit: p.stockUnit, note: [`Fitted to ${machineName(p)}`,
+            r.lot.batch ? `${batchName(p)} ${r.lot.batch}` : "", `${fmt(p.dosePer)} ${p.doseUnit} ready`,
+            r.replaced ? "the old one is marked finished" : ""].filter(Boolean).join(" · ") });
+        } catch (ex) {
+          console.error("Not fitted:", p.name, ex);
+          fail(p, ex);
+        }
+        continue;
+      }
       const c = st.ctx.get(p.id) || {};
       const qty = units(it, p);
       try {
@@ -364,7 +370,7 @@ export function mountConsumableRecord(el, { staff, onExit = null } = {}) {
         saved.push({ p, qty, unit: p.stockUnit, note });
       } catch (ex) {
         console.error("Room usage not saved:", p.name, ex);
-        failed.push(`${p.name}: ${ex && ex.code === "permission-denied" ? "no access" : (ex && ex.message) || "couldn't save"}`);
+        fail(p, ex);
       }
     }
     st.busy = false;
@@ -379,7 +385,7 @@ export function mountConsumableRecord(el, { staff, onExit = null } = {}) {
 
   const freshPhoto = () => {
     if (st.photoUrl) URL.revokeObjectURL(st.photoUrl);
-    Object.assign(st, { photo: null, base64: "", photoUrl: "", items: [], err: "", big: false });
+    Object.assign(st, { photo: null, base64: "", photoUrl: "", items: [], err: "", big: false, fit: null });
   };
 
   /* ---------- Taps ---------- */
@@ -391,14 +397,10 @@ export function mountConsumableRecord(el, { staff, onExit = null } = {}) {
       if (!st.place || st.place.id !== x.id) st.ctx = new Map();
       st.place = x;
       freshPhoto();
-      st.fit = null;
       st.step = "photo";
       draw();
-      loadFit();
       return;
     }
-    const ft = e.target.closest("[data-fit]");
-    if (ft) { fitNew(ft.dataset.fit); return; }
     const sp = e.target.closest("[data-step]");
     if (sp) {
       const it = st.items[Number(sp.dataset.step)];
@@ -430,7 +432,7 @@ export function mountConsumableRecord(el, { staff, onExit = null } = {}) {
     const act = b.dataset.cr;
     if (act === "exit" && onExit) { freshPhoto(); onExit(); }
     else if (act === "place") { freshPhoto(); st.step = "place"; draw(); }
-    else if (act === "photo" || act === "more") { freshPhoto(); st.fit = null; st.step = "photo"; draw(); loadFit(); }
+    else if (act === "photo" || act === "more") { freshPhoto(); st.step = "photo"; draw(); }
     else if (act === "manual") { freshPhoto(); st.step = "confirm"; draw(); }
     else if (act === "big") { st.big = !st.big; draw(); }
     else if (act === "add") {

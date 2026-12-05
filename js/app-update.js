@@ -1,0 +1,136 @@
+// Keeps every open portal page, and the Dermedica Scan app, on the latest version.
+// Every few minutes it asks the website whether any of this page's own files (its scripts, styles and the page itself)
+// have changed since this device loaded them. If they have:
+//  · the Scanner on its camera screen, with nothing being read or saved, updates by itself
+//  · everywhere else, a bar offers "Update now" (or "Later": it asks again in 30 minutes)
+// Updating downloads the new files first, then reloads, so nobody ends up on a mix of old and new.
+// Nothing to remember when pushing: no version number.
+
+const CHECK_EVERY = 5 * 60000;    // how often it asks the website
+const FIRST_CHECK = 20000;        // the first time, once the page has loaded
+const SNOOZE = 30 * 60000;        // "Later"
+const AT_ONCE = 6;                // files asked about at the same time
+const LAST_KEY = "dm.updateSig";  // the change behind the last update, so a mix-up can never reload over and over
+
+const running = new Map();        // file → the version this page is running
+let lastCheck = 0, checking = false, ready = false, readySig = "", snoozeUntil = 0, bar = null, updating = false;
+
+try { performance.setResourceTimingBufferSize(1000); } catch { /* older browsers */ }
+
+const pagePath = () => location.origin + location.pathname;
+// This site's own scripts and styles this page has loaded (Firebase and other sites are left out)
+function ownFiles() {
+  const out = new Set([pagePath()]);
+  performance.getEntriesByType("resource").forEach((e) => {
+    try {
+      const u = new URL(e.name);
+      if (u.origin === location.origin && /\.(m?js|css)$/i.test(u.pathname)) out.add(u.origin + u.pathname);
+    } catch { /* not a web address */ }
+  });
+  return [...out];
+}
+const stampOf = (r) => (r && r.ok ? r.headers.get("etag") || r.headers.get("last-modified") || "" : "");
+async function inBatches(list, fn) {
+  for (let i = 0; i < list.length; i += AT_ONCE) await Promise.all(list.slice(i, i + AT_ONCE).map(fn));
+}
+
+// The version this page loaded: read from the browser's own copy, so nothing is downloaded
+async function loadedStamp(url) {
+  if (!running.has(url)) {
+    const r = await fetch(url, { cache: "force-cache" }).catch(() => null);
+    running.set(url, stampOf(r));
+    if (r && r.body) r.body.cancel().catch(() => {});
+  }
+  return running.get(url);
+}
+
+async function check() {
+  if (ready || checking || updating || !navigator.onLine) return;
+  checking = true;
+  lastCheck = Date.now();
+  const changed = [];
+  try {
+    await inBatches(ownFiles(), async (url) => {
+      const was = await loadedStamp(url);
+      if (!was) return;
+      const r = await fetch(url, { method: "HEAD", cache: "no-store" }).catch(() => null);
+      const now = stampOf(r);
+      if (now && now !== was) changed.push(`${url} ${now}`);
+    });
+  } finally {
+    checking = false;
+  }
+  if (!changed.length) return;
+  const sig = changed.sort().join("\n");
+  let last = "";
+  try { last = localStorage.getItem(LAST_KEY) || ""; } catch { /* private mode */ }
+  if (sig === last) { console.warn("Portal update: same change as the last update, not offered again", changed); return; }
+  ready = true;
+  readySig = sig;
+  console.log(`Portal update ready: ${changed.length} file(s) changed`);
+  offer();
+}
+
+// The Scanner on its camera screen, with nothing being read or saved, no docket pages waiting and no window open
+async function scannerIdle() {
+  const page = document.querySelector(".page.scan");
+  if (!page || !page.classList.contains("is-cam") || document.querySelector("dialog[open]")) return false;
+  if (page.querySelector(".scan-pageback")) return false;
+  try {
+    const { queueState } = await import("./scanner-queue.js");
+    return queueState().busy === 0;
+  } catch { return false; }
+}
+
+async function offer() {
+  if (!ready || updating) return;
+  if (await scannerIdle()) { update(); return; }
+  if (Date.now() >= snoozeUntil) showBar();
+}
+
+async function update(btn) {
+  if (updating) return;
+  updating = true;
+  if (btn) { btn.disabled = true; btn.textContent = "Updating…"; }
+  try { localStorage.setItem(LAST_KEY, readySig); } catch { /* private mode */ }
+  // The new files go into the browser's copy first, so the reload uses them
+  await inBatches(ownFiles(), (url) => fetch(url, { cache: "reload" }).then((r) => r.arrayBuffer()).catch(() => {}));
+  location.reload();
+}
+
+const BTN = "border:0;border-radius:8px;padding:8px 12px;font:600 14px system-ui,-apple-system,sans-serif;cursor:pointer;";
+function showBar() {
+  if (bar) return;
+  bar = document.createElement("div");
+  bar.setAttribute("role", "status");
+  bar.style.cssText = "position:fixed;left:50%;transform:translateX(-50%);top:calc(env(safe-area-inset-top, 0px) + 10px);"
+    + "z-index:2147483000;display:flex;align-items:center;gap:10px;flex-wrap:wrap;padding:10px 12px 10px 16px;border-radius:12px;"
+    + "background:#1f2937;color:#fff;font:500 14px/1.35 system-ui,-apple-system,sans-serif;"
+    + "box-shadow:0 6px 24px rgba(0,0,0,.25);max-width:calc(100vw - 24px);";
+  bar.innerHTML = `<span><strong>A new version of the portal is ready.</strong><br>
+      <small style="opacity:.8">Save what you're working on first.</small></span>
+    <button type="button" data-u="go" style="${BTN}background:#fff;color:#1f2937">Update now</button>
+    <button type="button" data-u="later" style="${BTN}background:transparent;color:#fff">Later</button>`;
+  bar.addEventListener("click", (e) => {
+    const b = e.target.closest("[data-u]");
+    if (!b) return;
+    if (b.dataset.u === "go") { update(b); return; }
+    bar.remove();
+    bar = null;
+    snoozeUntil = Date.now() + SNOOZE;
+  });
+  document.body.appendChild(bar);
+}
+
+setTimeout(check, FIRST_CHECK);
+setInterval(() => {
+  if (ready) offer();                                         // the Scanner may have gone idle, or "Later" has passed
+  else if (Date.now() - lastCheck >= CHECK_EVERY) check();
+}, 30000);
+document.addEventListener("visibilitychange", () => {        // an iPad woken up, or a tab switched back to
+  if (document.hidden) return;
+  if (ready) offer();
+  else if (Date.now() - lastCheck >= 60000) check();
+});
+window.addEventListener("online", () => { if (!ready) check(); });
+window.dmCheckUpdate = () => { lastCheck = 0; return check(); };   // for testing from the console

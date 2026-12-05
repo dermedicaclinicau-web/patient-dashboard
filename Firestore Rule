@@ -300,12 +300,14 @@ service cloud.firestore {
         && request.resource.data.stock.shelf == 0 && request.resource.data.stock.jt == 0;
       allow update: if (invManage() && !request.resource.data.diff(resource.data).affectedKeys().hasAny(['stock', 'stockAt']))
         || ((invSell() || invReport() || invRefund()) && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['stock', 'stockAt']));
-      // Checkout to room or device: anyone on staff can lower the Shelf total, nothing else
+      // Checkout to room or device: anyone on staff can lower the Shelf total, nothing else.
+      // Older products may have no JT storage (or Shelf) figure saved yet: a missing one counts as 0.
       allow update: if isStaff()
         && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['stock', 'stockAt'])
-        && request.resource.data.stock.diff(resource.data.stock).affectedKeys().hasOnly(['shelf'])
+        && request.resource.data.stock.keys().hasOnly(['shelf', 'jt'])
         && request.resource.data.stock.shelf is number
-        && request.resource.data.stock.shelf <= resource.data.stock.shelf;
+        && request.resource.data.stock.shelf <= resource.data.get('stock', {}).get('shelf', 0)
+        && request.resource.data.stock.get('jt', 0) == resource.data.get('stock', {}).get('jt', 0);
       allow delete: if false;
     }
 
@@ -338,7 +340,7 @@ service cloud.firestore {
           || (invSell() && request.resource.data.type == 'sale')
           || (invRefund() && request.resource.data.type == 'return')
           // Checkout to room or device: anyone on staff
-          || (isStaff() && request.resource.data.type == 'room-use')
+          || (isStaff() && request.resource.data.type in ['room-use', 'machine-fit'])
           // Marking an opened container finished (missing at the count, or empty). No stock changes.
           || (isStaff() && request.resource.data.type == 'shared-finish'));
       allow update, delete: if false;
