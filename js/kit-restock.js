@@ -10,7 +10,7 @@ import { takeFromShelfDialog, borrowDialog, jtReleaseDialog } from "./inventory-
 import { restockDialog, chooseVialDialog } from "./consumables-field.js";
 import { isInjector, isAdmin, can } from "./perms.js";
 import { showToast } from "./utils.js";
-import { loadKitLowLevels, kitLowVials } from "./kit-admin.js";
+import { loadKitLowLevels, kitLowUnits } from "./kit-admin.js";
 
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 const fmt = (n) => String(+Number(n || 0).toFixed(1));
@@ -109,9 +109,9 @@ export function mountKitRestock(el, { staff, bare = false, onChange = null } = {
     const sealed = ks.reduce((a, k) => a + k.sealed, 0);
     const opened = ks.filter((k) => k.open > 0).sort((a, b) => (a.expiry || "9").localeCompare(b.expiry || "9"))[0] || null;
     // Running low: below this injector's level (Inventory → Kits → Set an injector's kit; usually 1 vial). 0 = never low.
-    const lowAt = kitLowVials(levels, me, p.id) * p.dosePer;
+    const lowAt = kitLowUnits(levels, me, p);
     const tone = total <= 0 ? "empty" : lowAt > 0 && total < lowAt ? "low" : "ok";
-    const pct = Math.max(total > 0 ? 4 : 0, Math.min(100, Math.round((total / Math.max(1, lowAt || p.dosePer)) * 100)));
+    const pct = Math.max(total > 0 ? 4 : 0, Math.min(100, Math.round((total / Math.max(1, p.dosePer)) * 100)));
     const pending = rels.find((r) => r.productId === p.id && r.requestedByUid === me && r.status === "pending");
     const unit = p.stockUnit;
     const exp = opened ? expiryState(opened.expiry) : "";

@@ -3,47 +3,52 @@ import { escapeHtml as esc, showToast } from "./utils.js";
 import { db } from "./firebase-config.js";
 import { doc, getDoc, setDoc, deleteField } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
 
-// Kit running low at: inv_settings/kit_low → { levels: { "<uid>__<productId>": vials } }.
-// Missing = the usual 1 vial, 0 = not watched. Apps Script reads the same document for the "Kit running low" email.
+// Kit running low at: inv_settings/kit_low → { units: { "<uid>__<productId>": units } }.
+// An injector's kit is running low when it has fewer units left than this (e.g. 20 units).
+// Missing = one full vial's worth (e.g. 100 units), 0 = not watched. Apps Script reads the same document for the email.
 const LOW_DOC = () => doc(db, "inv_settings", "kit_low");
-const many = (u) => (/(s|x|ch|sh)$/i.test(u || "") ? `${u}es` : `${u || "unit"}s`);
+const MAX_LOW = 2000;
+const uName = (p) => (p && p.doseUnit) || "units";
 
 export async function loadKitLowLevels() {
   const s = await getDoc(LOW_DOC());
-  return (s.exists() && s.data().levels) || {};
+  return (s.exists() && s.data().units) || {};
 }
 
-export function kitLowVials(levels, uid, productId) {
-  const v = levels && levels[`${uid}__${productId}`];
-  const n = v === undefined || v === null || v === "" ? 1 : Number(v);
-  return Number.isFinite(n) && n >= 0 ? n : 1;
+// One injector's level for one product, in units
+export function kitLowUnits(levels, uid, p) {
+  const fallback = Number(p && p.dosePer) || 0;
+  const v = levels && p ? levels[`${uid}__${p.id}`] : undefined;
+  if (v === undefined || v === null || v === "") return fallback;
+  const n = Number(v);
+  return Number.isFinite(n) && n >= 0 ? n : fallback;
 }
 
-// vials: a number, or null to go back to the usual 1 vial. Only this one level changes.
-async function saveKitLowLevel(uid, productId, vials, staff) {
+// units: a number, or null to go back to the usual one full vial. Only this one level changes.
+async function saveKitLowLevel(uid, productId, units, staff) {
   await setDoc(LOW_DOC(), {
-    levels: { [`${uid}__${productId}`]: vials === null ? deleteField() : vials },
+    units: { [`${uid}__${productId}`]: units === null ? deleteField() : units },
     updatedAt: new Date().toISOString(),
     updatedBy: (staff && staff.name) || "",
     updatedByUid: (staff && staff.uid) || "",
   }, { merge: true });
 }
-// The "Kit running low at" box: { v } (null = empty, the usual 1 vial) or { error }
+
+// The "Kit running low at" box: { v } (null = empty, the usual one full vial) or { error }
 function readLowInput(inp, p) {
-  if (inp.validity && inp.validity.badInput) return { error: `Kit running low at: enter a number of ${many(p.stockUnit)}.` };
+  if (inp.validity && inp.validity.badInput) return { error: `Kit running low at: enter a number of ${uName(p)}.` };
   const raw = inp.value.trim();
   if (raw === "") return { v: null };
   const n = Number(raw);
-  if (!Number.isFinite(n) || n < 0 || n > 20) return { error: `Kit running low at: a number from 0 to 20 ${many(p.stockUnit)}.` };
+  if (!Number.isFinite(n) || n < 0 || n > MAX_LOW) return { error: `Kit running low at: a number from 0 to ${MAX_LOW} ${uName(p)}.` };
   return { v: Math.round(n * 10) / 10 };
 }
 
 function lowHintText(r, p, name) {
-  const unitsOf = (v) => (p.dosePer ? ` (${Math.round(v * p.dosePer * 10) / 10} ${p.doseUnit})` : "");
   return r.error ? r.error
-    : r.v === null ? `Empty: the usual 1 ${p.stockUnit}${unitsOf(1)}.`
+    : r.v === null ? (p.dosePer ? `Empty: the usual one full ${p.stockUnit} (${p.dosePer} ${uName(p)}).` : "Empty: not watched.")
     : r.v === 0 ? `0: no "Kit running low" email about ${p.name} for ${name}.`
-    : `${name} is emailed when their ${p.name} drops below ${plural(r.v, p.stockUnit)}${unitsOf(r.v)}.`;
+    : `${name} is emailed when their ${p.name} has fewer than ${r.v} ${uName(p)} left.`;
 }
 
 // Inventory → Kits → Everyone's kits → Change: only the low level, the kit itself isn't touched. Resolves true once saved.
@@ -55,9 +60,9 @@ export function openKitLowDialog({ staff, uid, name, product: p, current = null 
     dlg.className = "lh-dialog inv-dlg";
     dlg.innerHTML = `<form class="lh-form" novalidate>
         <div class="lh-dialog-head"><h3>Kit running low at</h3><p>${esc(name)} · ${esc(p.name)}</p></div>
-        <label class="lh-field"><span class="lh-label">Running low below</span>
-          <span class="fe-num"><input class="fe-input" type="number" min="0" max="20" step="0.5" inputmode="decimal"
-            data-f="lowAt" placeholder="1" value="${esc(cur)}" style="width:6rem" /><span>${esc(many(p.stockUnit))}</span></span></label>
+        <label class="lh-field"><span class="lh-label">Email when fewer than</span>
+          <span class="fe-num"><input class="fe-input" type="number" min="0" max="${MAX_LOW}" step="1" inputmode="decimal"
+            data-f="lowAt" placeholder="${esc(p.dosePer || "")}" value="${esc(cur)}" style="width:6rem" /><span>${esc(uName(p))}</span></span></label>
         <small class="muted" data-role="lowhint" style="display:block"></small>
         <p class="lh-error" role="alert" hidden></p>
         <div class="lh-actions">
@@ -105,7 +110,6 @@ export function openKitLowDialog({ staff, uid, name, product: p, current = null 
     inp.select();
   });
 }
-
 // injectors: [{ uid, name }]  products: listProducts()  kits: listKits() (everyone's)
 export function openSetKitDialog({ staff, injectors, products, kits, days = [], uid = "", productId = "", onSaved = () => {} }) {
   const kitProducts = products.filter((p) => p.active && isKitProduct(p));
@@ -132,8 +136,8 @@ export function openSetKitDialog({ staff, injectors, products, kits, days = [], 
       <div class="kit-low" style="border-top:1px solid #e2e8f0;margin:4px 0 8px;padding-top:12px">
         <div style="display:flex;flex-wrap:wrap;align-items:flex-end;gap:10px">
           <label class="lh-field" style="margin:0"><span class="lh-label">Kit running low at</span>
-            <span class="fe-num"><input class="fe-input" type="number" min="0" max="20" step="0.5" inputmode="decimal"
-              data-f="lowAt" placeholder="1" style="width:6rem" disabled /><span data-role="lowunit"></span></span></label>
+            <span class="fe-num"><input class="fe-input" type="number" min="0" max="2000" step="1" inputmode="decimal"
+              data-f="lowAt" style="width:6rem" disabled /><span data-role="lowunit"></span></span></label>
           <button type="button" class="lh-btn is-quiet" data-act="low-save" disabled>Save low level</button>
         </div>
         <small class="muted" data-role="lowhint" style="display:block;margin-top:6px">Loading…</small>
@@ -179,7 +183,8 @@ export function openSetKitDialog({ staff, injectors, products, kits, days = [], 
     const v = savedLow();
     inp.value = v === null ? "" : String(v);
     inp.disabled = !lowReady;
-    $('[data-role="lowunit"]').textContent = many(product().stockUnit);
+    $('[data-role="lowunit"]').textContent = uName(product());
+    inp.placeholder = String(product().dosePer || "");
     lowHint();
   };
   const saveLow = async () => {

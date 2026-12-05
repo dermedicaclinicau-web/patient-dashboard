@@ -10,7 +10,7 @@ import { callApi } from "./appointments.js";
 import { openKitDays } from "./kit-days.js";
 import { confirmDialog } from "./dialog.js";
 import { showToast } from "./utils.js";
-import { loadKitLowLevels, kitLowVials, openKitLowDialog } from "./kit-admin.js";
+import { loadKitLowLevels, kitLowUnits, openKitLowDialog } from "./kit-admin.js";
 
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 const niceDate = (key) => {
@@ -238,10 +238,9 @@ export async function renderKits(body, { staff, products, lots, canKit, canJt, c
       m.set(key, g);
     });
     return [...m.values()].map((g) => {
-      const vials = kitLowVials(levels, g.uid, g.p.id);
-      const lowAt = vials * g.p.dosePer;
-      const tone = g.units <= 0 ? "empty" : vials > 0 && g.units < lowAt ? "low" : "ok";
-      return { ...g, vials, lowAt, tone, set: !!levels && g.key in levels };
+      const lowAt = kitLowUnits(levels, g.uid, g.p);
+      const tone = g.units <= 0 ? "empty" : lowAt > 0 && g.units < lowAt ? "low" : "ok";
+      return { ...g, lowAt, tone, set: !!levels && g.key in levels };
     }).sort((a, b) => a.name.localeCompare(b.name) || a.p.name.localeCompare(b.p.name));
   })();
   const levelsHtml = () => !lowRows.length ? "" : `
@@ -251,8 +250,8 @@ export async function renderKits(body, { staff, products, lots, canKit, canJt, c
       canManage ? "<th></th>" : ""}</tr></thead><tbody>${lowRows.map((g) => `<tr>
       <td>${esc(g.name)}</td><td>${esc(g.p.name)}</td>
       <td><strong>${fmt(g.units)}</strong> ${esc(g.p.doseUnit)}</td>
-      <td>${g.vials === 0 ? '<span class="muted">Not watched</span>'
-        : `${esc(plural(g.vials, g.p.stockUnit))} <span class="muted">(${fmt(g.lowAt)} ${esc(g.p.doseUnit)})${g.set ? "" : " · usual"}</span>`}</td>
+      <td>${g.lowAt === 0 ? '<span class="muted">Not watched</span>'
+        : `${fmt(g.lowAt)} ${esc(g.p.doseUnit)}${g.set ? "" : ' <span class="muted">· usual</span>'}`}</td>
       <td>${g.tone === "empty" ? '<span class="inv-flag is-bad">Empty</span>'
         : g.tone === "low" ? '<span class="inv-flag is-warn">Running low</span>' : '<span class="muted">Good</span>'}</td>
       ${canManage ? `<td><button type="button" class="lh-btn is-quiet" data-kit="low" data-key="${esc(g.key)}">Change</button></td>` : ""}
