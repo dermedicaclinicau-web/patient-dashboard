@@ -4,7 +4,7 @@
 // Reads seo_tasks and seo_task_days/<today> (the same as Tasks). Everything else comes from loadWork().
 import { db } from "./firebase-config.js";
 import { doc, getDoc, getDocs, collection } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
-import { npath, titleOf, pageOf, trackChip, trackOfLog, VERDICT } from "./seo-work.js";
+import { npath, titleOf, pageOf, trackChip, VERDICT } from "./seo-work.js";
 import { priorityRows } from "./seo-priority.js";
 
 const DAY = new Intl.DateTimeFormat("en-CA", { timeZone: "Australia/Perth" });
@@ -12,6 +12,13 @@ const todayPerth = () => DAY.format(new Date());
 const tsDate = (t) => (t?.toDate ? t.toDate() : t ? new Date(t) : null);
 const plural = (n, w) => `${Number(n).toLocaleString("en-AU")} ${w}${n === 1 ? "" : "s"}`;
 const shortT = (s, n = 42) => (String(s).length > n ? String(s).slice(0, n - 1) + "…" : String(s));
+
+// The result for one Change log entry: by its id, or the same page on the same day (the same as the Change log uses)
+function trackOfLog(w, e) {
+  const ts = w?.tracks || [];
+  return ts.find((T) => (T.logs || []).some((l) => (typeof l === "string" ? l : l?.id) === e.id))
+    || (e.url ? ts.find((T) => T.date === e.date && npath(T.path) === npath(e.url)) : null) || null;
+}
 
 /* ---------- today's Tasks (read again after a minute, so ticks made in Tasks show here) ---------- */
 
