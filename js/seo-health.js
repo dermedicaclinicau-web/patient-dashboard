@@ -97,6 +97,29 @@ function priOf(c) {
 }
 const starMark = (on) => (on ? `<span class="seo-star is-on" title="Priority page">★</span>` : "");
 
+// Pages not to check (seo_settings/healthskip): [{ path, sub, reason, by, at }]. sub: every page under it too.
+const SKIP_WHY = ["Private or members only", "Thank-you or confirmation page", "Test or old page", "Hidden from Google on purpose", "Other"];
+const skipKey = (p) => {
+  let s = String(p || "").trim().replace(/^https?:\/\/[^/]+/i, "").split("#")[0].split("?")[0];
+  try { s = decodeURIComponent(s); } catch { /* as is */ }
+  if (!s.startsWith("/")) s = "/" + s;
+  return s.replace(/\/+$/, "").toLowerCase() || "/";
+};
+function skipTest(list) {
+  const L = (list || []).map((x) => ({ k: skipKey(x.path), sub: !!x.sub }));
+  if (!L.length) return () => false;
+  return (path) => {
+    if (!path || path === "Whole site") return false;
+    const k = skipKey(path);
+    return L.some((x) => k === x.k || (x.sub && x.k !== "/" && k.startsWith(x.k + "/")));
+  };
+}
+const cleanPath = (v) => {
+  let s = String(v || "").trim().replace(/^https?:\/\/[^/]+/i, "").split("#")[0].split("?")[0];
+  if (!s) return "";
+  return s.startsWith("/") ? s : "/" + s;
+};
+
 /* ---------- helpers ---------- */
 
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (ch) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[ch]));
@@ -213,7 +236,7 @@ function attachIndex(out) {
 
 export async function loadHealth() {
   injectCss();
-  const out = { state: null, pages: [], status: {} };
+  const out = { state: null, pages: [], rawPages: [], status: {}, skip: [] };
   const s = await getDoc(doc(db, "seo_state", "health"));
   if (!s.exists()) return out;
   out.state = s.data();
@@ -221,25 +244,56 @@ export async function loadHealth() {
     getDocs(collection(db, "seo_issues"))
       .then((snap) => snap.docs.forEach((d) => { out.status[d.id] = d.data(); }))
       .catch((e) => console.warn("SEO issue statuses not read:", e)),
+    getDoc(doc(db, "seo_settings", "healthskip")).then((x) => {   // Pages not to check
+      let l = [];
+      try { l = JSON.parse((x.exists() && x.data().json) || "[]"); } catch { l = []; }
+      out.skip = Array.isArray(l) ? l.filter((v) => v && v.path) : [];
+    }).catch((e) => console.warn("Pages not to check not read:", e)),
     getDoc(doc(db, "seo_state", "content")).then(async (x) => {   // Site health → Content (Seo9.gs)
       if (!x.exists()) return;
       const [dp, du, cs] = await Promise.all([getDoc(doc(db, "seo_content", "deep")), getDoc(doc(db, "seo_content", "dups")),
         getDoc(doc(db, "seo_content", "consist"))]);
       const j = (d, def) => { try { return d.exists() && d.data().json ? JSON.parse(d.data().json) : def; } catch { return def; } };
-      out.content = { state: x.data(), deep: j(dp, {}), dups: j(du, []), consist: j(cs, []) };
+      out.contentRaw = { state: x.data(), deep: j(dp, {}), dups: j(du, []), consist: j(cs, []) };
     }).catch((e) => console.warn("SEO content checks not read:", e)),
     getDoc(doc(db, "seo_index", "main")).then((x) => {
       if (!x.exists()) return;
       const d = x.data();
-      out.index = { state: d, data: null };
-      try { out.index.data = d.json ? JSON.parse(d.json) : null; } catch { /* unreadable: shown as not checked */ }
+      out.index = { state: d, raw: null, data: null };
+      try { out.index.raw = d.json ? JSON.parse(d.json) : null; } catch { /* unreadable: shown as not checked */ }
     }).catch((e) => console.warn("SEO index not read:", e)),
   ];
   if (out.state.build) {
     jobs.push(getDocs(query(collection(db, "seo_health"), where("build", "==", out.state.build)))
-      .then((snap) => { out.pages = snap.docs.map((d) => ({ id: d.id, ...d.data() })); }));
+      .then((snap) => { out.rawPages = snap.docs.map((d) => ({ id: d.id, ...d.data() })); }));
   }
   await Promise.all(jobs);
+  return applySkip(out);
+}
+
+// Leaves out the pages not to check, then works out Google's issues and each issue's status.
+// Runs again from the untouched data whenever the list changes, so nothing is lost.
+function applySkip(out) {
+  const sk = skipTest(out.skip);
+  out.skipTest = sk;
+  out.pages = out.rawPages.filter((p) => !sk(p.path)).map((p) => ({ ...p, issues: (p.issues || []).map((i) => ({ ...i })) }));
+  if (out.index) {
+    const R = out.index.raw;
+    out.index.data = R ? { ...R,
+      others: Object.fromEntries(Object.entries(R.others || {}).filter(([p]) => !sk(p))),
+      notInSitemap: (R.notInSitemap || []).filter((x) => !sk(x[0])),
+      keyNotInSitemap: (R.keyNotInSitemap || []).filter((p) => !sk(p)) } : null;
+  }
+  if (out.contentRaw) {
+    const C = out.contentRaw;
+    const vals = (x) => (Array.isArray(x) ? x : x && typeof x === "object" ? Object.values(x) : [x]);
+    const touches = (x) => vals(x).some((v) => typeof v === "string" && v.startsWith("/") && sk(v));
+    out.content = { ...C,
+      deep: Object.fromEntries(Object.entries(C.deep || {}).filter(([k]) => !sk(k))),
+      dups: Array.isArray(C.dups) ? C.dups.filter((x) => !touches(x)) : C.dups,
+      consist: Array.isArray(C.consist) ? C.consist.filter((x) => !touches(x)) : C.consist };
+  }
+  out.site = null;
   attachIndex(out);
   const checkedAt = tsDate(out.state.at);
   for (const p of out.pages.concat(out.site ? [out.site] : [])) {
@@ -271,6 +325,9 @@ async function setStatus(c, i, status, note) {
 
 export function healthPanelHtml(H, p) {
   if (!H || !H.state) return "";
+  if (H.skipTest && H.skipTest(p.path)) {
+    return `<p class="seo-note" style="margin-top:14px">🚫 Site health doesn't check this page: it's on the Pages not to check list (SEO → Site health).</p>`;
+  }
   const k = H.pages.find((x) => x.path === p.path);
   if (!k) return `<p class="seo-note" style="margin-top:14px">Site health checks priority pages only. Star this page (☆, admins) to check its speed, titles, links and wording every night.</p>`;
   const m = metricsOf(k.speed);
@@ -300,9 +357,13 @@ export function viewHealth(wrap, c, ui) {
   if (ui.hcode === undefined) Object.assign(ui, { hcode: "", hone: false, hfix: false });   // one problem only, one-click only, Fixed today open
   
   if (ui.hkpi === undefined) Object.assign(ui, { hkpi: "", hkx: "", hpage: "" });   // the number card that's open, its open row, Issues for one page
+  if (ui.hskips === undefined) Object.assign(ui, { hskips: false, hskipAdd: "" });   // the Pages not to check card, and the page filled in
   fxCss();   // the Accept / overlay styles, also when Issues is opened first
   const canWork = c.can("seo.work");
   const isPri = priOf(c);
+  const canSkip = c.can("seo.manage");
+  const skipBtn = (path) => (canSkip && path && path !== "Whole site"
+    ? `<button class="seo-btn seo-sk-btn" type="button" data-h-skip="${esc(path)}" title="For private, members-only, thank-you or test pages: Site health stops checking it">🚫 Don't check</button>` : "");
   let byId = new Map();
   // A page's engagement from SEO's data (any version of its address)
   const engOf = (path) => {
@@ -472,7 +533,7 @@ export function viewHealth(wrap, c, ui) {
     const body = hkTable(["Page", "Open issues", "Mobile score", "In Google", "Bounce"], rows.map(({ p, iss, m, g, e }) => hkRow("p:" + p.path, [
       pageLink(p.path), sevPills(iss), m ? val("score", m.score) : `<span class="seo-note">—</span>`, gCell(g),
       e && e.c[0] ? chipB(bRate(e.c), e.c[0]) : `<span class="seo-note">—</span>`,
-    ], () => issueList(iss) + hkActs([openBtn(p.path), iss.length ? goBtn("See its issues", { view: "issues", page: p.path }) : "", advBtn(p.path, "page", true)]))));
+    ], () => issueList(iss) + hkActs([openBtn(p.path), iss.length ? goBtn("See its issues", { view: "issues", page: p.path }) : "", advBtn(p.path, "page", true), skipBtn(p.path)]))));
     return hkCard("pages", { title: "Priority pages: how each one is doing", sub: "Most to fix first", sum,
       viz: split([{ n: clean, tone: "green", label: "No open issues" }, { n: rows.length - clean - hi, tone: "amber", label: "Medium or low only" },
         { n: hi, tone: "red", label: "Has a high issue" }]),
@@ -645,6 +706,78 @@ export function viewHealth(wrap, c, ui) {
       body, tip: "A bounce is a visit that left within 10 seconds without clicking or booking. The first screen has to answer what they searched for, with a clear way to book." });
   }
 
+  /* --- Pages not to check --- */
+  const PRIV = /\/(thank-?you|thanks|confirm(ation)?|login|log-in|sign-?in|my-account|account|cart|checkout|members?|portal|private|test|staging|draft|wp-admin|wp-login)(\/|$|-)/i;
+  const knownPaths = () => {
+    const m = new Map();
+    const add = (p) => { if (typeof p === "string" && p.startsWith("/")) m.set(skipKey(p), p); };
+    (H.rawPages || []).forEach((p) => add(p.path));
+    Object.keys(H.index?.raw?.others || {}).forEach(add);
+    (H.index?.raw?.notInSitemap || []).forEach((x) => add(x[0]));
+    (c.data?.pages || []).forEach((p) => add(p.path));
+    return [...m.values()].sort().slice(0, 800);
+  };
+  function suggestSkips() {
+    const sk = H.skipTest || (() => false);
+    const out = [], seen = new Set();
+    const add = (path, why, reason) => {
+      const k = skipKey(path);
+      if (k === "/" || seen.has(k) || sk(path) || isPri(path)) return;
+      seen.add(k);
+      out.push({ path, why, reason });
+    };
+    Object.entries(H.index?.raw?.others || {}).forEach(([p, r]) => {
+      if (r && /noindex|blocked|robots|401|403|access/i.test(`${r.cs || ""} ${r.is || ""}`)) add(p, `Google says: ${r.cs || stateText(r.is)}`, "Hidden from Google on purpose");
+    });
+    (H.rawPages || []).forEach((p) => {
+      if ((p.issues || []).some((i) => i.code === "noindex")) add(p.path, "It's set to noindex, so it's hidden from Google on purpose", "Hidden from Google on purpose");
+    });
+    knownPaths().forEach((p) => {
+      if (!PRIV.test(p)) return;
+      add(p, "The address looks private or one-off", /thank|thanks|confirm/i.test(p) ? "Thank-you or confirmation page"
+        : /test|staging|draft/i.test(p) ? "Test or old page" : "Private or members only");
+    });
+    return out.slice(0, 8);
+  }
+  function skipsCard() {
+    const L = H.skip || [];
+    const sugg = canSkip ? suggestSkips() : [];
+    const day = (iso) => (iso ? new Date(iso + "T00:00:00Z").toLocaleDateString("en-AU", { day: "numeric", month: "short", year: "numeric", timeZone: "UTC" }) : "");
+    return `<div class="seo-card seo-hk seo-sk">
+      <div class="seo-hk-head"><div><h3>Pages not to check</h3>
+        <div class="seo-note">Private, members-only, thank-you and test pages. Site health leaves them out of every list, count and score.</div></div>
+        <span class="seo-sp"></span><button class="seo-btn" type="button" data-h-skips>✕ Close</button></div>
+      ${L.length ? `<ul class="seo-hk-il">${L.map((s, n) => `<li class="seo-sk-row"><div><b>${esc(s.path)}</b>${
+          s.sub ? ` <span class="seo-note">and every page under it</span>` : ""}
+          <div class="seo-note">${[s.reason, s.by, day(s.at)].filter(Boolean).map(esc).join(" · ")}</div></div>
+          ${canSkip ? `<button class="seo-btn" type="button" data-h-unskip="${n}">Check it again</button>` : ""}</li>`).join("")}</ul>`
+        : `<p class="seo-note" style="margin:8px 0">Every page is checked.</p>`}
+      ${canSkip ? `<div class="seo-sk-add">
+          <label>Page <input class="seo-input" list="seo-sk-pages" data-sk-path value="${esc(ui.hskipAdd)}" placeholder="e.g. /members/ or a page address"></label>
+          <datalist id="seo-sk-pages">${knownPaths().map((p) => `<option value="${esc(p)}">`).join("")}</datalist>
+          <label class="seo-check"><input type="checkbox" data-sk-sub> and every page under it</label>
+          <select class="seo-input seo-select" data-sk-why aria-label="Why">${SKIP_WHY.map((r) => `<option>${esc(r)}</option>`).join("")}</select>
+          <button class="seo-btn on" type="button" data-h-skipadd>Don't check it</button></div>`
+        : `<p class="seo-note">Only admins can change this list.</p>`}
+      ${sugg.length ? `<div class="seo-hk-h">These look private or hidden on purpose</div>
+        <ul class="seo-hk-il">${sugg.map((x) => `<li class="seo-sk-row"><div><b>${esc(x.path)}</b><div class="seo-note">${esc(x.why)}</div></div>
+          <button class="seo-btn" type="button" data-h-skipone="${esc(`${x.path}|${x.reason}`)}">🚫 Don't check</button></li>`).join("")}</ul>` : ""}
+    </div>`;
+  }
+  async function skipSave(list, msg) {
+    try {
+      await setDoc(doc(db, "seo_settings", "healthskip"), { json: JSON.stringify(list.slice(0, 300)), count: list.length,
+        updatedAt: serverTimestamp(), by: uid(), byName: myName(c) });
+      H.skip = list;
+      applySkip(H);
+      ui.hskipAdd = "";
+      toast(msg);
+    } catch (err) {
+      toast(/permission/i.test(String(err.message || err)) ? "You don't have permission to change this list. Only admins can." : errText(err.message || err), true);
+    }
+    draw();
+  }
+
   function kpiHtml(all) {
     switch (ui.hkpi) {
       case "issues": return sevCard(all, "all");
@@ -717,7 +850,8 @@ export function viewHealth(wrap, c, ui) {
         const acts = canWork ? (ignored
           ? `<button class="seo-btn" data-h-undo="${i.id}">Back to open</button>`
           : `<button class="seo-btn" data-h-log="${i.id}">Log a fix</button><button class="seo-btn" data-h-ignore="${i.id}">Ignore</button>`) : "";
-        return fix || acts ? `<div class="seo-w-acts">${fix}${acts}</div>` : "";
+        const skip = !ignored ? skipBtn(i.path) : "";
+        return fix || acts || skip ? `<div class="seo-w-acts">${fix}${acts}${skip}</div>` : "";
       })()}
     </div>`;
   }
@@ -1104,7 +1238,7 @@ export function viewHealth(wrap, c, ui) {
       return `<tr><td>${name}</td><td>${yes(r.v === "PASS")}</td><td class="seo-note">${esc(r.cs || "")}</td><td>${day(r.lc)}</td>
         <td>${diff ? `<span class="seo-h-ni" title="${esc(r.gc)}">${esc(shortU(r.gc))}</span>` : `<span class="seo-note">Same</span>`}</td>
         <td>${X.sitemapUrls ? yes(!missing.has(p.path)) : "—"}</td><td class="seo-note">${rich || "—"}</td>
-        <td>${inspect(r)} ${advBtn(p.path, "index", r.v !== "PASS" || diff)}</td></tr>`;
+        <td>${inspect(r)} ${advBtn(p.path, "index", r.v !== "PASS" || diff)} ${skipBtn(p.path)}</td></tr>`;
     }).join("");
 
     const fmtD = (iso) => (iso ? new Date(iso).toLocaleDateString("en-AU", { day: "numeric", month: "short", year: "numeric" }) : "—");
@@ -1116,7 +1250,7 @@ export function viewHealth(wrap, c, ui) {
     const outOf = others.filter(([, r]) => r && !r.err && r.v && r.v !== "PASS");
     const otherRows = outOf.slice(0, 100).map(([p, r]) =>
       `<tr><td><a class="seo-w-link" href="${esc((H.pages[0]?.url || "").replace(/^(https?:\/\/[^/]+).*$/, "$1") + p)}" target="_blank" rel="noopener">${esc(p)}</a></td>
-        <td class="seo-note">${esc(r.cs || "")}</td><td>${day(r.lc)}</td><td class="seo-note">${esc(r.at || "")}</td><td>${inspect(r)}</td></tr>`).join("");
+        <td class="seo-note">${esc(r.cs || "")}</td><td>${day(r.lc)}</td><td class="seo-note">${esc(r.at || "")}</td><td>${inspect(r)} ${skipBtn(p)}</td></tr>`).join("");
 
     return `
       ${I.state.ok === false && I.state.error ? `<div class="seo-warn">${esc(I.state.error)}</div>` : ""}
@@ -1133,7 +1267,10 @@ export function viewHealth(wrap, c, ui) {
         <p class="seo-note" style="margin-top:6px">${c.h.fmtInt(X.sitemapUrls || 0)} pages in the sitemap: ${c.h.fmtInt(X.sitemapSeen || 0)} are in Google (they had search impressions),
           ${c.h.fmtInt(others.length)} more checked with URL Inspection so far (up to 60 a day), ${c.h.fmtInt(outOf.length)} not in Google.</p>
       </div>
-      <div class="seo-card"><h3>Sitemap pages not in Google</h3>
+      <div class="seo-card"><h3>Sitemap pages not in Google${(() => {
+        const n = Object.keys(I.raw?.others || {}).length - others.length;
+        return n > 0 ? ` <small class="seo-note">${plural(n, "page")} not checked, on purpose</small>` : "";
+      })()}</h3>
         ${otherRows ? `<table class="seo-table"><thead><tr><th>Page</th><th>Google says</th><th>Google's last visit</th><th>Checked</th><th></th></tr></thead><tbody>${otherRows}</tbody></table>
             ${outOf.length > 100 ? `<p class="seo-note">and ${outOf.length - 100} more</p>` : ""}`
           : `<p class="seo-note">${others.length ? "None found so far. 👍" : "Not checked yet."}</p>`}
@@ -1141,7 +1278,7 @@ export function viewHealth(wrap, c, ui) {
       ${X.notInSitemap?.length ? `<div class="seo-card"><h3>Pages with clicks that aren't in the sitemap</h3>
         <ul class="seo-h-plist">${X.notInSitemap.map(([p, n]) => {
           const pg = c.byPath.get(p);
-          return `<li>${pg ? `<button class="seo-w-link" data-open="${pg.id}">${esc(p)}</button>` : esc(p)} <span class="seo-note">· ${plural(n, "click")} in 28 days</span></li>`;
+          return `<li>${pg ? `<button class="seo-w-link" data-open="${pg.id}">${esc(p)}</button>` : esc(p)} <span class="seo-note">· ${plural(n, "click")} in 28 days</span> ${skipBtn(p)}</li>`;
         }).join("")}</ul></div>` : ""}`;
   }
   // Engagement: how many Google visitors each priority page keeps, and what to try
@@ -1196,6 +1333,7 @@ export function viewHealth(wrap, c, ui) {
       ${st.speedProblem ? `<div class="seo-warn">${esc(st.speedProblem)}</div>` : ""}
       ${summary(all)}
       ${ui.hkpi ? kpiHtml(all) : ""}
+      ${ui.hskips ? skipsCard() : ""}
       <div class="seo-sh-tabs" role="tablist" aria-label="Site health">
         ${tab("issues", "To fix", n(open.length, hi ? "red" : "amber"))}
         ${tab("content", "Proofreading")}
@@ -1203,13 +1341,53 @@ export function viewHealth(wrap, c, ui) {
         ${tab("engage", "Visitors", n(hb, "amber"))}
         ${tab("index", "In Google", n(notIn, "red"))}
       </div>
-      <p class="seo-sh-note">${st.linksChecked != null ? `${st.linksChecked} of ${st.linksFound} internal links checked` : ""}${
-        c.isAdmin ? `${st.linksChecked != null ? " · " : ""}Star pages (☆) in the <a href="#/seo/pages">Pages tab</a> to check them` : ""}</p>
+      <p class="seo-sh-note">${[st.linksChecked != null ? `${st.linksChecked} of ${st.linksFound} internal links checked` : "",
+        c.isAdmin ? `Star pages (☆) in the <a href="#/seo/pages">Pages tab</a> to check them` : "",
+        (H.skip || []).length || canSkip ? `<button type="button" class="seo-sh-link" data-h-skips>${(H.skip || []).length
+          ? `🚫 ${plural(H.skip.length, "page")} not checked` : "Pages not to check"}</button>` : ""].filter(Boolean).join(" · ")}</p>
       ${ui.hview === "content" ? contentHtml(c, ui) : ui.hview === "speed" ? speedHtml() : ui.hview === "engage" ? engageHtml()
         : ui.hview === "index" ? indexHtml() : issuesHtml(all, fx)}`;
   }
   wrap.onclick = async (e) => {
     if (await hxClick(e)) return;   // one-click fixes and Fix with the Advisor (first: some sit inside a row that opens the page panel)
+    // Pages not to check: open the card, add a page, take one off
+    const skB = e.target.closest("[data-h-skip],[data-h-skips],[data-h-skipadd],[data-h-skipone],[data-h-unskip]");
+    if (skB && wrap.contains(skB)) {
+      e.stopPropagation();
+      const d = skB.dataset;
+      const toCard = () => wrap.querySelector(".seo-sk")?.scrollIntoView({ behavior: "smooth", block: "start" });
+      if (d.hSkips !== undefined) { ui.hskips = !ui.hskips; ui.hskipAdd = ""; draw(); if (ui.hskips) toCard(); return; }
+      if (d.hSkip !== undefined) { ui.hskips = true; ui.hskipAdd = d.hSkip; draw(); toCard(); return; }
+      if (!canSkip) return;
+      const L = (H.skip || []).slice();
+      if (d.hUnskip !== undefined) {
+        const s = L[Number(d.hUnskip)];
+        if (!s || !confirm(`Check ${s.path}${s.sub ? " and the pages under it" : ""} again? It comes back into Site health straight away.`)) return;
+        L.splice(Number(d.hUnskip), 1);
+        await skipSave(L, "Checked again from now on");
+        return;
+      }
+      let path, sub = false, reason = "";
+      if (d.hSkipone) {
+        const cut = d.hSkipone.lastIndexOf("|");
+        path = d.hSkipone.slice(0, cut);
+        reason = d.hSkipone.slice(cut + 1);
+      } else {
+        const box = skB.closest(".seo-sk");
+        path = box?.querySelector("[data-sk-path]")?.value;
+        sub = !!box?.querySelector("[data-sk-sub]")?.checked;
+        reason = box?.querySelector("[data-sk-why]")?.value || "";
+      }
+      path = cleanPath(path);
+      if (!path) { toast("Type the page's address, e.g. /members/", true); return; }
+      if (skipKey(path) === "/") { toast("The home page can't be left out.", true); return; }
+      if (L.some((s) => skipKey(s.path) === skipKey(path) && !!s.sub === sub)) { toast("It's already on the list."); return; }
+      if (isPri(path) && !confirm(`${path} is a priority page. Stop checking it anyway? (Unstar it in Pages if it shouldn't be a priority.)`)) return;
+      skB.disabled = true;
+      L.push({ path, sub, reason, by: myName(c), at: new Intl.DateTimeFormat("en-CA", { timeZone: "Australia/Perth" }).format(new Date()) });
+      await skipSave(L, sub ? "Those pages won't be checked" : "That page won't be checked");
+      return;
+    }
     if (e.target.closest("[data-open]")) return;   // seo.js opens the page panel
     // The number cards: open or close a card, open a row, or go to a view with its filters set
     const hk = e.target.closest("[data-h-kpi],[data-hk-x],[data-hk-go],[data-h-page],[data-h-do],[data-h-fixed],[data-h-code],[data-h-one]");
@@ -1352,6 +1530,12 @@ const CSS = `
 .seo-hx-won{display:inline-flex;align-items:center;gap:6px;font-size:12.5px;font-weight:600;cursor:pointer;margin-bottom:6px}
 .seo-hx-wsent{margin:4px 0 8px;padding:8px 10px;border-radius:8px;background:#f8fafc;line-height:1.6}
 .seo-hx-after{background:#f0fdf4;margin-top:8px}
+.seo-sk-row{display:flex;align-items:center;gap:10px}
+.seo-sk-row > div{flex:1;min-width:0;word-break:break-word}
+.seo-sk-add{display:flex;flex-wrap:wrap;align-items:center;gap:8px 12px;margin:10px 0 4px;padding:10px 12px;border:1px dashed #cbd5e1;border-radius:10px;background:#f8fafc}
+.seo-sk-add label{display:flex;align-items:center;gap:6px;font-size:13px}
+.seo-sk-add input[data-sk-path]{min-width:260px}
+.seo-sk-btn{white-space:nowrap}
 
 /* ---------- SEO → Site health: summary, tabs, Fixed today ---------- */
 .seo-sh-head{display:flex;flex-wrap:wrap;align-items:baseline;gap:4px 8px;margin:0 0 12px;font-size:13px;color:#64748b}
