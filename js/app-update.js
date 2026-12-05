@@ -3,6 +3,7 @@
 // have changed since this device loaded them. If they have:
 //  · the Scanner on its camera screen, with nothing being read or saved, updates by itself
 //  · everywhere else, a bar offers "Update now" (or "Later": it asks again in 30 minutes)
+// Any button with data-get-latest ("Get latest version") updates straight away.
 // Updating downloads the new files first, then reloads, so nobody ends up on a mix of old and new.
 // Nothing to remember when pushing: no version number.
 
@@ -17,14 +18,15 @@ let lastCheck = 0, checking = false, ready = false, readySig = "", snoozeUntil =
 
 try { performance.setResourceTimingBufferSize(1000); } catch { /* older browsers */ }
 
-const pagePath = () => location.origin + location.pathname;
-// This site's own scripts and styles this page has loaded (Firebase and other sites are left out)
+const pageUrl = () => location.origin + location.pathname + location.search;
+// This site's own scripts and styles this page has loaded (Firebase and other sites are left out).
+// Kept with their ?v= so they match the copy the browser really has.
 function ownFiles() {
-  const out = new Set([pagePath()]);
+  const out = new Set([pageUrl()]);
   performance.getEntriesByType("resource").forEach((e) => {
     try {
       const u = new URL(e.name);
-      if (u.origin === location.origin && /\.(m?js|css)$/i.test(u.pathname)) out.add(u.origin + u.pathname);
+      if (u.origin === location.origin && /\.(m?js|css)$/i.test(u.pathname)) out.add(u.origin + u.pathname + u.search);
     } catch { /* not a web address */ }
   });
   return [...out];
@@ -92,11 +94,29 @@ async function update(btn) {
   if (updating) return;
   updating = true;
   if (btn) { btn.disabled = true; btn.textContent = "Updating…"; }
-  try { localStorage.setItem(LAST_KEY, readySig); } catch { /* private mode */ }
+  if (readySig) { try { localStorage.setItem(LAST_KEY, readySig); } catch { /* private mode */ } }
   // The new files go into the browser's copy first, so the reload uses them
   await inBatches(ownFiles(), (url) => fetch(url, { cache: "reload" }).then((r) => r.arrayBuffer()).catch(() => {}));
   location.reload();
 }
+
+// "Get latest version": straight away. Mid-scan, it asks first (photos waiting to be saved are kept on the device).
+async function getLatest(btn) {
+  if (updating) return;
+  const scan = document.querySelector(".page.scan");
+  // A scan open (not the camera), or a checkout with items listed or being read
+  const busy = !!scan && ((!scan.classList.contains("is-cam") && !scan.querySelector(".cr"))
+    || !!scan.querySelector('.cr [data-cr="save"], .cr-reading'));
+  if (busy && !window.confirm("Anything not saved on this screen will be lost. Get the latest version now?")) return;
+  update(btn);
+}
+document.addEventListener("click", (e) => {
+  const b = e.target.closest && e.target.closest("[data-get-latest]");
+  if (!b) return;
+  e.preventDefault();
+  e.stopPropagation();
+  getLatest(b);
+}, true);
 
 const BTN = "border:0;border-radius:8px;padding:8px 12px;font:600 14px system-ui,-apple-system,sans-serif;cursor:pointer;";
 function showBar() {

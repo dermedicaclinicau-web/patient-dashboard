@@ -131,7 +131,8 @@ export function mountConsumableRecord(el, { staff, onExit = null } = {}) {
           <span class="cr-go" aria-hidden="true">›</span></button>` : ""}
       ${rooms.length ? `<h3 class="cr-h">Rooms</h3><div class="cr-tiles">${rooms.map(tile).join("")}</div>` : ""}
       ${machines.length ? `<h3 class="cr-h">Devices</h3><div class="cr-tiles">${machines.map(tile).join("")}</div>` : ""}
-      ${st.places.length ? "" : '<div class="cr-empty">No rooms or devices are set up yet. Ask an Admin to add them in Inventory → Places.</div>'}`;
+      ${st.places.length ? "" : '<div class="cr-empty">No rooms or devices are set up yet. Ask an Admin to add them in Inventory → Places.</div>'}
+      <button type="button" class="cr-link is-quiet" data-get-latest>Get latest version</button>`;
   }
 
   function photoHtml() {

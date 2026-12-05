@@ -608,7 +608,7 @@ export function mountScanner(container, { staff = null, kindPicker = true } = {}
           <input type="file" accept="image/jpeg,image/png,image/webp" multiple data-role="files" hidden /></label>`}
         <div data-role="queue-host">${queueHtml()}</div>
         <div data-role="fs-pill" class="scan-fs-host">${pillHtml()}</div>
-        ${isMobile() ? "" : '<p class="scan-keys">Tip: press Space to take the photo.</p>'}
+        <p class="scan-keys">${isMobile() ? "" : "Tip: press Space to take the photo. · "}<button type="button" class="scan-pat-btn" data-get-latest>Get latest version</button></p>
       </div>
       <aside class="scan-panel" data-role="side">${panelHtml()}</aside>
     </div>`;
