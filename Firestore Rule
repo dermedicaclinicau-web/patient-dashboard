@@ -512,7 +512,7 @@ service cloud.firestore {
         && request.resource.data.updatedByUid == request.auth.uid;
       allow delete: if false;
     }
-    
+
     // End of Day questions: all staff read them; Admins, Build tasks and the End of Day tick edit them
     match /app_settings/{id} {
       allow read: if isStaff();
@@ -2226,7 +2226,28 @@ match /inv_count_drafts/{id} {
         && request.resource.data.get('mins', []).hasAll(resource.data.get('mins', []));
       allow delete: if false;
     }
-
+    // Checkout to room or device: used, but not in stock (or the stock write failed). Anyone on staff adds one;
+    // stock people settle it. Never deleted.
+    match /inv_not_in_stock/{id} {
+      allow read: if can('menu.inventory') || invManage() || invJt() || invReport();
+      allow create: if isStaff()
+        && request.resource.data.keys().hasOnly(['productId', 'productName', 'qty', 'unit', 'place', 'placeName',
+             'kind', 'reason', 'error', 'photoUrl', 'status', 'by', 'byUid', 'at'])
+        && request.resource.data.byUid == request.auth.uid
+        && request.resource.data.status == 'open'
+        && request.resource.data.kind in ['room', 'machine']
+        && request.resource.data.reason in ['none-in-stock', 'short', 'save-failed']
+        && request.resource.data.qty is number && request.resource.data.qty > 0 && request.resource.data.qty <= 9999
+        && request.resource.data.productId is string && request.resource.data.productId.size() <= 80
+        && request.resource.data.error is string && request.resource.data.error.size() <= 300;
+      allow update: if (invManage() || invJt() || invReport())
+        && resource.data.status == 'open'
+        && request.resource.data.status in ['settled', 'ignored']
+        && request.resource.data.diff(resource.data).affectedKeys()
+             .hasOnly(['status', 'settledHow', 'settledNote', 'settledBy', 'settledByUid', 'settledAt'])
+        && request.resource.data.settledByUid == request.auth.uid;
+      allow delete: if false;
+    }
     // ===================== Safety net =====================
     // Anything not allowed by a rule above stays locked
     // (this includes staff_roles and staff_audit, which only Apps Script writes)

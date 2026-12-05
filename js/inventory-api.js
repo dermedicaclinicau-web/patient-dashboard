@@ -174,41 +174,52 @@ export async function topUpFlags(days = 7) {
     const n = (l.rows || []).filter((r) => (r.place || "") !== l.wantPlace).reduce((a, r) => a + (Number(r.taken) || 0), 0);
     if (n > 0) out.push({ place: l.wantPlace, productId: l.productId, n, at: u.at });
   }));
-  // Record usage: the room had none, so it came off the Main shelf
-  moves.filter((m) => m.type === "room-use" && !m.undone && Number(m.fromMain) > 0 && m.place && m.at).forEach((m) => {
+  // Record usage: the room had none, so it came off the Main shelf or another room
+  moves.filter((m) => m.type === "room-use" && !m.undone && m.place && m.at
+      && (Number(m.fromMain) || 0) + (Number(m.fromOther) || 0) > 0).forEach((m) => {
     const k = `${m.place}|${m.productId}`;
     if (lastIn.has(k) && m.at <= lastIn.get(k)) return;
-    out.push({ place: m.place, productId: m.productId, n: Number(m.fromMain), at: m.at });
+    out.push({ place: m.place, productId: m.productId, n: (Number(m.fromMain) || 0) + (Number(m.fromOther) || 0), at: m.at });
   });
   return out;
 }
 
 /* ---------- Scanner → Record usage: what a room or machine used, from a photo ---------- */
-// For each product: how many are in that room, on the Main shelf (not expired), and the treatment records today that used it
+// For each product: how many are in that room, on the Main shelf, and in other rooms and machines (never expired),
+// and the treatment records today that used it. An untracked product's Main shelf is the Shelf total less what's in places.
 export async function roomUseContext(place, productIds) {
   const ids = [...new Set((productIds || []).filter(Boolean))];
-  const [usage, ...lotLists] = await Promise.all([
+  const [usage, prods, ...lotLists] = await Promise.all([
     listUsageBetween(keyDate(dayKey()), new Date(Date.now() + 60000)).catch(() => []),
+    Promise.all(ids.map((id) => getDoc(doc(db, "inv_products", id)).catch(() => null))),
     ...ids.map((id) => listLotsForProduct(id).catch(() => [])),
   ]);
+  const sum = (list) => list.reduce((a, l) => a + l.qty, 0);
   const out = new Map();
   ids.forEach((id, i) => {
-    const lots = lotLists[i].filter((l) => l.loc === "shelf" && l.qty > 0 && expiryState(l.expiry) !== "expired");
+    const all = lotLists[i];
+    const lots = all.filter((l) => l.loc === "shelf" && l.qty > 0 && expiryState(l.expiry) !== "expired");
+    const pd = prods[i] && prods[i].exists() ? prods[i].data() : null;
     const recs = usage.filter((u) => (u.lines || []).some((l) => l.productId === id && (Number(l.total) || 0) > 0));
     const here = recs.filter((u) => u.lines.some((l) => l.productId === id
       && (l.wantPlace === place || (l.rows || []).some((r) => (r.place || "") === place))));
     out.set(id, {
-      room: lots.filter((l) => l.place === place).reduce((a, l) => a + l.qty, 0),
-      main: lots.filter((l) => !l.place).reduce((a, l) => a + l.qty, 0),
+      room: sum(lots.filter((l) => l.place === place)),
+      main: pd && pd.tracked !== true
+        ? Math.max(0, (Number((pd.stock || {}).shelf) || 0) - placedQty(all, id))
+        : sum(lots.filter((l) => !l.place)),
+      other: sum(lots.filter((l) => l.place && l.place !== place)),
       treated: recs.length, treatedHere: here.length,
     });
   });
   return out;
 }
 
-// One product used in a room or machine. deduct: off that room's stock (oldest expiry first), then the Main shelf
-// (never expired stock). Otherwise only logged: it's already on a treatment record today. One transaction.
-// photo: { path, url } of the photo taken. Returns { id, taken, short, fromMain, unit }.
+// One product used in a room or machine. deduct: off that room's own stock first, then the Main shelf, then any other
+// room or machine that has it (oldest expiry first, never expired stock). Whatever isn't found anywhere is saved as short.
+// Otherwise only logged: it's already on a treatment record today. One transaction.
+// An untracked product's Main shelf is the Shelf total less what's kept in rooms and machines.
+// photo: { path, url }. Returns { id, taken, short, fromMain, fromOther, fromPlaces: [{ place, name, n }], unit }.
 export async function recordRoomUse(product, { place, placeName: pname = "", qty, deduct = true, photo = null, treated = 0, note = "" }, staff) {
   const n = parseInt(qty, 10);
   if (!(n >= 1 && n <= 99999)) throw new Error("Enter how many were used.");
@@ -216,54 +227,77 @@ export async function recordRoomUse(product, { place, placeName: pname = "", qty
   const me = uid();
   const by = who(staff);
   const pRef = doc(db, "inv_products", product.id);
-  const lots = deduct
-    ? (await listLotsForProduct(product.id))
-      .filter((l) => l.loc === "shelf" && l.qty > 0 && (l.place === place || !l.place) && expiryState(l.expiry) !== "expired")
-      .sort((a, b) => Number(b.place === place) - Number(a.place === place) || fefo(a, b))
-    : [];
+  const tracked = product.tracked === true;
+  const all = deduct ? await listLotsForProduct(product.id) : [];
+  const ok = (l) => l.loc === "shelf" && l.qty > 0 && expiryState(l.expiry) !== "expired";
+  const own = all.filter((l) => ok(l) && l.place === place);
+  const main = tracked ? all.filter((l) => ok(l) && !l.place) : [];
+  const other = all.filter((l) => ok(l) && l.place && l.place !== place);
+  const placed = placedQty(all, product.id);
+  const mainRef = doc(db, "inv_lots", lotId(product.id, "shelf", "", ""));
+  const names = other.length ? new Map((await getPlaces().catch(() => [])).map((x) => [x.id, x.name])) : new Map();
   const mRef = doc(collection(db, "inv_moves"));
   let out = null;
   await runTransaction(db, async (tx) => {
     // ---- Reads ----
     const pSnap = await tx.get(pRef);
     if (!pSnap.exists()) throw new Error("This product no longer exists.");
-    const snaps = [];
-    for (const l of lots) snaps.push(await tx.get(doc(db, "inv_lots", l.id)));
+    const read = async (list) => { const r = []; for (const l of list) r.push({ l, s: await tx.get(doc(db, "inv_lots", l.id)) }); return r; };
+    const ownS = await read(own), mainS = await read(main), otherS = await read(other);
+    const mainSnap = deduct && !tracked ? await tx.get(mainRef) : null;
 
     // ---- Writes ----
     const pd = pSnap.data();
     const unit = String(pd.stockUnit || product.stockUnit || "item");
+    const shelf = Number((pd.stock || {}).shelf) || 0;
     let left = deduct ? n : 0;
     const lines = [];
-    snaps.forEach((s, i) => {
+    const take = ({ l, s }) => {
       if (!left || !s.exists()) return;
       const have = Number(s.data().qty) || 0;
       const k = Math.min(have, left);
       if (k <= 0) return;
       tx.update(s.ref, { qty: have - k, updatedAt: serverTimestamp() });
-      lines.push({ loc: "shelf", place: lots[i].place || "", batch: lots[i].batch, expiry: lots[i].expiry, delta: -k });
+      lines.push({ loc: "shelf", place: l.place || "", batch: l.batch, expiry: l.expiry, delta: -k });
       left -= k;
-    });
+    };
+    ownS.forEach(take);
+    if (tracked) mainS.forEach(take);
+    else if (left) {
+      // Untracked: the Main shelf is the Shelf total less what's in rooms and machines (its own record may be behind)
+      const k = Math.min(left, Math.max(0, shelf - placed));
+      if (k > 0) {
+        const have = mainSnap && mainSnap.exists() ? Number(mainSnap.data().qty) || 0 : 0;
+        if (have > 0) tx.update(mainRef, { qty: Math.max(0, have - k), updatedAt: serverTimestamp() });
+        lines.push({ loc: "shelf", place: "", batch: "", expiry: "", delta: -k });
+        left -= k;
+      }
+    }
+    otherS.forEach(take);
     const taken = deduct ? n - left : 0;
     if (taken) {
-      const st = pd.stock || {};
-      tx.update(pRef, { stock: { shelf: Math.max(0, (Number(st.shelf) || 0) - taken), jt: Number(st.jt) || 0 }, stockAt: serverTimestamp() });
+      tx.update(pRef, { stock: { shelf: Math.max(0, shelf - taken), jt: Number((pd.stock || {}).jt) || 0 }, stockAt: serverTimestamp() });
     }
     const fromMain = lines.filter((l) => !l.place).reduce((a, l) => a - l.delta, 0);
+    const byPlace = new Map();
+    lines.filter((l) => l.place && l.place !== place).forEach((l) => byPlace.set(l.place, (byPlace.get(l.place) || 0) - l.delta));
+    const fromPlaces = [...byPlace].map(([id, k]) => ({ place: id, name: names.get(id) || "another room", n: k }));
+    const fromOther = fromPlaces.reduce((a, x) => a + x.n, 0);
     const room = clip(pname, 60) || "the room";
     tx.set(mRef, {
       type: "room-use", productId: product.id, productName: String(pd.name || product.name), unit, lines,
-      place, placeName: clip(pname, 60), qty: n, deducted: !!deduct, short: deduct ? left : 0, fromMain,
-      treated: Math.max(0, parseInt(treated, 10) || 0),   // on treatment records today when it was saved (staff were asked)
+      place, placeName: clip(pname, 60), qty: n, deducted: !!deduct, short: deduct ? left : 0, fromMain, fromOther, fromPlaces,
+      treated: Math.max(0, parseInt(treated, 10) || 0),
       reason: deduct ? "Used in a room" : "Logged only",
       note: clip([room, `${plural(n, unit)} used`,
         !deduct ? `Already on ${plural(treated, "treatment record")} today, so stock wasn't changed` : "",
         fromMain ? `None in ${room}: ${fromMain} from the ${MAIN_SHELF}` : "",
+        fromOther ? `${fromOther} from ${fromPlaces.map((x) => x.name).join(", ")}` : "",
         deduct && left ? `${left} weren't in stock` : "", note].filter(Boolean).join(" · "), 500),
       ...(photo && photo.url ? { photo: { path: clip(photo.path, 300), url: String(photo.url).slice(0, 2000) } } : {}),
       ref: "", by, byUid: me, at: serverTimestamp(),
     });
-    out = { id: mRef.id, taken, short: deduct ? left : 0, fromMain, unit };
+    out = { id: mRef.id, taken, short: deduct ? left : 0, fromMain, fromOther, fromPlaces, unit };
   });
   return out;
 }
@@ -4623,12 +4657,12 @@ function finishedFields(reason, staff, note = "") {
 // Open one now (from the product's stock window): 1 comes off that batch
 // Shared products: opened to use across patients. Kit products (e.g. Xeomin) in JT storage / on the Shelf:
 // Restock opens the next vial, and its units are used until it's empty.
-export async function openContainer(product, lot, staff) {
+export async function openContainer(product, lot, staff, { anyPlace = false } = {}) {
   const vialKind = isKitProduct(product);
   const machineKind = isMachineProduct(product);
   if (!isSharedProduct(product) && !vialKind && !machineKind) throw new Error("This product isn't set up as shared across patients.");
   if (!lot || !["shelf", "jt"].includes(lot.loc)) throw new Error("Choose which one to open.");
-  if (machineKind && (lot.loc !== "shelf" || (lot.place && lot.place !== product.machine))) {
+  if (machineKind && (lot.loc !== "shelf" || (lot.place && lot.place !== product.machine && !anyPlace))) {
     throw new Error("Fit it from the machine's own spares or the Main shelf.");
   }
   const pRef = doc(db, "inv_products", product.id);
@@ -4678,6 +4712,26 @@ export async function finishContainer(c, { reason = "Empty", note = "" }, staff)
         x.used && x.doseUnit ? `${x.used} ${x.doseUnit} recorded` : "", text].filter(Boolean).join(" · ").slice(0, 500),
     });
   });
+}
+
+// A machine consumable fitted when no spare is recorded anywhere (staff took one the portal didn't know about).
+// Nothing comes off stock: the new one is on the machine so its lines count down, and the gap is left for an Admin.
+export async function fitWithoutSpare(product, staff, note = "") {
+  if (!isMachineProduct(product) || !product.machine) throw new Error("This product isn't fitted to a machine.");
+  const pSnap = await getDoc(doc(db, "inv_products", product.id));
+  if (!pSnap.exists()) throw new Error("This product no longer exists.");
+  const oRef = doc(collection(db, "inv_open"));
+  const b = writeBatch(db);
+  b.set(oRef, openDocData(product.id, pSnap.data(), { loc: "shelf" }, staff,
+    { kind: "machine", place: product.machine, noStock: true }));
+  logMove(b, staff, {
+    type: "machine-fit", productId: product.id, productName: String(pSnap.data().name || product.name),
+    unit: String(pSnap.data().stockUnit || product.stockUnit || "item"), lines: [],
+    reason: "Fitted: no spare in stock", ref: oRef.id,
+    note: ["No spare was recorded anywhere, so stock wasn't changed", clip(note, 200)].filter(Boolean).join(" · ").slice(0, 500),
+  });
+  await b.commit();
+  return oRef.id;
 }
 
 /* ===================== Kit days: Start of Day (and later End of Day) per injector ===================== */

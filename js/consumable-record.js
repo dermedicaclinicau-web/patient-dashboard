@@ -1,20 +1,22 @@
-// Scanner → Record usage: what a room or machine used, from one photo of it.
+// Scanner → Checkout to room or device: what a room or machine used, from one photo of it.
 // 1 Where are you? · 2 Take a photo of exactly what you're taking · 3 Is this right? · 4 Saved.
-// The AI finds the products; staff check them against the product photos, then it comes off that room's stock
-// (the Main shelf when the room has none). A product already on a treatment record today is only logged, unless staff say it's extra.
-// A machine consumable (e.g. an Ultraformer cartridge) is fitted to its machine when it's saved: one spare comes off stock
-// (the machine's own first, then the Main shelf, oldest expiry first) and the one on the machine is marked finished. Nothing to choose.
-// Not recognised: the card shows the products it's most likely to be (words on the label, what that room keeps, what's usually
-// taken there) as photos to tap, or a close-up of just that one is read again. Choices are remembered on this device.
+// The AI finds the products; staff check them, then it comes off stock: the room's own first, then the Main shelf,
+// then any other room or machine that has it (oldest expiry first). Save always works: anything not found anywhere,
+// or a stock write that fails, is saved to "Used, but not in stock" (inv_not_in_stock) for an Admin to sort out.
+// A product already on a treatment record today is only logged, unless staff say it's extra.
+// A machine consumable (e.g. an Ultraformer cartridge) is fitted when it's saved: one spare comes off stock (the machine's
+// own, the Main shelf, then another room), or with none anywhere it's still fitted and left for an Admin. The one on the
+// machine is marked finished. Not recognised: the likely products are shown as photos to tap, or a close-up is read again.
+// What it learns (label words, what each room takes, how products look) is shared with every device.
 import {
   getPlaces, orderedPlaces, listProducts, isKitProduct, isMachineProduct, isSharedProduct,
   recordRoomUse, roomUseContext, getMyLastPlace, setMyLastPlace, plural, unitPlural, catLabel,
-  listAllLots, listOpenContainers, openContainer, finishContainer, expiryState, fefo, batchName, getTopUpLevels,
+  listAllLots, listOpenContainers, openContainer, finishContainer, fitWithoutSpare, expiryState, fefo, batchName, getTopUpLevels,
 } from "./inventory-api.js";
 import { preparePhoto, readConsumables, uploadUsePhoto } from "./scanner-api.js";
 import { showToast } from "./utils.js";
 import { db, auth } from "./firebase-config.js";
-import { doc, getDoc, setDoc, updateDoc, increment, serverTimestamp } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
+import { doc, getDoc, setDoc, updateDoc, increment, serverTimestamp, collection, addDoc } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
 
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 const ic = (d) => `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${d}</svg>`;
@@ -138,6 +140,19 @@ export function mountConsumableRecord(el, { staff, onExit = null } = {}) {
   const prodOf = (id) => st.products.find((p) => p.id === id) || null;
   const placeOf = (id) => st.places.find((x) => x.id === id) || null;
   const units = (it, p) => (it.mode === "box" ? it.n * per(p) : it.n);
+  /* ---------- Used, but not in stock: saved for the Admins to sort out, so staff are never stuck ---------- */
+  const errText = (ex) => String((ex && (ex.code || ex.message)) || "unknown").slice(0, 300);
+  async function logNotInStock(p, { qty, kind, reason, error = "", photo = null }) {
+    const u = auth.currentUser;
+    await addDoc(collection(db, "inv_not_in_stock"), {
+      productId: String(p.id), productName: String(p.name || "").slice(0, 150),
+      qty: Math.max(0.01, Number(qty) || 1), unit: String(p.stockUnit || "").slice(0, 40),
+      place: String(st.place.id), placeName: String(st.place.name || "").slice(0, 120),
+      kind, reason, error: String(error || "").slice(0, 300),
+      photoUrl: photo && photo.url ? String(photo.url).slice(0, 1000) : "",
+      status: "open", by: String((staff && staff.name) || "").slice(0, 120), byUid: u ? u.uid : "", at: serverTimestamp(),
+    });
+  }
 
   /* ---------- Machine consumables: fitted when saved (lines are recorded on the treatment record) ---------- */
   const machineName = (p) => (placeOf(p.machine) || {}).name || "the machine";
@@ -146,10 +161,11 @@ export function mountConsumableRecord(el, { staff, onExit = null } = {}) {
     const f = st.fit || { lots: [], open: [] };
     const fitted = f.open.filter((c) => c.productId === p.id && c.kind === "machine" && c.place === p.machine);
     const left = Math.round(fitted.reduce((a, c) => a + Math.max(0, (c.size || p.dosePer) - (Number(c.used) || 0)), 0) * 100) / 100;
-    const lots = f.lots.filter((x) => x.productId === p.id && x.loc === "shelf" && x.qty > 0
-        && (!x.place || x.place === p.machine) && expiryState(x.expiry) !== "expired")
-      .map((x) => ({ ...x, where: x.place ? machineName(p) : "the Main shelf" }))
-      .sort((a, b) => Number(b.place === p.machine) - Number(a.place === p.machine) || fefo(a, b));
+    const rank = (x) => (x.place === p.machine ? 0 : !x.place ? 1 : 2);
+    const lots = f.lots.filter((x) => x.productId === p.id && x.loc === "shelf" && x.qty > 0 && expiryState(x.expiry) !== "expired")
+      .map((x) => ({ ...x, where: x.place === p.machine ? machineName(p)
+        : x.place ? ((placeOf(x.place) || {}).name || "another room") : "the Main shelf" }))
+      .sort((a, b) => rank(a) - rank(b) || fefo(a, b));
     return { fitted, left, lots };
   }
   async function loadFit() {
@@ -164,14 +180,15 @@ export function mountConsumableRecord(el, { staff, onExit = null } = {}) {
   const hasMc = () => st.items.some((it) => isMc(prodOf(it.productId)));
   async function ensureFit() { if (hasMc() && (!st.fit || st.fit.failed)) await loadFit(); }
 
-  // Fits one: off stock and onto the machine, then the one that was on it is marked finished
+  // Fits one: a spare off stock (the machine's own, the Main shelf, then another room), or with none anywhere it's
+  // still fitted and left for an Admin. Then the one that was on it is marked finished.
   async function fitOne(p) {
     await loadFit();   // fresh: a spare may have been used, or one fitted, since the list was shown
     if (st.fit.failed) throw new Error("couldn't check the machine. Try again");
     const f = fitInfo(p);
-    const lot = f.lots[0];
-    if (!lot) throw new Error(`none in stock on ${machineName(p)} or the Main shelf`);
-    await openContainer(p, lot, staff);
+    const lot = f.lots[0] || null;
+    if (lot) await openContainer(p, lot, staff, { anyPlace: true });
+    else await fitWithoutSpare(p, staff, `Checked out at ${st.place.name}`);
     let replaced = 0;
     for (const c of f.fitted) {
       const left = Math.max(0, (c.size || p.dosePer) - (Number(c.used) || 0));
@@ -184,7 +201,6 @@ export function mountConsumableRecord(el, { staff, onExit = null } = {}) {
     }
     return { lot, replaced };
   }
-
   // A product found in the photo, or added by hand. Boxes when the photo shows a box; single items otherwise.
   const newItem = (productId, n = 1, text = "", conf = 1, fromPhoto = false) => {
     const p = prodOf(productId);
@@ -319,17 +335,16 @@ export function mountConsumableRecord(el, { staff, onExit = null } = {}) {
   function machineItemHtml(it, i, p) {
     const f = st.fit && !st.fit.failed ? fitInfo(p) : null;
     const lot = f ? f.lots[0] : null;
-    const none = !!f && !lot;
     const line = !st.fit ? "Checking the machine…"
       : !f ? "Couldn't check the machine. It's checked again when you save."
       : lot ? `Fitted to ${machineName(p)} when you save · from ${lot.where}${lot.batch ? ` (${batchName(p)} ${lot.batch})` : ""}` : "";
     const old = f && f.left > 0 ? `The one on it now (${fmt(f.left)} ${p.doseUnit} left) is marked finished.` : "";
-    return `<div class="cr-item${none ? " is-unknown" : ""}">
+    return `<div class="cr-item">
       <span class="cr-ph">${thumbOf(p)}</span>
       <div class="cr-item-main">
         <strong>${esc(p.name)}</strong>
         <small>${esc([p.brand, `1 ${p.stockUnit}`].filter(Boolean).join(" · "))}</small>
-        ${none ? `<span class="cr-tag">None in stock on ${esc(machineName(p))} or the Main shelf, so it can't be fitted</span>`
+        ${f && !lot ? `<span class="cr-info">No spare in stock anywhere. It's still fitted to ${esc(machineName(p))} when you save, and an Admin sorts out the stock.</span>`
           : `<small class="cr-eq">${esc(line)}</small>`}
         ${old ? `<small>${esc(old)}</small>` : ""}
         ${itemActs(i)}
@@ -363,7 +378,7 @@ export function mountConsumableRecord(el, { staff, onExit = null } = {}) {
     const c = st.ctx.get(p.id);
     const u = p.stockUnit, ou = p.orderUnit || "box", boxed = per(p) > 1;
     const total = units(it, p);
-    const where = c ? `${st.place.name}: ${c.room} · Main shelf: ${c.main}` : "";
+    const where = c ? `${st.place.name}: ${c.room} · Main shelf: ${c.main}${c.other ? ` · Other rooms: ${c.other}` : ""}` : "";
     const warn = c && c.treated ? `<div class="cr-warn" role="group" aria-label="Already on a treatment record">
         <strong>Already on ${esc(plural(c.treated, "treatment record"))} today${c.treatedHere ? ` in ${esc(st.place.name)}` : ""}</strong>
         <label><input type="radio" name="dd${i}" data-deduct="${i}" value="0"${it.deduct ? "" : " checked"} />
@@ -387,6 +402,8 @@ export function mountConsumableRecord(el, { staff, onExit = null } = {}) {
         </div>
         ${boxed && it.mode === "box" ? `<small class="cr-eq">= ${esc(plural(total, u))}</small>` : ""}
         ${warn}
+        ${c && it.deduct !== false && !(Number(c.room) > 0) && !(Number(c.main) > 0) && !(Number(c.other) > 0)
+          ? `<span class="cr-info">None in stock in ${esc(st.place.name)}, on the Main shelf or in other rooms. Save anyway: an Admin sorts out the stock.</span>` : ""}
         ${itemActs(i)}
       </div></div>`;
   }
@@ -529,7 +546,7 @@ export function mountConsumableRecord(el, { staff, onExit = null } = {}) {
     st.err = "";
     draw();
     let photo = null;
-    if (st.photo && ready.some((it) => !isMc(prodOf(it.productId)))) {
+    if (st.photo) {
       try { photo = await uploadUsePhoto(st.photo); }
       catch (ex) { console.warn("Usage photo not saved:", ex); }   // the usage is still saved
     }
@@ -540,12 +557,18 @@ export function mountConsumableRecord(el, { staff, onExit = null } = {}) {
       if (isMc(p)) {
         try {
           const r = await fitOne(p);
+          if (!r.lot) logNotInStock(p, { qty: 1, kind: "machine", reason: "none-in-stock", photo })
+            .catch((err) => console.warn("Not-in-stock not saved:", err));
           saved.push({ p, qty: 1, unit: p.stockUnit, note: [`Fitted to ${machineName(p)}`,
-            r.lot.batch ? `${batchName(p)} ${r.lot.batch}` : "", `${fmt(p.dosePer)} ${p.doseUnit} ready`,
+            r.lot ? (r.lot.where !== machineName(p) ? `from ${r.lot.where}` : "") : "no spare was in stock, so an Admin will check it",
+            r.lot && r.lot.batch ? `${batchName(p)} ${r.lot.batch}` : "", `${fmt(p.dosePer)} ${p.doseUnit} ready`,
             r.replaced ? "the old one is marked finished" : ""].filter(Boolean).join(" · ") });
         } catch (ex) {
           console.error("Not fitted:", p.name, ex);
-          fail(p, ex);
+          try {
+            await logNotInStock(p, { qty: 1, kind: "machine", reason: "save-failed", error: errText(ex), photo });
+            saved.push({ p, qty: 1, unit: p.stockUnit, note: "Saved · an Admin will finish it on the system" });
+          } catch (ex2) { console.error("Not-in-stock not saved:", ex2); fail(p, ex2); }
         }
         continue;
       }
@@ -554,16 +577,27 @@ export function mountConsumableRecord(el, { staff, onExit = null } = {}) {
       try {
         const r = await recordRoomUse(p, { place: st.place.id, placeName: st.place.name, qty, deduct: it.deduct !== false,
           photo, treated: c.treated || 0 }, staff);
+        if (it.deduct !== false && r.short) {
+          logNotInStock(p, { qty: r.short, kind: "room", reason: r.taken ? "short" : "none-in-stock", photo })
+            .catch((err) => console.warn("Not-in-stock not saved:", err));
+        }
+        const ownN = r.taken - r.fromMain - (r.fromOther || 0);
         const note = it.deduct === false ? "Logged only: already on a treatment record"
-          : r.short && !r.taken ? "Logged: none of it was in stock"
-          : r.fromMain ? `${r.fromMain} from the Main shelf (none in ${st.place.name})${r.short ? ` · ${r.short} weren't in stock` : ""}`
-          : `Taken from ${st.place.name}${r.short ? ` · ${r.short} weren't in stock` : ""}`;
+          : r.short && !r.taken ? "Saved · none was in stock, so an Admin will check it"
+          : [ownN > 0 ? `Taken from ${st.place.name}` : "",
+             r.fromMain ? `${r.fromMain} from the Main shelf` : "",
+             r.fromOther ? `${r.fromOther} from ${(r.fromPlaces || []).map((x) => x.name).join(", ")}` : "",
+             r.short ? `${r.short} weren't in stock, an Admin will check` : ""].filter(Boolean).join(" · ");
         saved.push({ p, qty, unit: p.stockUnit, note });
       } catch (ex) {
         console.error("Room usage not saved:", p.name, ex);
-        fail(p, ex);
+        try {
+          await logNotInStock(p, { qty, kind: "room", reason: "save-failed", error: errText(ex), photo });
+          saved.push({ p, qty, unit: p.stockUnit, note: "Saved · not taken off stock yet, an Admin will check it" });
+        } catch (ex2) { console.error("Not-in-stock not saved:", ex2); fail(p, ex2); }
       }
     }
+    
     st.busy = false;
     setMyLastPlace(st.place.id).catch(() => {});
     st.last = st.place.id;
@@ -813,6 +847,7 @@ function injectExtraStyles() {
 .cr-tag.is-mem{background:#e0f2fe;color:#075985}
 .cr-pick-sec{margin:10px 6px 2px;font-size:12.5px;font-weight:700;letter-spacing:.05em;text-transform:uppercase;color:#64748b}
 .cr-note{margin:10px 2px 0;padding:10px 12px;border-radius:12px;background:#fffbeb;color:#92400e;font-size:14px}
+.cr-info{align-self:stretch;margin-top:6px;padding:9px 12px;border-radius:12px;background:#eff6ff;color:#1e3a8a;font-size:13.5px;font-weight:600;line-height:1.35}
 @media (max-width:520px){.cr-sug{grid-template-columns:repeat(2,minmax(0,1fr))}}`;
   document.head.appendChild(s);
 }
