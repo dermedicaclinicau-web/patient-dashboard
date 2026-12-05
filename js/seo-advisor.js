@@ -8,7 +8,7 @@ import {
   doc, collection, query, where, orderBy, limit, onSnapshot, writeBatch, updateDoc, getDocs, serverTimestamp,
 } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
 import { npath, titleOf, pageIndex, pageOf, trackChip } from "./seo-work.js";
-import { stashPostDraft } from "./seo-post.js";
+import { stashPostDraft } from "./seo-post.js?v=6";
 import { actionsHtml, actionsClick } from "./seo-advisor-act.js";
 
 const MODES = [["auto", "Anything"], ["goal", "A goal"], ["page", "A page"], ["question", "A question"]];
@@ -184,7 +184,8 @@ export function renderAdvisor(body, c) {
   const can = canAsk(c);
   const canWp = typeof c.can === "function" && c.can("seo.pages");   // Website: edit pages
   const idx = pageIndex(w, c.data);
-  const S = { threads: [], msgs: [], threadsReady: false, msgsReady: false };
+  const S = { threads: [], msgs: [], threadsReady: false, msgsReady: false,
+    mem: [], memReady: false, memErr: false, memPend: [], memGone: new Set() };   // clinic memory, facts waiting to save, facts being forgotten
 
   const wrap = document.createElement("div");
   wrap.className = "seo-adv";
@@ -202,6 +203,21 @@ export function renderAdvisor(body, c) {
     drawSide();
     if (ui.thread) drawHead();
   }, (e) => { side.innerHTML = `<p class="seo-note seo-err">${esc(/permission/i.test(e.message || "") ? "The Advisor needs the new database rules." : e.message)}</p>`; }));
+
+  /* --- clinic memory (seo_settings/advisor, saved by Seo10.gs) --- */
+  w.advUnsub.push(onSnapshot(doc(db, "seo_settings", "advisor"), (snap) => {
+    if (!wrap.isConnected) return stop();
+    let list = [];
+    try { list = JSON.parse((snap.exists() && snap.data().json) || "[]"); } catch { list = []; }
+    S.mem = Array.isArray(list) ? list : [];
+    S.memReady = true;
+    S.memErr = false;
+    const before = S.memPend.length + S.memGone.size;
+    S.memPend = S.memPend.filter((p) => !memHas(p.text));
+    [...S.memGone].forEach((id) => { if (!S.mem.some((m) => m.id === id)) S.memGone.delete(id); });
+    drawSide();
+    if (S.memPend.length + S.memGone.size !== before) drawConv();   // "Remember" buttons in answers become ✓
+  }, () => { S.memReady = true; S.memErr = true; drawSide(); }));
 
   function goalProgress(g) {
     if (!g || !g.from || !g.to) return null;
@@ -238,11 +254,59 @@ export function renderAdvisor(body, c) {
           <span class="seo-note">${t.busy ? `<i class="seo-adv-pulse"></i>Thinking…` : `${esc(k[0])} · ${esc(when(t.updatedAt))}`}</span>
           ${gp ? `<span class="seo-adv-mini"><i style="width:${pct}%"></i></span>` : ""}</span></button>`;
     };
+    const keep = side.querySelector("[data-adv-memin]")?.value || "";
+    const typing = document.activeElement?.matches?.("[data-adv-memin]");
     side.innerHTML = `
       ${can ? `<button class="seo-btn on seo-adv-newbtn" type="button" data-adv-new>+ New question</button>` : ""}
+      ${memHtml(keep)}
       ${goals.length ? `<h4>Goals</h4>${goals.map(item).join("")}` : ""}
       <h4>Conversations</h4>
       ${!S.threadsReady ? `<p class="seo-note">Loading…</p>` : rest.length ? rest.map(item).join("") : `<p class="seo-note">Nothing asked yet.</p>`}`;
+    if (typing) {   // a redraw while typing a fact keeps the cursor where it was
+      const x = side.querySelector("[data-adv-memin]");
+      if (x) { x.focus(); x.setSelectionRange(x.value.length, x.value.length); }
+    }
+  }
+
+  /* --- clinic memory --- */
+  const memHas = (t) => S.mem.some((m) => String(m.text).toLowerCase() === String(t).toLowerCase());
+  const memWaiting = (t) => S.memPend.some((p) => p.text.toLowerCase() === String(t).toLowerCase());
+  function memHtml(keep) {
+    const slow = S.memPend.some((p) => p.slow);
+    return `<details class="seo-adv-mem" data-adv-memd${ui.memOpen ? " open" : ""}>
+      <summary>📌 Clinic memory <span class="seo-adv-memn">${S.mem.length}</span></summary>
+      <p class="seo-note">The Advisor follows these in every answer: prices, doctors, treatments, words to avoid, which page owns which search.</p>
+      ${S.memErr ? `<p class="seo-note seo-err">The memory couldn't be read.</p>` : !S.memReady ? `<p class="seo-note">Loading…</p>`
+        : S.mem.length ? `<ul class="seo-adv-memlist">${S.mem.map((m) => `<li${S.memGone.has(m.id) ? ' class="is-gone"' : ""}><span>${esc(m.text)}</span>${
+          can ? `<button type="button" class="seo-adv-memx" data-adv-forget="${esc(m.id)}" title="Forget this" aria-label="Forget: ${esc(m.text)}"${
+            S.memGone.has(m.id) ? " disabled" : ""}>✕</button>` : ""}</li>`).join("")}</ul>`
+        : `<p class="seo-note">Nothing saved yet.</p>`}
+      ${S.memPend.map((p) => `<p class="seo-adv-mempend">⏳ Saving “${esc(p.text)}”</p>`).join("")}
+      ${slow ? `<p class="seo-note">It's saved when the Advisor next checks (every minute, 6am–10pm).</p>` : ""}
+      ${can ? `<div class="seo-adv-memadd"><input class="seo-input" data-adv-memin maxlength="300" value="${esc(keep)}" placeholder="e.g. Ultherapy consultations are free">
+        <button class="seo-btn" type="button" data-adv-memadd>Add</button></div>` : ""}
+    </details>`;
+  }
+  // mode "remember" (text: the fact) or "forget" (text: the fact's id). Seo10.gs saves it.
+  async function memSend(mode, text) {
+    text = String(text || "").replace(/\s+/g, " ").trim();
+    if (!can || !text) return false;
+    if (mode === "remember" && text.length < 6) { toast("Write the whole fact, e.g. “Ultherapy consultations are free”.", true); return false; }
+    if (mode === "remember" && (memHas(text) || memWaiting(text))) { toast("That's already in the memory."); return false; }
+    const b = writeBatch(db);
+    b.set(doc(collection(db, "seo_advisor_msgs")), { threadId: "_memory", role: "user", status: "new", text: text.slice(0, 300),
+      mode, page: "", by: uid(), byName: myName(c), at: serverTimestamp() });
+    try {
+      await b.commit();
+      if (mode === "remember") {
+        const p = { text };
+        S.memPend.push(p);
+        setTimeout(() => { if (S.memPend.includes(p) && wrap.isConnected) { p.slow = true; drawSide(); } }, 120000);
+      } else S.memGone.add(text);
+      ui.memOpen = true;
+      drawSide();
+      return true;
+    } catch (e) { toast(/permission/i.test(e.message || "") ? "You don't have permission to change the memory." : e.message, true); return false; }
   }
 
   /* --- asking --- */
@@ -419,6 +483,12 @@ export function renderAdvisor(body, c) {
       ${a.targets.length ? `<div class="seo-adv-sec"><h4>Targets</h4><div class="seo-adv-targets">${a.targets.map((t) =>
         `<div class="seo-adv-target"><span class="seo-note">${esc(t.label)}</span><strong>${esc(t.value)}</strong></div>`).join("")}</div></div>` : ""}
 
+      ${(a.remember || []).length ? `<div class="seo-adv-rem"><div><strong>📌 Worth remembering?</strong>
+          <span class="seo-note">Saved facts are used in every answer from now on.</span></div>
+        ${a.remember.map((r) => `<div class="seo-adv-remrow"><span>${esc(r)}</span>${memHas(r) ? `<span class="seo-adv-chk">✓ Remembered</span>`
+          : memWaiting(r) ? `<span class="seo-note">⏳ Saving…</span>`
+          : can ? `<button class="seo-btn" type="button" data-adv-rem="${esc(r)}">Remember</button>` : ""}</div>`).join("")}</div>` : ""}
+
       ${a.honest ? `<div class="seo-adv-honest"><strong>Honest check:</strong> ${esc(a.honest)}</div>` : ""}
 
       <div class="seo-w-acts">
@@ -474,7 +544,7 @@ export function renderAdvisor(body, c) {
   }
 
   function drawMain() {
-    (w.advUnsub || []).splice(1).forEach((f) => { try { f(); } catch { /* */ } });   // keep the list listener, stop the old conversation
+    (w.advUnsub || []).splice(2).forEach((f) => { try { f(); } catch { /* */ } });   // keep the list and memory listeners, stop the old conversation
     if (!ui.thread) { main.innerHTML = newHtml(); drawSide(); return; }
     main.innerHTML = `<div class="seo-adv-thead" data-adv-head></div><div class="seo-adv-conv" data-adv-conv></div><div class="seo-adv-foot" data-adv-foot></div>`;
     drawHead();
@@ -542,6 +612,19 @@ export function renderAdvisor(body, c) {
     const t = e.target.closest("button");
     if (!t || t.dataset.open !== undefined) return;   // seo.js opens page details
     const d = t.dataset;
+    if (d.advMemadd !== undefined) {
+      if (await memSend("remember", side.querySelector("[data-adv-memin]")?.value)) {
+        const x = side.querySelector("[data-adv-memin]");
+        if (x) x.value = "";
+      }
+      return;
+    }
+    if (d.advForget) {
+      const m = S.mem.find((x) => x.id === d.advForget);
+      if (m && confirm(`Forget “${m.text}”? The Advisor stops using it.`)) await memSend("forget", m.id);
+      return;
+    }
+    if (d.advRem) { t.disabled = true; await memSend("remember", d.advRem); drawConv(); return; }
     if (d.advNew !== undefined) { ui.thread = ""; ui.mode = "auto"; ui.page = ""; drawMain(); main.querySelector("[data-adv-q]")?.focus(); return; }
     if (d.advTh) { ui.thread = d.advTh; drawMain(); return; }
     if (d.advMode) { ui.text = main.querySelector("[data-adv-q]")?.value || ""; ui.mode = d.advMode; main.innerHTML = newHtml(); main.querySelector("[data-adv-q]")?.focus(); return; }
@@ -665,7 +748,10 @@ export function renderAdvisor(body, c) {
     }
   });
 
+  wrap.addEventListener("toggle", (e) => { if (e.target.matches?.("[data-adv-memd]")) ui.memOpen = e.target.open; }, true);
+
   wrap.addEventListener("keydown", (e) => {
+    if (e.key === "Enter" && e.target.matches("[data-adv-memin]")) { e.preventDefault(); side.querySelector("[data-adv-memadd]")?.click(); return; }
     if ((e.ctrlKey || e.metaKey) && e.key === "Enter") {
       if (e.target.matches("[data-adv-q]")) { e.preventDefault(); wrap.querySelector("[data-adv-ask]")?.click(); }
       if (e.target.matches("[data-adv-fq]")) { e.preventDefault(); wrap.querySelector("[data-adv-send]")?.click(); }
@@ -780,6 +866,25 @@ const CSS = `
 .seo-adv-noacts{margin-top:12px;padding:10px 12px;border:1px dashed #c7d2fe;border-radius:12px;background:#f8faff;font-size:13px}
 .seo-adv-noacts ul{margin:6px 0 8px;padding-left:18px;color:#475569}
 .seo-adv-noacts .seo-btn{margin-top:4px}
+.seo-adv-mem{margin:8px 0 4px;padding:8px 10px;border:1px solid #fde68a;border-radius:10px;background:#fffbeb;font-size:13px}
+.seo-adv-mem summary{display:flex;align-items:center;gap:6px;font-weight:600;list-style:none;cursor:pointer}
+.seo-adv-mem summary::-webkit-details-marker{display:none}
+.seo-adv-mem[open] summary{margin-bottom:6px}
+.seo-adv-memn{margin-left:auto;min-width:20px;padding:0 6px;border-radius:999px;background:#fef3c7;color:#92400e;font-size:11px;font-weight:700;line-height:18px;text-align:center}
+.seo-adv-memlist{list-style:none;margin:6px 0;padding:0;max-height:260px;overflow:auto}
+.seo-adv-memlist li{display:flex;gap:6px;align-items:flex-start;padding:5px 0;border-top:1px solid #fde68a;line-height:1.4}
+.seo-adv-memlist li:first-child{border-top:0}
+.seo-adv-memlist li span{flex:1;min-width:0}
+.seo-adv-memlist li.is-gone{opacity:.45;text-decoration:line-through}
+.seo-adv-memx{flex:none;padding:0 4px;border:0;background:none;color:#94a3b8;font:inherit;cursor:pointer}
+.seo-adv-memx:hover{color:#b91c1c}
+.seo-adv-mempend{margin:4px 0;color:#92400e;font-size:12.5px}
+.seo-adv-memadd{display:flex;gap:6px;margin-top:6px}
+.seo-adv-memadd .seo-input{flex:1;min-width:0}
+.seo-adv-rem{margin-top:14px;padding:10px 12px;border:1px solid #fde68a;border-radius:12px;background:#fffbeb;font-size:13px}
+.seo-adv-rem > div:first-child{display:flex;flex-wrap:wrap;gap:4px 10px;align-items:baseline;margin-bottom:4px}
+.seo-adv-remrow{display:flex;align-items:center;gap:10px;padding:6px 0;border-top:1px dashed #fde68a}
+.seo-adv-remrow > span:first-child{flex:1;min-width:0;line-height:1.45}
 @media (max-width:900px){.seo-adv-grid{grid-template-columns:1fr}.seo-adv-side{position:static;max-height:none}.seo-adv-tg{grid-template-columns:1fr}}
 `;
 
