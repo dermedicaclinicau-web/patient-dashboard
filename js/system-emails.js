@@ -55,6 +55,8 @@ const I = {
   notes: ic('<path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="8" y1="13" x2="16" y2="13"/><line x1="8" y1="17" x2="13" y2="17"/>'),
   social: ic('<circle cx="18" cy="5" r="3"/><circle cx="6" cy="12" r="3"/><circle cx="18" cy="19" r="3"/><line x1="8.6" y1="13.5" x2="15.4" y2="17.5"/><line x1="15.4" y1="6.5" x2="8.6" y2="10.5"/>'),
   flow: ic('<circle cx="6" cy="5" r="2"/><circle cx="18" cy="19" r="2"/><path d="M8 5h6a4 4 0 0 1 0 8H10a4 4 0 0 0 0 8h6"/>'),
+  sun: ic('<circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/>'),
+  moon: ic('<path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z"/>'),
 };
 
 /* ===================== Moments: what can start a system email ===================== */
@@ -135,6 +137,27 @@ const MOMENTS = [
     fields: [["product", "Product", "text"], ["stage", "Stage", "choice", [["recount", "Waiting for a recount"], ["review", "Waiting for review"]]]],
     finished: "it's closed",
   },
+  {
+    key: "eod.done", group: "Start & End of Day", icon: "moon", label: "A staff member ends their day", short: "End of Day",
+    record: "day", tick: null, photo: false, event: true,
+    people: [["staff", "The staff member themselves"]],
+    blanks: [["Staff name", "Nurse Kim"], ["Date", "4 Dec 2026"], ["Started at", "8:02 am"], ["Ended at", "5:41 pm"],
+      ["Hours", "9 h 39 min"], ["Kit differences", "0"]],
+    blocks: ["Answers", "Kit counts"], need: "",
+    fields: [["staff", "Staff member", "text"], ["differences", "Kit differences", "number"], ["injector", "They counted a kit", "bool"]],
+    finished: "its cards have run (once for each End of Day)",
+  },
+  {
+    key: "sod.done", group: "Start & End of Day", icon: "sun", label: "A staff member starts their day", short: "Start of Day",
+    record: "day", tick: null, photo: false, event: true,
+    people: [["staff", "The staff member themselves"]],
+    blanks: [["Staff name", "Nurse Kim"], ["Date", "4 Dec 2026"], ["Started at", "8:02 am"],
+      ["Kit differences", "0"], ["Overnight differences", "0"]],
+    blocks: ["Kit counts"], need: "",
+    fields: [["staff", "Staff member", "text"], ["differences", "Kit differences", "number"],
+      ["overnight", "Overnight kit differences", "number"], ["notInjecting", "Not injecting today", "bool"]],
+    finished: "its cards have run (once for each Start of Day)",
+  },
   { key: "refund.step", group: "Refunds", icon: "cash", label: "A refund step is waiting", soon: true },
   { key: "task.overdue", group: "Tasks", icon: "tasks", label: "A staff task is overdue", soon: true },
   { key: "notes.draft", group: "Clinical", icon: "notes", label: "Consultation notes are still Draft", soon: true },
@@ -154,6 +177,11 @@ const tableHtml = (rows, acc) => `<div style="margin:16px 0;border:1px solid #e5
     <th align="right" style="padding:10px 12px;color:#fff;font-size:13px">Qty</th></tr>
   ${rows.map(([n, q]) => `<tr><td style="${tdS}">${n}</td><td align="right" style="${tdS}">${q}</td></tr>`).join("")}</table></div>`;
 const btnHtml = (label, acc) => `<p style="margin:18px 0"><a href="#" style="display:inline-block;padding:12px 26px;background:${acc};color:#fff;border-radius:999px;font-weight:700;text-decoration:none">${esc(label)}</a></p>`;
+const qaHtml = (rows, acc, h1 = "Question", h2 = "Answer") => `<div style="margin:16px 0;border:1px solid #e5e7eb;border-radius:12px;overflow:hidden">
+  <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="width:100%;border-collapse:collapse;font-family:Arial,Helvetica,sans-serif;font-size:14px;color:#1e293b">
+  <tr style="background:${acc}"><th align="left" style="padding:10px 12px;color:#fff;font-size:13px">${h1}</th>
+    <th align="left" style="padding:10px 12px;color:#fff;font-size:13px">${h2}</th></tr>
+  ${rows.map(([q, a]) => `<tr><td style="${tdS}">${q}</td><td style="${tdS}">${a}</td></tr>`).join("")}</table></div>`;
 function sampleBlock(name, m, acc) {
   if (name === "Docket table" || name === "Order table") return tableHtml([["Example Serum 30ml", 4], ["Example Cleanser 200ml", 2]], acc);
   if (name === "Receive button" || name === "Open button") return btnHtml(m.button, acc);
@@ -161,6 +189,8 @@ function sampleBlock(name, m, acc) {
     <li>Check each item against the box and fix the numbers with − and +.</li><li>Press Receive stock.</li></ol>`;
   if (name === "Flags") return `<ul style="margin:0 0 14px 18px;padding:0;line-height:1.7"><li>Date not on the sheet: the scan date is used</li>
     <li>Written “Xmas”, but a fee of $45 was read</li></ul>`;
+  if (name === "Answers") return qaHtml([["How did today go?", "Busy but smooth"], ["Anything to restock?", "Gauze in Room 3"], ["Any incidents?", "No"]], acc);
+  if (name === "Kit counts") return qaHtml([["Example Toxin 100u", "250 units · matches"], ["Example Filler 1ml", "3 · 1 short"]], acc, "Product", "Counted");
   return "";
 }
 // A part on a line of its own replaces the whole paragraph (the same as Apps Script does)
@@ -353,7 +383,8 @@ function snapshot(d = {}) {
   return {
     name: String(d.name || ""),
     description: String(d.description || ""),
-    trigger: { moment: momentBy(t.moment) ? t.moment : "docket.waiting", existing: t.existing === true, rules: cleanRules(t.rules) },
+    trigger: { moment: momentBy(t.moment) ? t.moment : "docket.waiting",
+  existing: t.existing === true && !(momentBy(t.moment) || {}).event, rules: cleanRules(t.rules) },
     steps: cleanSteps(d.steps),
     hours: { from: pickNum(HOUR_FROM, h.from, 8), to: pickNum(HOUR_TO, h.to, 18), skipClosed: h.skipClosed !== false },
     style: { background: EMAIL_BACKGROUNDS[0], accent: EMAIL_ACCENTS[0], width: 600, logo: true, footer: true, ...(d.style || {}) },
@@ -407,6 +438,27 @@ function recipe(m) {
   const card = (type, cfg) => ({ id: newId(), type, cfg: { ...blank(type).cfg, ...cfg } });
   const to = m.tick ? { to: "tick" } : { to: "person", person: m.people[0][0] };
   const blank0 = m.blanks[0][0];
+  if (m.key === "eod.done") {
+    return {
+      name: "End of Day summary",
+      description: "Tells the Admins each time someone ends their day, with their answers and kit counts.",
+      trigger: { moment: m.key },
+      steps: [card("email", { to: "admins", photo: false, subject: "End of Day: {Staff name}, {Date}",
+        body: P("Hi,", "<strong>{Staff name}</strong> ended their day at {Ended at} (started {Started at}, {Hours}).",
+          "{Answers}", "{Kit counts}") })],
+    };
+  }
+  if (m.key === "sod.done") {
+    return {
+      name: "Start of Day: kit difference",
+      description: "Tells the Admins when someone's kit doesn't match at Start of Day.",
+      trigger: { moment: m.key, rules: { match: "any", rules: [
+        { field: "differences", op: "gt", value: "0" }, { field: "overnight", op: "gt", value: "0" }] } },
+      steps: [card("email", { to: "admins", photo: false, subject: "Start of Day kit difference: {Staff name}, {Date}",
+        body: P("Hi,", "<strong>{Staff name}</strong> started their day at {Started at}. Their kit count has "
+          + "{Kit differences} difference(s), and {Overnight differences} since their last End of Day.", "{Kit counts}") })],
+    };
+  }
   if (m.key === "docket.waiting") {
     return {
       name: "Delivery docket scanned",
@@ -559,7 +611,8 @@ function gallery(staff) {
         <button type="button" class="ef-recipe${m.soon ? " is-soon" : ""}" data-moment="${m.key}"${m.soon ? " disabled" : ""}>
           <span class="ef-recipe-ico">${I[m.icon] || I.flow}</span>
           <span><strong>${esc(m.label)}</strong><small>${m.soon ? "Coming soon"
-            : esc(`An email to ${m.tick ? `everyone with “${m.tick[1]}”` : m.people[0][1].toLowerCase()}, then a reminder until ${m.finished}.`)}</small></span>
+            : esc(m.event ? `An email to the Admins each time ${m.label.charAt(0).toLowerCase() + m.label.slice(1).replace(/^a staff member /, "someone ")}.`
+           : `An email to ${m.tick ? `everyone with “${m.tick[1]}”` : m.people[0][1].toLowerCase()}, then a reminder until ${m.finished}.`)}</small></span>
         </button>`).join("")}</div>`).join("")}
       <div class="ef-gallery"><button type="button" class="ef-recipe is-blank" data-moment="blank">
         <span class="ef-recipe-ico">${I.plus}</span>
@@ -1093,8 +1146,8 @@ async function mountEditor(root, id, staff) {
             ${esc(x.label)}${x.soon ? ' <small class="muted">· coming soon</small>' : ""}</label>`).join("")}</div>`).join("")}
         <div class="tb-field"><span>Only start for ${esc(m.record)}s where… <small>(optional)</small></span>
           ${rulesHtml(t.rules, "trigger", `Every ${m.record} starts it.`)}</div>
-        <label class="fe-check"><input type="checkbox" data-f="trigger.existing"${t.existing ? " checked" : ""} />
-          Also start for ${esc(m.record)}s already waiting when it's turned on</label>
+        ${m.event ? "" : `<label class="fe-check"><input type="checkbox" data-f="trigger.existing"${t.existing ? " checked" : ""} />
+          Also start for ${esc(m.record)}s already waiting when it's turned on</label>`}
         <p class="tb-info">It stops by itself as soon as ${esc(m.finished)}.${m.builtin
           ? ` ${esc(m.record.charAt(0).toUpperCase() + m.record.slice(1))}s it doesn't start for still get the built-in email.` : ""}</p>
       </section>
@@ -1289,6 +1342,10 @@ async function mountEditor(root, id, staff) {
       setFlowValue(d.f, el);
       if (d.f === "trigger.moment") {
         flow.trigger.rules = { match: "all", rules: [] };
+      if (d.f === "trigger.moment") {
+        flow.trigger.rules = { match: "all", rules: [] };
+        if (mo().event) flow.trigger.existing = false;
+        
         const m = mo();
         walk(flow.steps, (s) => {
           if ((s.type === "email" || s.type === "todo") && s.cfg.to === "tick" && !m.tick) { s.cfg.to = m.people.length ? "person" : "admins"; s.cfg.person = m.people.length ? m.people[0][0] : ""; }
@@ -1578,8 +1635,10 @@ async function mountEditor(root, id, staff) {
         return;
       }
       const m = mo();
-      const who = `${flow.trigger.existing ? `${m.record.charAt(0).toUpperCase() + m.record.slice(1)}s already waiting start within 15 minutes, and new ones` : `New ${m.record}s`} start it as soon as they come in`;
-      const builtinNote = m.builtin ? `\n\nThe built-in email stops for every ${m.record} this starts for. Anything it leaves out still gets the built-in one.` : "";
+      const who = m.event ? `Each new ${m.short} starts it as soon as it's saved`
+        : `${flow.trigger.existing ? `${m.record.charAt(0).toUpperCase() + m.record.slice(1)}s already waiting start within 15 minutes, and new ones` : `New ${m.record}s`} start it as soon as they come in`;
+        
+     const builtinNote = m.builtin ? `\n\nThe built-in email stops for every ${m.record} this starts for. Anything it leaves out still gets the built-in one.` : "";
       if (!(await confirmDialog({
         title: `Turn on “${flow.name.trim()}”?`,
         message: mode === "real" ? `${who}.${builtinNote}`
