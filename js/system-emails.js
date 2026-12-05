@@ -1342,11 +1342,8 @@ async function mountEditor(root, id, staff) {
       setFlowValue(d.f, el);
       if (d.f === "trigger.moment") {
         flow.trigger.rules = { match: "all", rules: [] };
-      if (d.f === "trigger.moment") {
-        flow.trigger.rules = { match: "all", rules: [] };
-        if (mo().event) flow.trigger.existing = false;
-        
         const m = mo();
+        if (m.event) flow.trigger.existing = false;
         walk(flow.steps, (s) => {
           if ((s.type === "email" || s.type === "todo") && s.cfg.to === "tick" && !m.tick) { s.cfg.to = m.people.length ? "person" : "admins"; s.cfg.person = m.people.length ? m.people[0][0] : ""; }
           if (s.type === "email" && !m.photo) s.cfg.photo = false;

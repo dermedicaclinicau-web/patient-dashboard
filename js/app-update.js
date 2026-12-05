@@ -12,10 +12,37 @@ const FIRST_CHECK = 20000;        // the first time, once the page has loaded
 const SNOOZE = 30 * 60000;        // "Later"
 const AT_ONCE = 6;                // files asked about at the same time
 const LAST_KEY = "dm.updateSig";  // the change behind the last update, so a mix-up can never reload over and over
+const QUIET = true;               // updates install by themselves at a quiet moment, with no bar (false: show the bar)
+const IDLE_FOR = 10 * 60000;      // "quiet": nobody has touched the device for this long
 
 const running = new Map();        // file → the version this page is running
 let lastCheck = 0, checking = false, ready = false, readySig = "", snoozeUntil = 0, bar = null, updating = false;
+let lastInput = Date.now();
+["pointerdown", "keydown", "wheel", "touchstart"].forEach((t) =>
+  window.addEventListener(t, () => { lastInput = Date.now(); }, { capture: true, passive: true }));
 
+// Something half-done on screen: a window open, someone typing, a field changed but not saved, a message editor,
+// or a scan open (not the camera). Then the update waits.
+function pageBusy() {
+  if (document.querySelector("dialog[open]")) return true;
+  const a = document.activeElement;
+  if (a && a.matches && a.matches("input, textarea, select, [contenteditable]")) return true;
+  if (document.querySelector('[contenteditable=""], [contenteditable="true"]')) return true;
+  const scan = document.querySelector(".page.scan");
+  if (scan && !scan.classList.contains("is-cam")) return true;
+  for (const el of document.querySelectorAll("input, textarea, select")) {
+    if (el.tagName === "SELECT") {
+      if (el.multiple) continue;
+      const def = [...el.options].findIndex((o) => o.defaultSelected);
+      if (el.selectedIndex !== (def < 0 ? 0 : def)) return true;
+    } else if (el.type === "checkbox" || el.type === "radio") {
+      if (el.checked !== el.defaultChecked) return true;
+    } else if (!["hidden", "file", "search", "button", "submit"].includes(el.type) && el.value !== el.defaultValue) {
+      return true;
+    }
+  }
+  return false;
+}
 try { performance.setResourceTimingBufferSize(1000); } catch { /* older browsers */ }
 
 const pageUrl = () => location.origin + location.pathname + location.search;
@@ -87,9 +114,12 @@ async function scannerIdle() {
 async function offer() {
   if (!ready || updating) return;
   if (await scannerIdle()) { update(); return; }
+  if (QUIET) {
+    if (Date.now() - lastInput >= IDLE_FOR && !pageBusy()) update();
+    return;
+  }
   if (Date.now() >= snoozeUntil) showBar();
 }
-
 async function update(btn) {
   if (updating) return;
   updating = true;
@@ -153,4 +183,9 @@ document.addEventListener("visibilitychange", () => {        // an iPad woken up
   else if (Date.now() - lastCheck >= 60000) check();
 });
 window.addEventListener("online", () => { if (!ready) check(); });
+// Moving to another page: a natural moment to update (a short pause first, so the page just left can finish saving)
+window.addEventListener("hashchange", () => {
+  if (!QUIET || !ready || updating) return;
+  setTimeout(() => { if (ready && !updating && !pageBusy()) update(); }, 2000);
+});
 window.dmCheckUpdate = () => { lastCheck = 0; return check(); };   // for testing from the console
