@@ -10,6 +10,7 @@ import {
 import { photosInFolder, photoThumb, photoUpload, photoMove, canSeePhotos, photoError } from "./patient-photos-api.js";
 import { photoDetailsDialog, openPhoto, photoWhen, baTags, baClass, shownBa } from "./patient-photos.js";
 import { openMaskEditor } from "./patient-photo-mask.js";
+import { composeBeforeAfter } from "./patient-photo-compose.js";
 import { listFormTemplates } from "./form-templates.js";
 import { confirmDialog } from "./dialog.js";
 import { showToast } from "./utils.js";
@@ -42,6 +43,7 @@ const I = {
   list: ic('<rect x="3" y="4" width="5" height="4" rx="1"/><rect x="3" y="10" width="5" height="4" rx="1"/><rect x="3" y="16" width="5" height="4" rx="1"/><line x1="11" y1="6" x2="21" y2="6"/><line x1="11" y1="12" x2="21" y2="12"/><line x1="11" y1="18" x2="21" y2="18"/>'),
 };
 I.camera = ic('<path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"/><circle cx="12" cy="13" r="4"/>');
+I.split = ic('<rect x="3" y="4" width="18" height="16" rx="2"/><line x1="12" y1="4" x2="12" y2="20"/>');
 const byName = (a, b) => String(a.name).localeCompare(String(b.name), "en-AU", { numeric: true });
 const plural = (n, w) => `${n} ${w}${n === 1 ? "" : "s"}`;
 const tagsOf = (m) => (Array.isArray(m.tags) ? m.tags : []);
@@ -394,7 +396,7 @@ function createBank(host, { mode = "manage", canEdit = false, onPick = null } = 
           </label>
           ${canEdit ? `
             <button type="button" class="ff-btn" data-act="mkdir">${I.newFolder}<span>New folder</span></button>
-            <label class="ff-btn is-primary">${I.upload}<span>Upload</span>
+            <label class="ff-btn is-primary" data-role="upbtn">${I.upload}<span>Upload</span>
               <input type="file" data-role="file" accept="image/png,image/jpeg,image/webp,image/gif" multiple hidden />
             </label>` : ""}
         </div>
@@ -563,6 +565,9 @@ function createBank(host, { mode = "manage", canEdit = false, onPick = null } = 
     renderTags();
     renderPhotoBar();
     qInput.placeholder = state.photos && !state.searching ? "Search patient or treatment" : "Search names and tags";
+    // A patient photos folder has its own buttons (Create before and after, Upload before and after)
+    const upBtn = $('[data-role="upbtn"]');
+    if (upBtn) upBtn.style.display = state.photos && !state.searching ? "none" : "";
     const shown = new Set(state.images.map((m) => m.id));
     [...state.sel].forEach((id) => { if (!shown.has(id)) state.sel.delete(id); });
     const folders = picking ? state.folders.filter((f) => !f.inPhotos) : state.folders;   // the picker never shows patient photos
@@ -956,8 +961,10 @@ function createBank(host, { mode = "manage", canEdit = false, onPick = null } = 
     const open = Array.isArray(state.pics) ? state.pics.filter((p) => p.marketingOk && !p.maskedPath).length : 0;
     photoBar.innerHTML = `${I.camera}<span><b>Patient photos.</b> Only staff with clinical access can see these.${n ? ` ${plural(n, "photo")} here.` : ""}${
       open ? ` <em class="ib-phwarn">${plural(open, "consented photo")} still ${open === 1 ? "shows" : "show"} identifying features.</em>` : ""}</span>
-      ${clinical ? `<label class="ff-btn is-primary">${I.upload}<span>Add patient photos</span>
-        <input type="file" data-role="pfile" accept="image/jpeg,image/png,image/webp" multiple hidden /></label>` : ""}`;
+      ${clinical ? `<span class="ib-phacts">
+        <button type="button" class="ff-btn" data-act="compose">${I.split}<span>Create before and after</span></button>
+        <label class="ff-btn is-primary">${I.upload}<span>Upload before and after</span>
+          <input type="file" data-role="pfile" accept="image/jpeg,image/png,image/webp" multiple hidden /></label></span>` : ""}`;
   }
 
   // The photos in this folder (staff with clinical access only)
@@ -1004,6 +1011,37 @@ function createBank(host, { mode = "manage", canEdit = false, onPick = null } = 
         console.error("Patient photo upload failed:", err);
         row.fail(photoError(err));
       }
+    }
+  }
+
+  // Create before and after: two photos put together, then saved as one patient photo.
+  // The two separate photos are never uploaded.
+  async function createBa() {
+    if (!(await clinicalP)) { showToast("Only staff with clinical access can add patient photos."); return; }
+    const target = state.folderId;
+    const made = await composeBeforeAfter();
+    if (!made) return;
+    let details = null;
+    for (;;) {
+      details = await photoDetailsDialog({ file: made.file, last: lastPhoto, layout: made.layout });
+      if (details) break;
+      const drop = await confirmDialog({
+        title: "Discard this before and after?",
+        message: "It hasn't been saved, and the two photos aren't kept. Press Cancel to go back and fill in who it's for.",
+        confirmLabel: "Discard", tone: "warning",
+      });
+      if (drop) return;
+    }
+    lastPhoto = { ...details, layout: "" };   // the next ordinary upload starts on "One photo"
+    const row = uploadRow("Before and after");
+    try {
+      const p = await photoUpload({ file: made.file, folderId: target, ...details });
+      row.done();
+      if (state.folderId === target && state.photos && Array.isArray(state.pics)) { state.pics.unshift(p); render(); }
+      if (details.hide && (await openMaskEditor(p))) render();
+    } catch (err) {
+      console.error("Before and after upload failed:", err);
+      row.fail(photoError(err));
     }
   }
 
@@ -1955,6 +1993,7 @@ function createBank(host, { mode = "manage", canEdit = false, onPick = null } = 
     const act = t.closest("[data-act]");
     if (!act) return;
     if (act.dataset.act === "mkdir") makeFolder();
+    else if (act.dataset.act === "compose") createBa();
     else if (act.dataset.act === "more") loadMore();
     else if (act.dataset.act === "clear" || act.dataset.act === "retry") open(state.folderId);
   });

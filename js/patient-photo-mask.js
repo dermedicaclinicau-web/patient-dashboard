@@ -178,12 +178,13 @@ export function openMaskEditor(p) {
   return new Promise((resolve) => {
     const md = p.maskData && typeof p.maskData === "object" ? p.maskData : {};
     const st = savedStyle();
-    const hasBa = BA_LAYOUT.includes(p.layout);
+    let layout = BA_LAYOUT.includes(p.layout) ? p.layout : "single";   // can be changed here too
+    const startLayout = layout;
     const aft = afterText(p);
     let boxes = (Array.isArray(md.boxes) ? md.boxes : p.maskBoxes || []).map((b) => ({ ...b }));
     const ls = md.labels || st.labels || {};
     const labels = {
-      on: hasBa && (md.labels ? !!ls.on : ls.on !== false),
+      on: md.labels ? !!ls.on : ls.on !== false,
       before: String((md.labels && md.labels.before) || "Before").slice(0, 30),
       after: String((md.labels && md.labels.after) || "After").slice(0, 30),
       size: num(ls.size, 0.05, 0.02, 0.12),
@@ -258,7 +259,7 @@ export function openMaskEditor(p) {
       el.textContent = t;
       el.className = `pm-status${tone ? ` is-${tone}` : ""}`;
     };
-    const labelsOn = () => hasBa && labels.on;
+    const labelsOn = () => layout !== "single" && labels.on;
     function sync() {
       $('[data-pm="del"]').disabled = sel < 0;
       $('[data-pm="clear"]').disabled = !boxes.length;
@@ -295,7 +296,7 @@ export function openMaskEditor(p) {
     function homeOf(k, z) {
       const pad = Math.min(W, H) * 0.03;
       const bottom = labels.place === "bottom";
-      if (p.layout === "stacked") {
+      if (layout === "stacked") {
         const t0 = k === "b" ? 0 : H / 2;
         const b0 = k === "b" ? H / 2 : H;
         return { x: 0.5, y: (bottom ? b0 - pad - z.h / 2 : t0 + pad + z.h / 2) / H };
@@ -402,14 +403,16 @@ export function openMaskEditor(p) {
     function sideHtml() {
       const chip = (attr, val, on, label) =>
         `<button type="button" class="pm-chip${on ? " is-on" : ""}" ${attr}="${val}" aria-pressed="${on}">${label}</button>`;
-      const lbl = !hasBa
-        ? '<p class="pm-note">This photo is set as one photo. To write Before and After on it, change it to a before-and-after in <b>Edit details</b>.</p>'
+      const lays = `<div class="pm-row"><small>This photo is</small>${chip("data-lay", "single", layout === "single", "One photo")}${
+        chip("data-lay", "side", layout === "side", "Side by side")}${chip("data-lay", "stacked", layout === "stacked", "One above the other")}</div>`;
+      const lbl = lays + (layout === "single"
+        ? '<p class="pm-tip">If this photo already shows the before and after together, choose <b>Side by side</b> or <b>One above the other</b>.</p>'
         : `<label class="pm-sw"><input type="checkbox" data-pc="lblon"${labels.on ? " checked" : ""} /><span>Write Before and After on the photo</span></label>
           ${labels.on ? `<div class="pm-opts">
             <div class="pm-two">
-              <label class="pm-in"><small>${p.layout === "stacked" ? "Top" : "Left"}</small>
+              <label class="pm-in"><small>${layout === "stacked" ? "Top" : "Left"}</small>
                 <input data-pt="before" maxlength="30" value="${esc(labels.before)}" /></label>
-              <label class="pm-in"><small>${p.layout === "stacked" ? "Bottom" : "Right"}</small>
+              <label class="pm-in"><small>${layout === "stacked" ? "Bottom" : "Right"}</small>
                 <input data-pt="after" maxlength="30" value="${esc(labels.after)}" /></label>
             </div>
             ${aft && labels.after !== aft ? `<p class="pm-tip"><button type="button" class="pm-link" data-pc="afttime">Use “${esc(aft)}”</button></p>` : ""}
@@ -419,7 +422,7 @@ export function openMaskEditor(p) {
             <label class="pm-row"><small>Size</small><input type="range" data-pr="lblsize" min="0.02" max="0.12" step="0.005" value="${labels.size}" /></label>
             <p class="pm-tip">Drag Before or After on the photo to move it.${labels.a || labels.b
               ? ' <button type="button" class="pm-link" data-pc="lblhome">Put them back</button>' : ""}</p>
-          </div>` : ""}`;
+          </div>` : ""}`);
       const fromBank = logo.on && logo.src === "bank";
       const lg = `
         <div class="pm-row">${chip("data-lsrc", "none", !logo.on, "None")}${chip("data-lsrc", "clinic", logo.on && logo.src === "clinic", "Clinic logo")}
@@ -665,7 +668,7 @@ export function openMaskEditor(p) {
             x: logo.x == null ? null : +logo.x.toFixed(4), y: logo.y == null ? null : +logo.y.toFixed(4),
           },
         };
-        await photoSaveMask(p, { mask, blob, thumb });
+        await photoSaveMask(p, { mask, blob, thumb, layout: layout !== startLayout ? layout : "" });
         try {
           localStorage.setItem(STYLE_KEY, JSON.stringify({
             labels: { on: labels.on, size: mask.labels.size, look: labels.look, place: labels.place },
@@ -721,6 +724,15 @@ export function openMaskEditor(p) {
         kind = k.dataset.kind;
         if (sel >= 0 && boxes[sel].k !== kind) { snap(); boxes[sel].k = kind; dirty = true; redraw(); }
         sync();
+        return;
+      }
+      const ly = t.closest("[data-lay]");
+      if (ly) {
+        layout = ly.dataset.lay;
+        labels.a = null;
+        labels.b = null;
+        if (layout !== "single") labels.on = true;
+        changed();
         return;
       }
       const pl = t.closest("[data-place]");

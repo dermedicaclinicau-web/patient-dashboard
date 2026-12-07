@@ -194,7 +194,7 @@ export async function photoMove(list, folderId) {
 
 // The privacy copy: the same photo with identifying features covered, and Before, After and the logo if chosen.
 // The original files never change. mask: { boxes, labels, logo } (kept so it can be changed later). blob, thumb: the finished copy.
-export async function photoSaveMask(p, { mask, blob, thumb }) {
+export async function photoSaveMask(p, { mask, blob, thumb, layout = "" }) {
   const me = await who();
   const ts = Date.now();
   const maskedPath = `${COL}/${p.id}/masked-${ts}`;
@@ -202,8 +202,11 @@ export async function photoSaveMask(p, { mask, blob, thumb }) {
   const meta = { cacheControl: "private, no-store" };
   await uploadBytes(sref(storage, maskedPath), blob, { ...meta, contentType: "image/jpeg" });
   await uploadBytes(sref(storage, maskedThumbPath), thumb, { ...meta, contentType: thumb.type || "image/jpeg" });
-  await photoUpdate(p, { mask, maskedPath, maskedThumbPath, maskedAt: new Date().toISOString(), maskedBy: me.name },
-    p.maskedPath ? "Privacy copy changed" : "Privacy copy made");
+  // The type can be changed in the editor too (e.g. a side-by-side saved as one photo)
+  const extra = layout && LAYOUTS.includes(layout) && layout !== p.layout ? { layout } : {};
+  await photoUpdate(p, { mask, maskedPath, maskedThumbPath, maskedAt: new Date().toISOString(), maskedBy: me.name, ...extra },
+    `${p.maskedPath ? "Privacy copy changed" : "Privacy copy made"}${
+      extra.layout ? (extra.layout === "single" ? " (set as one photo)" : " (set as before and after)") : ""}`);
   p.maskBoxes = mask.boxes || [];
   p.maskData = mask;
   p.maskLabels = !!(mask.labels && mask.labels.on);

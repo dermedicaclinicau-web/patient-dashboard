@@ -192,11 +192,11 @@ function comboBox(input, pop, items, onPick) {
 // patient: { id, name, pttId } to start with (the patient's page). folders: [{ id, label }] to choose from (the patient's page).
 // Resolves with { patient: { id, name, pttId }, apptDate, takenDate, treatment, marketingOk, folderId (only with folders) },
 // or null if cancelled.
-export function photoDetailsDialog({ file = null, photo = null, last = null, count = "", patient = null, folders = null, folderId = "" } = {}) {
+export function photoDetailsDialog({ file = null, photo = null, last = null, count = "", patient = null, folders = null, folderId = "", layout: hint = "" } = {}) {
   return new Promise((resolve) => {
     const today = toDateKey();
     const was = photo || last || {};
-    const lay0 = (photo && photo.layout) || (last && last.layout) || "single";
+    const lay0 = (photo && photo.layout) || hint || (last && last.layout) || "single";
     const hide0 = last ? last.hide !== false : true;
     let pick = photo ? { id: photo.patientId, name: photo.patientName, pttId: photo.pttId }
       : last && last.patient ? { ...last.patient } : patient ? { ...patient } : null;
