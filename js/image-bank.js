@@ -5,7 +5,7 @@ import {
   bankList, cachedList, rememberList, bankSearch, bankMkdir, bankRename, bankTrash,
   bankUpload, bankImage, bankError, thumbFor, bankStats, migrateFromDrive,
   bankMove, bankSetTags, bankAllTags, bankFolders, bankCanEdit, normTags, bankReplace, bankAskAi,
-  bankStack, bankGroup, bankUngroup, bankSetCover,
+  bankStack, bankGroup, bankUngroup, bankSetCover, bankUsage, bankFolderPath,
 } from "./image-bank-api.js";
 import { listFormTemplates } from "./form-templates.js";
 import { confirmDialog } from "./dialog.js";
@@ -30,6 +30,7 @@ const I = {
   x: ic('<line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/>'),
   spark: ic('<path d="M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9z"/><path d="M19 15l.8 2.2L22 18l-2.2.8L19 21l-.8-2.2L16 18l2.2-.8z"/>'),
   stack: ic('<rect x="8" y="8" width="13" height="13" rx="2"/><path d="M4 16V6a2 2 0 0 1 2-2h10"/>'),
+  info: ic('<circle cx="12" cy="12" r="10"/><line x1="12" y1="16" x2="12" y2="12"/><line x1="12" y1="8" x2="12.01" y2="8"/>'),
 };
 const byName = (a, b) => String(a.name).localeCompare(String(b.name), "en-AU", { numeric: true });
 const plural = (n, w) => `${n} ${w}${n === 1 ? "" : "s"}`;
@@ -612,7 +613,8 @@ function createBank(host, { mode = "manage", canEdit = false, onPick = null } = 
     const id = btn.dataset.menu;
     if (menuEl && menuEl.dataset.for === id) { closeMenu(); return; }
     closeMenu();
-    const items = [["rename", I.pencil, "Rename"], ["move", I.move, "Move to…"]];
+    const items = kind === "image" ? [["info", I.info, "Details…"]] : [];
+    items.push(["rename", I.pencil, "Rename"], ["move", I.move, "Move to…"]);
     if (kind === "image") items.push(["tags", I.tag, "Tags…"], ["group", I.stack, "Group with…"], ["ai", I.spark, "Ask AI…"]);
     items.push(["trash", I.trash, "Delete", " is-danger"]);
     const m = document.createElement("div");
@@ -635,6 +637,7 @@ function createBank(host, { mode = "manage", canEdit = false, onPick = null } = 
       else if (a === "tags") editTags([id]);
       else if (a === "ai") askAi(id);
       else if (a === "group") groupWith([id]);
+      else if (a === "info") infoDialog(findItem("image", id));
       else if (a === "trash") trash(kind, [id]);
     });
     m.addEventListener("keydown", (e) => {
@@ -746,6 +749,82 @@ function createBank(host, { mode = "manage", canEdit = false, onPick = null } = 
     } catch (err) { showToast(bankError(err)); }
   }
 
+  /* ---------- Details: what the picture is, and everywhere it's used ---------- */
+  function infoDialog(m) {
+    if (!m) return;
+    const STATUS = { live: "Live", draft: "Draft", archived: "Archived" };
+    const day = (t) => (t > 1000 ? new Date(t).toLocaleDateString("en-AU", { day: "numeric", month: "short", year: "numeric" }) : "");
+    const size = m.size >= 1048576 ? `${(m.size / 1048576).toFixed(1)} MB` : m.size ? `${Math.max(1, Math.round(m.size / 1024))} KB` : "";
+    const row = (k, v) => (v ? `<dt>${k}</dt><dd>${v}</dd>` : "");
+    const wait = '<p class="ib-use-wait"><span class="ib-ai-spin" aria-hidden="true"></span>Checking forms, form blocks, task emails, aftercare and marketing emails…</p>';
+    const dlg = document.createElement("dialog");
+    dlg.className = "lh-dialog ib-info";
+    dlg.innerHTML = `
+      <div class="ib-prev-head"><strong title="${esc(m.name)}">${I.info}<span>${esc(m.name)}</span></strong>
+        <button type="button" class="lh-btn is-quiet" data-act="close">Close</button></div>
+      <div class="ib-info-body">
+        <div class="ib-info-pic" data-role="pic"><div class="skeleton"></div></div>
+        <dl class="ib-info-dl">
+          ${row("Type", esc(String(m.mime || "").replace("image/", "").toUpperCase()))}
+          ${row("Size", esc([m.width && m.height ? `${m.width} × ${m.height} px` : "", size].filter(Boolean).join(" · ")))}
+          <dt>Folder</dt><dd data-role="folder">…</dd>
+          ${row("Tags", tagsOf(m).map((t) => `<span class="ib-tag">${esc(t)}</span>`).join(" "))}
+          ${row("Added", esc([day(m.created), m.createdBy && `by ${m.createdBy}`].filter(Boolean).join(" ")))}
+          ${row("Last changed", esc([day(m.updated), m.updatedBy && `by ${m.updatedBy}`].filter(Boolean).join(" ")))}
+          ${row("Versions", m.stackN ? esc(`Grouped with ${plural(m.stackN, "other version")}. Each version has its own Details.`)
+            : m.stackOf ? "One of the versions in a group" : "")}
+          ${row("Replaced", m.replaced ? esc(`${plural(m.replaced, "time")}. The earlier files are kept.`) : "")}
+          ${row("Google Drive", m.driveId ? "Moved from Google Drive. Forms using its old link still work." : "")}
+        </dl>
+      </div>
+      <div class="ib-use">
+        <div class="ib-use-head"><h4>Where it's used</h4>
+          <button type="button" class="lh-btn is-quiet" data-act="again">Check again</button></div>
+        <div data-role="use">${wait}</div>
+        <p class="ib-use-foot muted">Completed forms keep the questions they were saved with, so a saved record can still show
+          this picture after a form stops using it.</p>
+      </div>`;
+    const useEl = dlg.querySelector('[data-role="use"]');
+    function drawUse(r) {
+      const groups = new Map();
+      r.places.forEach((p) => { if (!groups.has(p.kind)) groups.set(p.kind, []); groups.get(p.kind).push(p); });
+      const notes = [
+        r.partial.length ? `Only the published ones were checked for: ${r.partial.join(", ")}.` : "",
+        r.skipped.length ? `Not checked (no access): ${r.skipped.join(", ")}.` : "",
+      ].filter(Boolean).map((t) => `<p class="ib-use-note">${esc(t)}</p>`).join("");
+      useEl.innerHTML = (r.places.length ? [...groups.values()].map((list) => `
+        <div class="ib-use-grp"><h5>${esc(list[0].label)} <em>${list.length}</em></h5><ul>${list.map((p) => `
+          <li><div class="ib-use-main"><b>${esc(p.name)}</b>${p.status
+            ? `<span class="ib-use-st is-${esc(p.status)}">${esc(STATUS[p.status] || p.status)}</span>` : ""}
+            ${p.spot ? `<small>${esc(p.spot)}</small>` : ""}</div>
+            ${p.href ? `<a class="lh-btn" href="${esc(p.href)}">Open</a>` : ""}</li>`).join("")}</ul></div>`).join("")
+        : `<p class="ib-use-none">${I.check}<span>Not used by any form, form block, task email, aftercare or marketing email.</span></p>`) + notes;
+    }
+    const load = (force) => {
+      useEl.innerHTML = wait;
+      bankUsage([m], { force })
+        .then((r) => { if (dlg.isConnected) drawUse(r); })
+        .catch((err) => { if (dlg.isConnected) useEl.innerHTML = `<p class="ib-empty is-error">${esc(bankError(err))}</p>`; });
+    };
+    dlg.addEventListener("click", (e) => {
+      if (e.target.closest("a[href^='#']")) { dlg.close(); return; }   // going to that page
+      const b = e.target.closest("[data-act]");
+      if (!b) return;
+      if (b.dataset.act === "close") dlg.close();
+      else if (b.dataset.act === "again") load(true);
+    });
+    dlg.addEventListener("close", () => dlg.remove());
+    document.body.appendChild(dlg);
+    dlg.showModal();
+    load(false);
+    bankImage(m.id)
+      .then((src) => { if (dlg.isConnected) dlg.querySelector('[data-role="pic"]').innerHTML = `<img src="${esc(src)}" alt="" />`; })
+      .catch(() => { if (dlg.isConnected) dlg.querySelector('[data-role="pic"]').innerHTML = I.image; });
+    bankFolderPath(m.folderId)
+      .then((names) => { if (dlg.isConnected) dlg.querySelector('[data-role="folder"]').textContent = names.join(" › "); })
+      .catch(() => { if (dlg.isConnected) dlg.querySelector('[data-role="folder"]').textContent = "—"; });
+  }
+
   /* ---------- Grouped pictures (versions) ---------- */
   const refreshView = () => (state.searching ? runSearch(state.q) : open(state.folderId));
 
@@ -811,12 +890,14 @@ function createBank(host, { mode = "manage", canEdit = false, onPick = null } = 
       });
     }
     function drawActs() {
+      const info = `<button type="button" class="ff-btn" data-sv="info">${I.info}<span>Details</span></button>`;
       $s('[data-role="acts"]').innerHTML = pickMode
-        ? `<button type="button" class="ff-btn is-primary" data-sv="use">${I.check}<span>Use this picture</span></button>`
-        : !canEdit ? "" : `
+        ? `<button type="button" class="ff-btn is-primary" data-sv="use">${I.check}<span>Use this picture</span></button>${info}`
+        : !canEdit ? info : `
           <button type="button" class="ff-btn" data-sv="front"${cur === 0 ? " disabled" : ""}>${I.stack}<span>Show this one on the front</span></button>
           <button type="button" class="ff-btn" data-sv="ai">${I.spark}<span>Ask AI…</span></button>
           <button type="button" class="ff-btn" data-sv="out">${I.move}<span>Take out of the group</span></button>
+          ${info}
           <span class="ib-sp"></span>
           <button type="button" class="ff-btn is-danger" data-sv="del">${I.trash}<span>Delete this version</span></button>`;
     }
@@ -835,6 +916,7 @@ function createBank(host, { mode = "manage", canEdit = false, onPick = null } = 
       if (a === "close") { dlg.close(); return; }
       if (a === "use") { onPick({ id: x.id, name: x.name }); dlg.close(); return; }
       if (a === "ai") { dlg.close(); askAi(x.id, x); return; }
+      if (a === "info") { infoDialog(x); return; }
       try {
         if (a === "front") {
           await bankSetCover(x.id);
@@ -1111,10 +1193,10 @@ function createBank(host, { mode = "manage", canEdit = false, onPick = null } = 
             ? `Grouped with “${esc(m.name)}”${tagsOf(m).length ? ", with the same tags" : ""}. The folder still shows one picture: click it to see every version.`
             : `Saved in the same folder as its own picture${tagsOf(m).length ? ", with the same tags" : ""}.`}</p>`;
       } else if (keepAs === "replace") {
-        const names = used ? used.slice(0, 3).map((t) => t.name).join(", ") + (used.length > 3 ? ` and ${used.length - 3} more` : "") : "";
+        const names = used ? used.slice(0, 3).map((t) => t.title).join(", ") + (used.length > 3 ? ` and ${used.length - 3} more` : "") : "";
         detail = `<div class="ib-ai-warnbox">
             ${used === null ? `<p>${spin} Checking which forms use this picture…</p>`
-              : used.length ? `<p><b>Used in ${plural(used.length, "form")}:</b> ${esc(names)}.</p>` : "<p>No forms use this picture.</p>"}
+              : used.length ? `<p><b>Used in ${plural(used.length, "place")}:</b> ${esc(names)}.</p>` : "<p>Nothing in the portal uses this picture.</p>"}
             <p>Every form and email using “${esc(m.name)}” will show the new picture from now on, including completed forms when they're opened.
               The original is kept as an earlier version.</p>
             ${used && used.length ? `<label class="ib-ai-ok"><input type="checkbox" data-role="understood"${understood ? " checked" : ""}${dis} />
@@ -1362,13 +1444,12 @@ function createBank(host, { mode = "manage", canEdit = false, onPick = null } = 
   }
 
 
+  // Everywhere these pictures are used: forms, blocks, task emails, aftercare, Skin Script and marketing emails
   async function formsUsing(items) {
     try {
-      const keys = new Set(items.flatMap((m) => [m.id, m.driveId].filter(Boolean)));
-      return (await listFormTemplates({ isAdmin: true }))
-        .filter((t) => (t.fields || []).some((f) => f.type === "image" && keys.has(f.fileId)));
+      return (await bankUsage(items, { force: true })).places;
     } catch (err) {
-      console.warn("Couldn't check which forms use these images:", err);
+      console.warn("Couldn't check where these images are used:", err);
       return [];
     }
   }
@@ -1389,8 +1470,8 @@ function createBank(host, { mode = "manage", canEdit = false, onPick = null } = 
     if (kind === "image") {
       const used = await formsUsing(items);
       if (used.length) {
-        const names = used.slice(0, 3).map((t) => t.name).join(", ") + (used.length > 3 ? ` and ${used.length - 3} more` : "");
-        message = `${one ? "It's" : "Some are"} used in ${plural(used.length, "form")}: ${names}. ${message}`;
+        const names = used.slice(0, 3).map((t) => t.title).join(", ") + (used.length > 3 ? ` and ${used.length - 3} more` : "");
+        message = `${one ? "It's" : "Some are"} used in ${plural(used.length, "place")}: ${names}. ${message}`;
       }
     }
     if (items.length > tiles) message = `Every version in the group is deleted (${plural(items.length, "picture")}). ${message}`;
@@ -1416,9 +1497,13 @@ function createBank(host, { mode = "manage", canEdit = false, onPick = null } = 
     dlg.className = "lh-dialog ib-preview";
     dlg.innerHTML = `
       <div class="ib-prev-head"><strong title="${esc(m.name)}">${esc(m.name)}</strong>
-        <button type="button" class="lh-btn is-quiet" data-act="close">Close</button></div>
+        <div class="ib-prev-acts">
+          <button type="button" class="lh-btn" data-act="info">${I.info}<span>Details</span></button>
+          <button type="button" class="lh-btn is-quiet" data-act="close">Close</button>
+        </div></div>
       <div class="ib-prev-body"><div class="skeleton" style="height:320px;width:100%;border-radius:10px"></div></div>`;
     dlg.querySelector('[data-act="close"]').addEventListener("click", () => dlg.close());
+    dlg.querySelector('[data-act="info"]').addEventListener("click", () => infoDialog(m));
     dlg.addEventListener("click", (e) => { if (e.target === dlg) dlg.close(); });
     dlg.addEventListener("close", () => dlg.remove());
     document.body.appendChild(dlg);

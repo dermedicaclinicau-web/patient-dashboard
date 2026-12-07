@@ -203,7 +203,7 @@ service cloud.firestore {
 
     function validBankImage(d) {
       return d.keys().hasOnly(['name', 'folderId', 'size', 'mime', 'width', 'height', 'fullPath', 'thumbPath',
-                               'driveId', 'trashed', 'tags', 'versions', 'createdAt', 'createdBy', 'createdByUid',
+                               'driveId', 'trashed', 'tags', 'versions', 'stackOf', 'createdAt', 'createdBy', 'createdByUid',
                                'updatedAt', 'updatedBy', 'updatedByUid'])
         && d.get('tags', []) is list && d.get('tags', []).size() <= 20
         && d.get('versions', []) is list && d.get('versions', []).size() <= 20
@@ -213,7 +213,9 @@ service cloud.firestore {
         && d.size is int && d.size <= 10485760
         && d.width is int && d.height is int
         && d.get('driveId', '') is string
-        && d.get('trashed', false) is bool;
+        && d.get('trashed', false) is bool
+        // Grouped versions: the id of the picture on the front ("" or missing = not grouped, or on the front)
+        && d.get('stackOf', '') is string && d.get('stackOf', '').size() <= 40;
     }
 
     // An optional web link: empty, or a full https:// address (no spaces)
@@ -1006,7 +1008,8 @@ match /inv_count_drafts/{id} {
       allow read: if isStaff();
       allow create, update: if can('forms.build') && validBankImage(request.resource.data)
         && request.resource.data.fullPath.matches('image_bank/' + imageId + '/full(-[0-9]{10,16})?')
-        && request.resource.data.thumbPath.matches('image_bank/' + imageId + '/thumb(-[0-9]{10,16})?');
+        && request.resource.data.thumbPath.matches('image_bank/' + imageId + '/thumb(-[0-9]{10,16})?')
+        && request.resource.data.get('stackOf', '') != imageId;   // a picture can't be a version of itself
       allow delete: if false;   // "deleted" pictures are hidden, never removed
     }
 

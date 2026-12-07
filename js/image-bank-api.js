@@ -39,6 +39,8 @@ function toImage(d) {
     trashed: x.trashed === true, updated: ms(x.updatedAt) || ms(x.createdAt) || 1,
     tags: Array.isArray(x.tags) ? x.tags.filter((t) => typeof t === "string" && t) : [],
     stackOf: typeof x.stackOf === "string" ? x.stackOf : "",
+    createdBy: x.createdBy || "", created: ms(x.createdAt), updatedBy: x.updatedBy || "",
+    replaced: Array.isArray(x.versions) ? x.versions.length : 0,
   };
 }
 function toFolder(d) {
@@ -95,6 +97,103 @@ function leadIdOf(id, a) {
   const l = a.images.get(m.stackOf);
   return l && !l.trashed && !l.stackOf && (l.folderId || "") === (m.folderId || "") ? l.id : id;
 }
+// The folder names down to a folder ("" = the top): ["Image Bank", "Consent", "Lips"]
+export async function bankFolderPath(folderId) {
+  return pathTo(folderId || "", await loadAll()).map((p) => p.name);
+}
+
+/* ---------- Where a picture is used ---------- */
+
+// A whole collection. If the rules only let this person see part of it, the part they can see (partial: true).
+async function readCol(name, fallback = null) {
+  const docsOf = (snap) => snap.docs.map((d) => ({ id: d.id, data: d.data() || {} }));
+  try {
+    return { docs: docsOf(await getDocs(collection(db, name))), partial: false };
+  } catch (err) {
+    if (!fallback || !/permission/i.test(String(err && (err.code || err.message)))) throw err;
+    return { docs: docsOf(await getDocs(query(collection(db, name), fallback()))), partial: true };
+  }
+}
+
+// Everywhere an Image Bank picture can be saved. spot: where in it (when it isn't worked out from the questions).
+const USE_SOURCES = [
+  { kind: "form", label: "Forms", one: "form",
+    read: () => readCol("form_templates", () => where("status", "==", "live")),
+    name: (d) => d.name || "Untitled form", status: (d) => d.status || "", fields: (d) => d.fields },
+  { kind: "block", label: "Form blocks", one: "form block",
+    read: async () => ({ docs: (await getDocs(query(collection(db, "form_blocks"), where("status", "==", "active"))))
+      .docs.map((d) => ({ id: d.id, data: d.data() || {} })), partial: false }),
+    name: (d) => d.name || "Untitled block", fields: (d) => d.fields },
+  { kind: "task", label: "Task emails", one: "task email",
+    read: () => readCol("task_types", () => where("status", "==", "live")),
+    name: (d) => d.name || "Untitled task", status: (d) => d.status || "", spot: "In the message",
+    href: (id) => `#/tasks/types/${encodeURIComponent(id)}` },
+  { kind: "aftercare", label: "Aftercare", one: "aftercare",
+    read: () => readCol("Aftercare-instruction"),
+    name: (d) => d["Aftercare Title"] || "Aftercare", spot: "In the instructions" },
+  { kind: "ssp", label: "Skin Script", one: "Skin Script email",
+    read: async () => {
+      const s = await getDoc(doc(db, "form_settings", "ssp"));
+      return { docs: s.exists() ? [{ id: "ssp", data: s.data() || {} }] : [], partial: false };
+    },
+    name: () => "Skin Script email and PDF", spot: "In the email or the PDF" },
+  { kind: "mkt", label: "Marketing emails", one: "marketing email",
+    read: () => readCol("mkt_templates", () => where("taskOn", "==", true)),
+    name: (d) => d.name || "Untitled email", spot: "In the email",
+    href: (id) => `#/tasks/marketing/templates/${encodeURIComponent(id)}` },
+];
+
+let useCache = null;   // { at, sources: [{ src, docs: [{ id, data, text }], partial, skipped }] }
+async function usageSources(force) {
+  if (!force && useCache && Date.now() - useCache.at < 60 * 1000) return useCache;
+  const sources = await Promise.all(USE_SOURCES.map(async (src) => {
+    try {
+      const r = await src.read();
+      return { src, partial: r.partial, docs: r.docs.map((d) => ({ ...d, text: JSON.stringify(d.data) })) };
+    } catch (err) {
+      console.warn(`Image Bank: ${src.label} not checked:`, (err && err.code) || err);
+      return { src, skipped: true, docs: [] };
+    }
+  }));
+  useCache = { at: Date.now(), sources };
+  return useCache;
+}
+
+// Everywhere these pictures are used (their new ids and older Google Drive ids). force: read everything again.
+// Resolves with { places: [{ kind, label, one, id, name, title, status, spot, href }], skipped: [label], partial: [label] }
+export async function bankUsage(items, { force = false } = {}) {
+  const list = Array.isArray(items) ? items : [items];
+  const ids = [...new Set(list.flatMap((m) => [m && m.id, m && m.driveId]).filter((x) => x && x.length >= 10))];
+  const { sources } = await usageSources(force);
+  const has = (s) => ids.some((id) => s.includes(id));
+  const places = [];
+  const skipped = [];
+  const partial = [];
+  sources.forEach(({ src, docs, skipped: sk, partial: pt }) => {
+    if (sk) { skipped.push(src.label); return; }
+    if (pt) partial.push(src.label);
+    docs.forEach((d) => {
+      if (!has(d.text)) return;
+      if (src.kind === "form" && d.data.status === "archived") return;   // deleted forms
+      let spot = src.spot || "";
+      if (src.fields) {
+        const qs = (Array.isArray(src.fields(d.data)) ? src.fields(d.data) : []).filter((f) => has(JSON.stringify(f)))
+          .map((f) => String((f && f.label) || "").replace(/<[^>]*>/g, "").trim() || "a question with no title");
+        spot = qs.length ? `In ${qs.slice(0, 3).map((x) => `“${x}”`).join(", ")}${qs.length > 3 ? ` and ${qs.length - 3} more` : ""}`
+          : src.kind === "form" ? "In the form settings" : "";
+      }
+      const name = src.name(d.data);
+      places.push({
+        kind: src.kind, label: src.label, one: src.one, id: d.id, name, title: `${name} (${src.one})`,
+        status: src.status ? src.status(d.data) : "", spot, href: src.href ? src.href(d.id) : "",
+      });
+    });
+  });
+  const order = USE_SOURCES.map((s) => s.kind);
+  places.sort((a, b) => order.indexOf(a.kind) - order.indexOf(b.kind) || a.name.localeCompare(b.name, "en-AU"));
+  return { places, skipped, partial };
+}
+
 // Front picture id -> its other versions
 function stackMap(a) {
   const map = new Map();
@@ -673,6 +772,7 @@ export async function bankUpload(parentId, file, { driveId = "", tags = [], stac
     kind: "image", id: ref.id, name: p.name, folderId: parentId || "", mime: p.mime, size: p.blob.size,
     width: p.width, height: p.height, fullPath, thumbPath, driveId, trashed: false, updated: Date.now(), tags: tagList,
     stackOf: stackOf || "",
+    createdBy: me.name, created: Date.now(), updatedBy: me.name, replaced: 0,
   };
   if (all) all.images.set(ref.id, image);
   listCache.clear();
