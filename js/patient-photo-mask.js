@@ -590,7 +590,9 @@ export function openMaskEditor(p) {
         }
       } catch (err) {
         console.warn("Privacy copy AI failed:", err);
-        errMsg = err && err.code ? bankError(err) : (err && err.message) || "The AI couldn't do it. Try again.";
+        errMsg = err && /^(FORBIDDEN|permission-denied)$/.test(String(err.code))
+          ? "The AI isn't open to your login yet. Ask an Admin to give you Build forms access, or to open it to clinical staff."
+          : err && err.code ? bankError(err) : (err && err.message) || "The AI couldn't do it. Try again.";
       } finally {
         working = false;
         stopThink();
@@ -746,16 +748,21 @@ export function openMaskEditor(p) {
     }
     function drawFin() { drawSteps(); drawNext(); drawSide(); redraw(); syncSave(); }
 
+    let eyesFor = boxes ? -2 : null;   // the version the eye bars were found on (-2: saved with the copy)
     function goFinish() {
       phase = "fin";
+      errMsg = "";
       $('[data-role="aibox"]').hidden = true;
       $('[data-role="finbox"]').hidden = false;
       drawFin();
       requestAnimationFrame(fit);
-      if (eyesOn && boxes === null) findEyes();
+      // The AI's whole picture may be framed differently, so the eyes are looked for again on it
+      const r = results[cur];
+      if (eyesOn && (boxes === null || (r && !r.strict && eyesFor !== cur))) findEyes();
     }
     function goBack() {
       phase = "ai";
+      errMsg = "";
       $('[data-role="finbox"]').hidden = true;
       $('[data-role="aibox"]').hidden = false;
       drawAi();
@@ -767,9 +774,10 @@ export function openMaskEditor(p) {
       drawSide();
       try {
         const lm = await landmarker();
-        const faces = (lm.detect(img) || {}).faceLandmarks || [];
+        const faces = (lm.detect(base()) || {}).faceLandmarks || [];
         if (!dlg.isConnected) return;
         boxes = faces.map((f) => eyeBar(f, W, H, kind));
+        eyesFor = cur;
         eyeMsg = faces.length ? `${faces.length === 1 ? "1 face" : `${faces.length} faces`} found, eyes covered.`
           : "No face found in this photo, so there's nothing to cover.";
       } catch (err) {
