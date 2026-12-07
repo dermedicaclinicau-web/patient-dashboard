@@ -6,7 +6,7 @@
 // Reads: seo_task_log, seo_task_days, seo_tasks, social_posts, seo_staff_reviews, seo_activity, seo_wp_edits, and the SEO data seo.js loaded.
 // Writes (Admins only): seo_staff_reviews/{yyyy-mm}__{person}, and seo_settings/main.wpPeople (which WordPress login is which person).
 import { db, auth } from "./firebase-config.js";
-import { collection, doc, getDocs, query, where, setDoc, updateDoc, serverTimestamp } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
+import { collection, doc, getDoc, getDocs, query, where, setDoc, updateDoc, serverTimestamp } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
 import { titleOf, trackChip } from "./seo-work.js";
 import { callApi } from "./appointments.js";
 
@@ -391,6 +391,108 @@ function flagsOf(x, R) {
   return { bad, good };
 }
 
+/* ---------- AI summary (Admins only): the numbers below, written up by Claude through Apps Script (SeoTeamAi.gs) ---------- */
+
+const AI_COL = "seo_team_ai";
+const aiId = (from, to) => `${from}__${to}`;
+const WD = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
+const median = (a) => { const s = a.filter((v) => v != null).sort((x, y) => x - y); return s.length ? s[Math.floor((s.length - 1) / 2)] : null; };
+
+// What the numbers look like now. When they change, the saved summary is marked out of date.
+const basisOf = (R, list) => [list.map((x) => x.key).sort().join(","), R.team.ticked, R.team.manual, R.team.confirmed,
+  R.team.notFound, R.team.changes, R.team.saves, R.team.posted].join("|");
+
+// The site's SEO results for the dates, vs the same number of days before
+function seoFacts(c, R) {
+  const h = c.h, end = c.data?.ov?.periodEnd;
+  if (!end || R.from > end) return null;
+  const sTo = R.to > end ? end : R.to, n = daysBetween(R.from, sTo) + 1;
+  const cur = h.sumRange(c.data.days, R.from, sTo), prev = h.sumRange(c.data.days, addDays(R.from, -n), addDays(R.from, -1));
+  const pick = (o) => ({ clicks: o.clicks, nonBrandClicks: o.nonBrand ?? null, impressions: o.impressions,
+    avgPosition: o.position != null ? Math.round(o.position * 10) / 10 : null, keyEvents: o.conversions });
+  return { dates: `${R.from} to ${sTo}`, now: pick(cur), daysBefore: prev.days >= n * 0.8 ? pick(prev) : null };
+}
+
+// One person's numbers, plus the period before (PR) when it was built
+function factsOf(c, R, x, PR) {
+  const f = flagsOf(x, R), checked = x.confirmed + x.notFound, s = x.social;
+  const worked = [...x.time.values()].filter((r) => r.first != null);
+  const timeDays = [...x.time.values()].filter((r) => r.mins.size).length;
+  const wd = {};
+  for (const d of x.activeDays) { const k = WD[(new Date(d + "T00:00:00Z").getUTCDay() + 6) % 7]; wd[k] = (wd[k] || 0) + 1; }
+  const st = median(worked.map((r) => r.first)), fin = median(worked.map((r) => r.last));
+  const px = PR ? PR.people.find((p) => p.key === x.key) : null;
+  const main = [...x.pages.values()].sort((a, b) => (b.steps + b.changes + b.site + b.wp) - (a.steps + a.changes + a.site + a.wp)).slice(0, 5)
+    .map((pg) => (pg.path && pg.path.startsWith("/") ? pg.title || titleOf(c.work, c.data, pg.path) : pg.title || "A template or draft"));
+  return {
+    name: x.name, role: x.role || "",
+    daysActive: x.activeDays.size, daysWithTaskList: R.listDays, activeWeekdays: wd,
+    time: { totalMinutes: x.minutes, seoSectionMinutes: x.seoMin, wordpressMinutes: x.wpMin,
+      avgMinutesPerDayWorked: timeDays ? Math.round(x.minutes / timeDays) : 0,
+      usualStart: st == null ? "" : clock(st), usualFinish: fin == null ? "" : clock(fin) },
+    steps: { ticked: x.ticked, markedDoneCantBeChecked: x.manual, confirmedOnWebsite: x.confirmed, notFoundOnWebsite: x.notFound,
+      confirmedRatePct: pct(x.confirmed, checked), waitingForTonightsCheck: x.waiting, unticked: x.unticked },
+    skippedTotal: x.skips.length,
+    skipped: x.skips.slice(0, 8).map((e) => ({ task: String(e.taskTitle || "A task").slice(0, 100), reason: String(e.note || "none given").slice(0, 160) })),
+    aiTasksDismissed: x.dismissed.length,
+    changesLogged: x.changes.length, changeResults: x.made,
+    changeExamples: x.changes.slice(0, 6).map((e) => ({ title: String(e.title || "A change").slice(0, 100), result: e.T ? verdictOf(e.T) : "not measured" })),
+    trackRecord6Months: x.record,
+    websiteSaves: { fromPortal: x.site.length, inWordPress: x.wp.filter((e) => e.kind !== "auto").length },
+    pagesWorkedOn: x.pages.size, mainPages: main,
+    comments: x.comments, taskListsMade: x.lists,
+    social: { written: s.created, sentForApproval: s.sent, approvedFirstTime: s.approvedFirst, approvedAfterChanges: s.approvedAfter,
+      sentBackForChanges: s.changes, rejected: s.rejected, postedByHand: s.posted, approvedOthersPosts: s.approvals, sentBackOthersPosts: s.reviews },
+    portalFlags: { concerns: f.bad, goingWell: f.good },
+    periodBefore: !PR ? null : !px ? "No activity in the period before" : {
+      daysActive: px.activeDays.size, totalMinutes: px.minutes, ticked: px.ticked + px.manual, confirmedOnWebsite: px.confirmed,
+      notFoundOnWebsite: px.notFound, changesLogged: px.changes.length, websiteSaves: savesOf(px), socialWritten: px.social.created },
+  };
+}
+// Shorter, for the team summary
+const slimFacts = ({ skipped, changeExamples, mainPages, activeWeekdays, ...rest }) => rest;
+
+function teamFacts(c, R, PR, people) {
+  const t = R.team, checked = t.confirmed + t.notFound;
+  return {
+    dates: `${R.from} to ${R.to}`, days: daysBetween(R.from, R.to) + 1, seoResults: seoFacts(c, R),
+    team: { timeMinutes: t.minutes, websiteSaves: t.saves, daysWithTaskList: R.listDays, tasksOnLists: R.listTasks,
+      stepsTicked: t.ticked, markedDone: t.manual, confirmedOnWebsite: t.confirmed, confirmedRatePct: pct(t.confirmed, checked),
+      notFoundOnWebsite: t.notFound, alreadyDoneFoundByCheck: t.foundDone, tasksFinished: t.tasksDone, tasksSkipped: t.skipped,
+      changesLogged: t.changes, changeResults: t.made, socialPostsPublished: R.socialOk ? t.posted : null },
+    teamBefore: PR ? { timeMinutes: PR.team.minutes, websiteSaves: PR.team.saves, stepsTicked: PR.team.ticked + PR.team.manual,
+      confirmedOnWebsite: PR.team.confirmed, notFoundOnWebsite: PR.team.notFound, changesLogged: PR.team.changes } : null,
+    dataGaps: [!R.actOk && "Time in SEO couldn't be read", !R.wpOk && "Website saves couldn't be read", !R.socialOk && "Social couldn't be read",
+      R.unmapped.length && `${R.unmapped.length} WordPress login(s) aren't matched to a person, so their saves aren't counted`].filter(Boolean),
+    people,
+  };
+}
+
+async function aiApi(op, facts) {
+  const r = await callApi({ action: "seoTeamAi", op, facts: JSON.stringify(facts) });
+  if (!r) throw new Error("No answer from the server. Try again.");
+  if (r.problem) throw new Error(r.problem);
+  if (r.ok === false) {
+    throw new Error(r.error === "FORBIDDEN" ? "Only Admins can write the summary."
+      : r.error === "UNAUTHORIZED" ? "You've been signed out. Sign in again, then try again." : r.error || "Something went wrong.");
+  }
+  return r.result || {};
+}
+
+// Runs the jobs n at a time
+async function pool(jobs, n, after) {
+  let i = 0;
+  await Promise.all(Array.from({ length: Math.min(n, jobs.length) }, async () => {
+    while (i < jobs.length) { const j = jobs[i++]; await j(); after(); }
+  }));
+}
+
+// A person's summary as plain text, for their monthly note
+const noteText = (p) => [p.headline, p.summary,
+  ...[["Went well", p.strengths], ["To look at", p.watch], ["To raise", p.talk]]
+    .filter(([, a]) => Array.isArray(a) && a.length).map(([l, a]) => `${l}:\n${a.map((s) => "• " + s).join("\n")}`)]
+  .filter(Boolean).join("\n\n");
+
 /* ---------- the tab ---------- */
 
 export async function renderTeamReport(body, c) {
@@ -404,6 +506,8 @@ export async function renderTeamReport(body, c) {
   if (!ui.gran) ui.gran = "day";
   const pend = {};   // statuses chosen but not saved yet
   let R = null;
+  let AI = null, PR = null, prKey = "";   // the saved AI summary for these dates, and the period before (built when it's needed)
+  const aiRun = { busy: false, done: 0, total: 0, err: "", one: "" };
 
   async function go() {
     const { from, to } = periodOf(ui.period);
@@ -417,6 +521,11 @@ export async function renderTeamReport(body, c) {
       }
       return;
     }
+    AI = null; PR = null; prKey = ""; aiRun.err = "";
+    try {
+      const s = await getDoc(doc(db, AI_COL, aiId(from, to)));
+      if (s.exists()) AI = JSON.parse(s.data().json || "null");
+    } catch (e) { console.warn("Reports: saved AI summary not read (publish the seo_team_ai rule)", e); }
     if (wrap.isConnected) draw();
   }
 
@@ -662,6 +771,7 @@ export async function renderTeamReport(body, c) {
       </div>
       ${f.bad.length || f.good.length ? `<ul class="seo-rp-flags">${f.bad.map((t) => `<li class="is-bad">${esc(t)}</li>`).join("")}${
         f.good.map((t) => `<li class="is-good">${esc(t)}</li>`).join("")}</ul>` : ""}
+      <div data-rp-aiper="${esc(x.key)}">${aiPersonHtml(x)}</div>
       ${sheetHtml(x)}
       ${pagesHtml(x)}
       ${x.changes.length ? `<div class="seo-rp-rec"><strong>Changes in these dates</strong>${madeBar(x.made)}</div>` : ""}
@@ -670,6 +780,110 @@ export async function renderTeamReport(body, c) {
       ${detailsHtml(x)}
       <div data-rp-rev="${esc(x.key)}">${reviewHtml(x)}</div>
     </article>`;
+  }
+
+  /* --- AI summary --- */
+  const aiList = (a) => (Array.isArray(a) && a.length ? `<ul>${a.map((s) => `<li>${esc(s)}</li>`).join("")}</ul>` : "");
+  const aiBox = (cls, label, a) => { const l = aiList(a); return l ? `<div class="${cls}"><b>${label}</b>${l}</div>` : ""; };
+
+  function aiCardHtml() {
+    const list = shownPeople();
+    if (!list.length) return "";
+    const T = AI && AI.team, busy = aiRun.busy;
+    const prog = busy ? `<div class="seo-rp-aiprog"><span class="seo-rp-spin" aria-hidden="true"></span>Writing… ${aiRun.done} of ${aiRun.total} done (about 10–20 seconds each)</div>` : "";
+    const err = aiRun.err ? `<p class="seo-rp-aierr">⚠ ${esc(aiRun.err)}</p>` : "";
+    const btn = `<button class="seo-btn on" type="button" data-rp-ai${busy ? " disabled" : ""}>${T ? "✨ Write it again" : "✨ Write the summary"}</button>`;
+    if (!T) {
+      return `<div class="seo-card seo-rp-ai"><div class="seo-row" style="margin:0"><h3 style="margin:0">AI summary</h3><span class="seo-sp"></span>${btn}</div>
+        <p class="seo-note" style="margin:6px 0 0">Claude reads the numbers in this report (not the raw logs) and writes what went well, what to look at, and what to raise with each person.
+          ${plural(list.length, "person")} · ${esc(fmtDay(R.from))}${R.to !== R.from ? " – " + esc(fmtDay(R.to)) : ""}. Only Admins see it.</p>${prog}${err}</div>`;
+    }
+    return `<div class="seo-card seo-rp-ai">
+      <div class="seo-row" style="margin:0 0 6px"><h3 style="margin:0">AI summary</h3>
+        <span class="seo-note">${esc(AI.byName || "")}${AI.at ? " · " + esc(when(AI.at)) : ""}</span><span class="seo-sp"></span>${btn}</div>
+      ${AI.basis && AI.basis !== basisOf(R, list) ? `<p class="seo-rp-aistale">The numbers have changed since this was written.</p>` : ""}
+      ${T.headline ? `<p class="seo-rp-aihead">${esc(T.headline)}</p>` : ""}
+      ${T.summary ? `<p class="seo-rp-aip">${esc(T.summary)}</p>` : ""}
+      <div class="seo-rp-aigrid">${aiBox("is-good", "Working well", T.working)}${aiBox("is-watch", "To look at", T.watch)}${aiBox("is-tip", "Try this", T.suggestions)}</div>
+      ${prog}${err}
+      <p class="seo-note" style="margin:8px 0 0">Written by AI from the numbers below. Check it against the cards before you act on it.</p></div>`;
+  }
+
+  function aiPersonHtml(x) {
+    if (!AI) return "";
+    const P = AI.people && AI.people[x.key], busy = aiRun.busy;
+    const writing = busy && (aiRun.one === x.key || (!aiRun.one && !P));
+    const again = (l) => `<button class="seo-btn" type="button" data-rp-aione="${esc(x.key)}"${busy ? " disabled" : ""}>${writing ? "Writing…" : l}</button>`;
+    if (!P) return `<div class="seo-rp-aiper is-empty"><span class="seo-note">${writing ? "Writing their summary…" : "No AI summary for this person yet."}</span><span class="seo-sp"></span>${again("✨ Write it")}</div>`;
+    if (P.err) return `<div class="seo-rp-aiper is-empty"><span class="seo-rp-aierr" style="margin:0">⚠ ${esc(P.err)}</span><span class="seo-sp"></span>${again("Try again")}</div>`;
+    return `<div class="seo-rp-aiper">
+      <div class="seo-rp-aiph"><span class="seo-rp-aitag">✨ AI summary</span><b>${esc(P.headline || "")}</b></div>
+      ${P.summary ? `<p class="seo-rp-aip">${esc(P.summary)}</p>` : ""}
+      ${P.trend ? `<p class="seo-note" style="margin:0 0 6px">${esc(P.trend)}</p>` : ""}
+      <div class="seo-rp-aigrid">${aiBox("is-good", "Went well", P.strengths)}${aiBox("is-watch", "To look at", P.watch)}${aiBox("is-tip", "To raise in a one-to-one", P.talk)}</div>
+      <div class="seo-w-acts"><button class="seo-btn" type="button" data-rp-aiuse="${esc(x.key)}">Use as my note</button>${again("↻ Write again")}</div></div>`;
+  }
+
+  // Redraws only the summary parts, so notes being typed aren't lost
+  function paintAi() {
+    if (!wrap.isConnected || !R) return;
+    const box = wrap.querySelector("[data-rp-aibox]");
+    if (box) box.innerHTML = aiCardHtml();
+    wrap.querySelectorAll("[data-rp-aiper]").forEach((el) => {
+      const x = R.people.find((p) => p.key === el.dataset.rpAiper);
+      if (x) el.innerHTML = aiPersonHtml(x);
+    });
+  }
+
+  // The team, then each person (3 at a time). onlyKey: write again for one person.
+  async function writeAi(onlyKey = "") {
+    if (aiRun.busy || !R) return;
+    const R0 = R, list = shownPeople();
+    const targets = onlyKey ? list.filter((x) => x.key === onlyKey) : list;
+    if (!targets.length) return;
+    Object.assign(aiRun, { busy: true, done: 0, total: targets.length + (onlyKey ? 0 : 1), err: "", one: onlyKey });
+    paintAi();
+    try {
+      // The period before, the same length, so each summary can say what changed
+      const n = daysBetween(R0.from, R0.to) + 1, pf = addDays(R0.from, -n), pt = addDays(R0.from, -1);
+      if (prKey !== `${pf}|${pt}`) {
+        PR = await build(c, pf, pt).catch((e) => { console.warn("Reports: the period before not built", e); return null; });
+        prKey = `${pf}|${pt}`;
+      }
+      if (R !== R0) return;
+      const F = new Map(list.map((x) => [x.key, factsOf(c, R0, x, PR)]));
+      const next = onlyKey && AI ? { ...AI, people: { ...(AI.people || {}) } } : { team: null, people: {} };
+      if (!onlyKey) AI = next;
+      const jobs = [];
+      if (!onlyKey) {
+        jobs.push(async () => {
+          try { next.team = await aiApi("team", teamFacts(c, R0, PR, list.map((x) => slimFacts(F.get(x.key))))); }
+          catch (e) { aiRun.err = "The team summary wasn't written: " + e.message; }
+        });
+      }
+      targets.forEach((x) => jobs.push(async () => {
+        try {
+          next.people[x.key] = await aiApi("person", { dates: `${R0.from} to ${R0.to}`, days: n, daysWithTaskList: R0.listDays, person: F.get(x.key) });
+        } catch (e) { next.people[x.key] = { err: e.message }; }
+      }));
+      AI = next;
+      await pool(jobs, 3, () => { aiRun.done++; if (R === R0) paintAi(); });
+      const people = Object.fromEntries(Object.entries(next.people).filter(([, p]) => p && !p.err));
+      if (!next.team && !Object.keys(people).length) return;   // nothing worth saving
+      const me = String(c.staff?.name || auth.currentUser?.displayName || "Admin").slice(0, 120);
+      if (!onlyKey || !next.basis) next.basis = basisOf(R0, list);
+      Object.assign(next, { at: new Date().toISOString(), byName: me });
+      await setDoc(doc(db, AI_COL, aiId(R0.from, R0.to)), {
+        from: R0.from, to: R0.to, at: serverTimestamp(), byName: me, byUid: auth.currentUser?.uid || "",
+        json: JSON.stringify({ ...next, people }),
+      });
+      toast("Summary saved");
+    } catch (e) {
+      aiRun.err = /permission/i.test(e?.message || "") ? "Written, but not saved: publish the Firestore rule for seo_team_ai." : e?.message || String(e);
+    } finally {
+      aiRun.busy = false; aiRun.one = "";
+      if (R === R0) paintAi();
+    }
   }
 
   function draw() {
@@ -683,6 +897,7 @@ export async function renderTeamReport(body, c) {
         ${R.socialOk ? "" : " · Social couldn't be read, so it's left out"}</p>
       ${seoHtml()}
       ${teamHtml()}
+      <div data-rp-aibox>${aiCardHtml()}</div>
       ${accountsHtml()}
       ${anyAdmin ? `<label class="seo-check" style="margin:0 0 10px"><input type="checkbox" data-rp-hideadm${ui.hideAdmins ? " checked" : ""}> Hide Admins</label>` : ""}
       ${glanceHtml(list)}
@@ -708,9 +923,27 @@ export async function renderTeamReport(body, c) {
   }
 
   wrap.addEventListener("click", async (e) => {
-    const b = e.target.closest("[data-rp-period],[data-rp-reload],[data-rp-go],[data-rp-st],[data-rp-save],[data-rp-gran],[data-rp-wpsave]");
+    const b = e.target.closest("[data-rp-period],[data-rp-reload],[data-rp-go],[data-rp-st],[data-rp-save],[data-rp-gran],[data-rp-wpsave],[data-rp-ai],[data-rp-aione],[data-rp-aiuse]");
     if (!b || !wrap.contains(b)) return;
     const d = b.dataset;
+    if ((d.rpPeriod || d.rpReload !== undefined) && aiRun.busy) { toast("Wait for the summary to finish first.", true); return; }
+    if (d.rpAi !== undefined) {
+      if (AI && AI.team && !confirm("Write the whole summary again? It replaces the one saved for these dates.")) return;
+      writeAi();
+      return;
+    }
+    if (d.rpAione) { writeAi(d.rpAione); return; }
+    if (d.rpAiuse) {
+      const P = AI?.people?.[d.rpAiuse];
+      const ta = wrap.querySelector(`[data-rp-note="${window.CSS.escape(d.rpAiuse)}"]`);
+      if (!P || P.err || !ta) return;
+      if (ta.value.trim() && !confirm("Replace what's in the note box with the AI summary? Nothing is saved until you press Save note.")) return;
+      ta.value = noteText(P).slice(0, 2000);
+      ta.scrollIntoView({ behavior: "smooth", block: "center" });
+      ta.focus({ preventScroll: true });
+      toast("Copied into the note. Check it, then press Save note.");
+      return;
+    }
     if (d.rpPeriod) { ui.period = d.rpPeriod; go(); return; }
     if (d.rpReload !== undefined) { go(); return; }
     if (d.rpGran) { ui.gran = d.rpGran; draw(); return; }
@@ -746,7 +979,7 @@ export async function renderTeamReport(body, c) {
     if (d.rpSave) {
       const x = R.people.find((p) => p.key === d.rpSave);
       if (!x) return;
-      const box = wrap.querySelector(`[data-rp-rev="${CSS.escape(x.key)}"]`);
+      const box = wrap.querySelector(`[data-rp-rev="${window.CSS.escape(x.key)}"]`);   // window.: this file's CSS is the styles string
       const note = (box?.querySelector("[data-rp-note]")?.value || "").trim().slice(0, 2000);
       const prev = R.reviews.get(x.key) || null;
       const status = pend[x.key] ?? (prev ? prev.status : "");
@@ -832,13 +1065,33 @@ const CSS = `
 .seo-rp-chip.is-red.is-on{background:#fef2f2;border-color:#dc2626;color:#b91c1c;font-weight:600}
 .seo-rp-note{display:block;width:100%;min-width:0;box-sizing:border-box;resize:vertical}
 .seo-rp-how ul{margin:0;padding-left:18px;font-size:13px;line-height:1.55}
+.seo-rp-ai{border-color:#c7d2fe;background:linear-gradient(180deg,#f8faff,#fff)}
+.seo-rp-aihead{margin:4px 0 6px;font-size:15px;font-weight:600;line-height:1.45}
+.seo-rp-aip{margin:0 0 8px;font-size:13.5px;line-height:1.55}
+.seo-rp-aigrid{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:8px;margin:6px 0}
+.seo-rp-aigrid:empty{display:none}
+.seo-rp-aigrid > div{padding:10px 12px;border:1px solid var(--border,#e5e7eb);border-radius:10px;background:#fff;font-size:13px}
+.seo-rp-aigrid b{display:block;margin-bottom:4px;font-size:12px}
+.seo-rp-aigrid .is-good b{color:#15803d}.seo-rp-aigrid .is-watch b{color:#b45309}.seo-rp-aigrid .is-tip b{color:#4338ca}
+.seo-rp-aigrid ul{margin:0;padding-left:18px;line-height:1.5}
+.seo-rp-aiper{margin:10px 0;padding:12px;border:1px solid #c7d2fe;border-radius:10px;background:#f8faff}
+.seo-rp-aiper.is-empty{display:flex;align-items:center;gap:8px;padding:8px 12px}
+.seo-rp-aiph{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin-bottom:4px;font-size:14px}
+.seo-rp-aitag{padding:1px 8px;border-radius:999px;background:#e0e7ff;color:#3730a3;font-size:11px;font-weight:700}
+.seo-rp-aistale{margin:0 0 6px;padding:6px 10px;border-radius:8px;background:#fffbeb;color:#92400e;font-size:12.5px}
+.seo-rp-aierr{margin:8px 0 0;color:#b91c1c;font-size:13px}
+.seo-rp-aiprog{display:flex;align-items:center;gap:8px;margin-top:8px;font-size:13px;color:#4338ca}
+.seo-rp-spin{display:inline-block;width:12px;height:12px;border:2px solid currentColor;border-right-color:transparent;border-radius:50%;animation:seoRpSpin .8s linear infinite}
+@keyframes seoRpSpin{to{transform:rotate(360deg)}}
+@media (prefers-reduced-motion:reduce){.seo-rp-spin{animation:none}}
 `;
 
 function injectCss() {
-  if (document.getElementById("seo-team-css-2")) return;
+  if (document.getElementById("seo-team-css-3")) return;
   document.getElementById("seo-team-css")?.remove();
+  document.getElementById("seo-team-css-2")?.remove();
   const s = document.createElement("style");
-  s.id = "seo-team-css-2";
+  s.id = "seo-team-css-3";
   s.textContent = CSS;
   document.head.appendChild(s);
 }

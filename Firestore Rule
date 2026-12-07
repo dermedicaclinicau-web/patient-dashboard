@@ -2208,6 +2208,10 @@ match /inv_count_drafts/{id} {
         && request.resource.data.log is list && request.resource.data.log.size() <= 30;
       allow delete: if false;
     }
+    match /seo_team_ai/{id} {
+      // AI summaries on Reports: Admins only, the same as seo_staff_reviews
+      allow read, write: if <the condition in your seo_staff_reviews rule>;
+    }
     // SEO → Reports: saves made to the website, from WordPress (nightly) and from the portal. Apps Script only; Admins read.
     match /seo_wp_edits/{id} {
       allow read: if isAdmin();
