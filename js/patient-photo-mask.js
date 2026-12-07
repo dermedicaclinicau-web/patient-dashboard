@@ -19,8 +19,8 @@ const SEG_MODEL = "https://storage.googleapis.com/mediapipe-models/image_segment
 // Face mesh points around both eyes and eyebrows (MediaPipe numbering)
 const EYES = [33, 133, 159, 145, 160, 144, 158, 153, 70, 63, 105, 66, 107,
   263, 362, 386, 374, 387, 373, 385, 380, 300, 293, 334, 296, 336];
-const CHECKS = ["Eyes: Find the eyes", "Jewellery and piercings: Hide jewellery, or tap them with the Wand",
-  "Tattoos, birthmarks and distinctive scars: the Wand or the Brush",
+const CHECKS = ["Eyes: Find the eyes", "Rings, bracelets and piercings: Tap to hide",
+  "Tattoos, birthmarks and distinctive scars: Tap to hide, the Wand or the Brush",
   "The background: name badges, screens, mirrors, other people"];
 const LOOKS = { dark: "Dark", light: "Light", plain: "Text only" };
 const FILLS = [["pixel", "Pixelate"], ["blur", "Blur"], ["black", "Black"]];
@@ -73,6 +73,24 @@ function segmenter() {
     segJob.catch(() => { segJob = null; });
   }
   return segJob;
+}
+
+// Tap to hide: outlines the one object that was tapped (a ring, a bracelet, a tattoo, a badge)
+const TAP_MODEL = "https://storage.googleapis.com/mediapipe-models/interactive_segmenter/magic_touch/float32/1/magic_touch.tflite";
+let tapJob = null;
+function tapper() {
+  if (!tapJob) {
+    tapJob = (async () => {
+      const { FilesetResolver, InteractiveSegmenter } = await import(`${MP}/vision_bundle.mjs`);
+      const files = await FilesetResolver.forVisionTasks(`${MP}/wasm`);
+      const make = (delegate) => InteractiveSegmenter.createFromOptions(files, {
+        baseOptions: { modelAssetPath: TAP_MODEL, delegate }, outputCategoryMask: false, outputConfidenceMasks: true,
+      });
+      try { return await make("GPU"); } catch { return make("CPU"); }
+    })();
+    tapJob.catch(() => { tapJob = null; });
+  }
+  return tapJob;
 }
 
 // The clinic logo: the one on the Form Builder letterhead ("" if there isn't one)
@@ -345,11 +363,11 @@ export function openMaskEditor(p) {
       <div class="pm-tools">
         <span class="pm-kinds" role="group" aria-label="Tool">
           <button type="button" class="pm-kind" data-tool="box" title="Drag to draw a cover">Cover</button>
+          <button type="button" class="pm-kind" data-tool="tap" title="Tap a ring, bracelet, tattoo or badge: the AI outlines it and hides it">Tap to hide</button>
           <button type="button" class="pm-kind" data-tool="brush" title="Paint over what to hide">Brush</button>
           <button type="button" class="pm-kind" data-tool="wand" title="Tap something to hide everything of that colour joined to it">Wand</button>
           <button type="button" class="pm-kind" data-tool="erase" title="Rub out painted areas">Eraser</button></span>
         <button type="button" class="ff-btn" data-pm="eyes">${EYE}<span>Find the eyes</span></button>
-        <button type="button" class="ff-btn" data-pm="jewel">${GEM}<span>Hide jewellery</span></button>
         <button type="button" class="lh-btn is-quiet" data-pm="undo" title="Undo (Ctrl+Z)" disabled>↶ Undo</button>
       </div>
       <div class="pm-tools pm-tools2" data-role="tool2"></div>
@@ -358,8 +376,9 @@ export function openMaskEditor(p) {
         <div class="pm-stage" data-role="stage"><div class="skeleton" style="height:320px;width:100%"></div></div>
         <div class="pm-side">
           <div class="pm-sec"><p class="pm-h"><span class="pm-n">1</span>Cover identifying features</p>
-            <p class="pm-how"><b>Cover</b>: drag a box (tap one to move, resize or turn it). <b>Brush</b>: paint over something.
-              <b>Wand</b>: tap a tattoo or ring to hide everything of that colour joined to it. <b>Eraser</b>: rub out paint.</p>
+            <p class="pm-how"><b>Cover</b>: drag a box (tap one to move, resize or turn it). <b>Tap to hide</b>: tap a ring,
+              bracelet, tattoo or badge and the AI outlines it. <b>Brush</b>: paint over something. <b>Wand</b>: hides everything
+              of the tapped colour joined to it. <b>Eraser</b>: rub out paint.</p>
             <ul class="pm-list">${CHECKS.map((c) => `<li>${esc(c)}</li>`).join("")}</ul></div>
           <div data-role="side"></div>
           <p class="pm-note">Everything hidden shows as covered: nothing is painted in or made up. The AI runs on this computer:
@@ -482,6 +501,78 @@ export function openMaskEditor(p) {
       sync();
       status("Hidden. Tap again to add more, or use the Eraser to take some back.", "ok");
     }
+    // Tap to hide: the AI outlines what was tapped. Looks closely around the tap first; if the object runs past that, the whole photo.
+    async function tapAt(q) {
+      if (busy) return;
+      busy = true;
+      sync();
+      status("Finding what you tapped… The first time takes a few seconds.", "wait");
+      try {
+        const seg = await tapper();
+        if (!dlg.isConnected) return;
+        let found = tapRegion(seg, q, Math.min(W, H) * 0.45);
+        if (found && found.edge) found = tapRegion(seg, q, Math.max(W, H) * 2);
+        if (!found || !found.px.length) {
+          status("Nothing was picked out there. Tap the middle of it, or use the Brush.");
+          return;
+        }
+        snap();
+        addToMask(found.px);
+        dirty = true;
+        drawTools();
+        status(found.big
+          ? "That hid a large area. If it's too much, press Undo and tap nearer the middle of what you want hidden."
+          : "Hidden. Tap anything else, or use the Eraser to tidy the edges.", found.big ? "" : "ok");
+      } catch (err) {
+        console.warn("Tap to hide failed:", err);
+        status("The AI couldn't load. Check the internet connection, or use the Brush or Wand.", "bad");
+      } finally {
+        busy = false;
+        if (dlg.isConnected) { redraw(); sync(); }
+      }
+    }
+    // Looks at a square around the tap (side: size, in photo pixels). Returns the painted-area pixels picked out,
+    // whether the object runs to the edge of the square, and whether it's a large part of what was looked at.
+    function tapRegion(seg, q, size) {
+      const side = Math.min(size, Math.max(W, H));
+      const x0 = clamp(q.x - side / 2, 0, Math.max(0, W - side));
+      const y0 = clamp(q.y - side / 2, 0, Math.max(0, H - side));
+      const cw = Math.min(side, W - x0);
+      const ch = Math.min(side, H - y0);
+      const sc = Math.min(1, 768 / Math.max(cw, ch));
+      const c = document.createElement("canvas");
+      c.width = Math.max(1, Math.round(cw * sc));
+      c.height = Math.max(1, Math.round(ch * sc));
+      c.getContext("2d").drawImage(img, x0, y0, cw, ch, 0, 0, c.width, c.height);
+      const res = seg.segment(c, { keypoint: { x: (q.x - x0) / cw, y: (q.y - y0) / ch } });
+      const masks = (res && res.confidenceMasks) || [];
+      const m = masks[masks.length - 1];
+      if (!m) { if (res && typeof res.close === "function") res.close(); return null; }
+      const arr = m.getAsFloat32Array();
+      const mw = m.width;
+      const mh = m.height;
+      const px = [];
+      let edge = 0;
+      let n = 0;
+      const mx0 = Math.floor(x0 * mk);
+      const my0 = Math.floor(y0 * mk);
+      const mx1 = Math.min(MW, Math.ceil((x0 + cw) * mk));
+      const my1 = Math.min(MH, Math.ceil((y0 + ch) * mk));
+      for (let my = my0; my < my1; my++) {
+        const ry = clamp(Math.floor((((my + 0.5) / mk - y0) / ch) * mh), 0, mh - 1);
+        for (let mx = mx0; mx < mx1; mx++) {
+          const rx = clamp(Math.floor((((mx + 0.5) / mk - x0) / cw) * mw), 0, mw - 1);
+          n++;
+          if (arr[ry * mw + rx] > 0.5) {
+            px.push(my * MW + mx);
+            if (my === my0 || my === my1 - 1 || mx === mx0 || mx === mx1 - 1) edge++;
+          }
+        }
+      }
+      if (typeof res.close === "function") res.close(); else if (typeof m.close === "function") m.close();
+      return { px, edge: edge > 3 && (cw < W || ch < H), big: px.length > n * 0.4 };
+    }
+
     async function hideJewellery() {
       if (!img || busy) return;
       if (!segData) await runSeg();
@@ -519,9 +610,9 @@ export function openMaskEditor(p) {
       t.height = h;
       const g = t.getContext("2d");
       g.imageSmoothingEnabled = true;
-      g.drawImage(paintC, 0, 0, w, h);
-      g.globalCompositeOperation = "source-in";
       g.drawImage(fillFor(), 0, 0, w, h);
+      g.globalCompositeOperation = "destination-in";   // keep the fill only where it's painted
+      g.drawImage(paintC, 0, 0, w, h);
       return t;
     }
 
@@ -739,7 +830,7 @@ export function openMaskEditor(p) {
 
     /* --- the second toolbar: what the chosen tool needs --- */
     function toolsHtml() {
-      const fills = `<span class="pm-kinds" role="group" aria-label="Hide painted areas with">${FILLS.map(([k, l]) =>
+      const fills = `<small>Hide with</small><span class="pm-kinds" role="group" aria-label="Hide painted areas with">${FILLS.map(([k, l]) =>
         `<button type="button" class="pm-kind" data-fill="${k}">${l}</button>`).join("")}</span>`;
       const clearP = '<button type="button" class="lh-btn is-quiet" data-pm="clearpaint">Clear painted areas</button>';
       if (tool === "box") {
@@ -747,8 +838,10 @@ export function openMaskEditor(p) {
             <button type="button" class="pm-kind" data-kind="bar">Black bar</button>
             <button type="button" class="pm-kind" data-kind="pixel">Pixelate</button></span>
           <button type="button" class="ff-btn" data-pm="del">Remove selected</button>
-          <button type="button" class="lh-btn is-quiet" data-pm="clear">Remove all covers</button>`;
+          <button type="button" class="lh-btn is-quiet" data-pm="clear">Remove all covers</button>
+          ${paintHas ? `<span class="pm-sep"></span>${fills}` : ""}`;
       }
+      if (tool === "tap") return `<small>Tap a ring, bracelet, tattoo or badge</small>${fills}${clearP}`;
       if (tool === "wand") {
         return `<small>Tap what to hide</small>
           <label class="pm-rng"><small>How similar</small><input type="range" data-pr="tol" min="8" max="80" step="1" value="${wandTol}" /></label>
@@ -756,7 +849,7 @@ export function openMaskEditor(p) {
       }
       return `<small>${tool === "erase" ? "Rub out painted areas" : "Paint over what to hide"}</small>
         <label class="pm-rng"><small>Size</small><input type="range" data-pr="brush" min="0.005" max="0.1" step="0.001" value="${brush}" /></label>
-        ${tool === "brush" ? fills : ""}${clearP}`;
+        ${fills}${clearP}`;
     }
     const drawTools = () => { $('[data-role="tool2"]').innerHTML = toolsHtml(); sync(); };
 
@@ -892,6 +985,7 @@ export function openMaskEditor(p) {
       const id = e.pointerId;
       canvas.setPointerCapture(id);
       if (tool === "wand") { wandAt(q); return; }
+      if (tool === "tap") { tapAt(q); return; }
       if (tool === "brush" || tool === "erase") {
         snap();
         if (tool === "brush") paintHas = true;
@@ -935,8 +1029,9 @@ export function openMaskEditor(p) {
       hover = q;
       if (!drag) {
         if (tool !== "box") {
-          canvas.style.cursor = tool === "wand" ? "copy" : "none";
-          if (tool !== "wand") redraw();
+          const point = tool === "wand" || tool === "tap";
+          canvas.style.cursor = point ? "copy" : "none";
+          if (!point) redraw();
           return;
         }
         const cur = boxes[sel];

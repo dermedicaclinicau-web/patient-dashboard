@@ -17526,3 +17526,5 @@ button.ph-tile:hover { border-color: #93c5fd; box-shadow: 0 4px 14px rgba(15, 23
 .pm-rng { display: inline-flex; align-items: center; gap: 6px; }
 .pm-rng small { color: #64748b; font-size: .76rem; font-weight: 600; }
 .pm-rng input { width: 130px; }
+
+.pm-sep { width: 1px; height: 22px; margin: 0 4px; background: #cbd5e1; }
