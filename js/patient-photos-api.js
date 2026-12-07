@@ -4,7 +4,7 @@
 // Pictures are kept in memory while the page is open, never saved on the computer.
 import { db, auth, storage } from "./firebase-config.js";
 import {
-  collection, doc, getDocs, setDoc, updateDoc, query, where, serverTimestamp,
+  collection, doc, getDoc, getDocs, setDoc, updateDoc, query, where, serverTimestamp,
 } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
 import { ref as sref, uploadBytes, getBlob } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-storage.js";
 
@@ -16,6 +16,8 @@ const MAX_BYTES = 12 * 1024 * 1024;
 const fail = (code, message) => Object.assign(new Error(message || code), { code });
 const ms = (v) => (v && typeof v.toMillis === "function" ? v.toMillis() : 0);
 const clean = (s, max) => String(s || "").replace(/[\r\n\t]+/g, " ").replace(/\s+/g, " ").trim().slice(0, max);
+// Marks which part of a save was refused, so the message can say which
+const step = (name) => (err) => { if (err && typeof err === "object" && !err.step) err.step = name; throw err; };
 
 async function who() {
   const u = auth.currentUser;
@@ -140,14 +142,17 @@ async function prepare(file) {
 // patient: { id (patient_list id), name, pttId }. Dates are "YYYY-MM-DD".
 export async function photoUpload({ file, folderId, patient, apptDate, takenDate, treatment, marketingOk, layout }) {
   if (!patient || !patient.id) throw fail("NO_PATIENT");
+  // The rules only accept a photo linked to a record in the patient list: checked first, so nothing is uploaded for nothing
+  const rec = await getDoc(doc(db, "patient_list", patient.id)).catch(() => null);
+  if (rec && !rec.exists()) throw fail("NO_RECORD");
   const p = await prepare(file);
   const me = await who();
   const ref = doc(collection(db, COL));
   const fullPath = `${COL}/${ref.id}/full`;
   const thumbPath = `${COL}/${ref.id}/thumb`;
   const meta = { cacheControl: "private, no-store" };
-  await uploadBytes(sref(storage, fullPath), p.blob, { ...meta, contentType: p.mime });
-  await uploadBytes(sref(storage, thumbPath), p.thumb, { ...meta, contentType: p.thumb.type || "image/jpeg" });
+  await uploadBytes(sref(storage, fullPath), p.blob, { ...meta, contentType: p.mime }).catch(step("file"));
+  await uploadBytes(sref(storage, thumbPath), p.thumb, { ...meta, contentType: p.thumb.type || "image/jpeg" }).catch(step("file"));
   const now = new Date().toISOString();
   const data = {
     patientId: patient.id, patientName: clean(patient.name, 120), pttId: clean(patient.pttId, 60),
@@ -160,7 +165,7 @@ export async function photoUpload({ file, folderId, patient, apptDate, takenDate
     createdAt: serverTimestamp(), createdBy: me.name, createdByUid: me.uid,
     updatedAt: serverTimestamp(), updatedBy: me.name, updatedByUid: me.uid,
   };
-  await setDoc(ref, data);
+  await setDoc(ref, data).catch(step("details"));
   forgetPhotos();
   return toPhoto(ref.id, { ...data, createdAt: null, updatedAt: null }, Date.now());
 }
@@ -181,7 +186,8 @@ export async function photoUpdate(p, changes, what) {
     }
   }
   const log = [...(p.log || []), { at: now, by: me.name, what: clean(what, 200) }].slice(-50);
-  await updateDoc(doc(db, COL, p.id), { ...data, log, updatedAt: serverTimestamp(), updatedBy: me.name, updatedByUid: me.uid });
+  await updateDoc(doc(db, COL, p.id), { ...data, log, updatedAt: serverTimestamp(), updatedBy: me.name, updatedByUid: me.uid })
+    .catch(step("details"));
   forgetPhotos();
   Object.assign(p, data, { log, updatedBy: me.name, updated: Date.now() });
   return p;
@@ -200,8 +206,8 @@ export async function photoSaveMask(p, { mask, blob, thumb, layout = "" }) {
   const maskedPath = `${COL}/${p.id}/masked-${ts}`;
   const maskedThumbPath = `${COL}/${p.id}/mthumb-${ts}`;
   const meta = { cacheControl: "private, no-store" };
-  await uploadBytes(sref(storage, maskedPath), blob, { ...meta, contentType: "image/jpeg" });
-  await uploadBytes(sref(storage, maskedThumbPath), thumb, { ...meta, contentType: thumb.type || "image/jpeg" });
+  await uploadBytes(sref(storage, maskedPath), blob, { ...meta, contentType: "image/jpeg" }).catch(step("copy"));
+  await uploadBytes(sref(storage, maskedThumbPath), thumb, { ...meta, contentType: thumb.type || "image/jpeg" }).catch(step("copy"));
   // The type can be changed in the editor too (e.g. a side-by-side saved as one photo)
   const extra = layout && LAYOUTS.includes(layout) && layout !== p.layout ? { layout } : {};
   await photoUpdate(p, { mask, maskedPath, maskedThumbPath, maskedAt: new Date().toISOString(), maskedBy: me.name, ...extra },
@@ -248,7 +254,18 @@ export const photoMasked = (p) => pic(p.maskedPath);
 export function photoError(err) {
   const code = String((err && err.code) || "");
   if (/permission-denied|storage\/unauthorized/.test(code)) {
+    const where = {
+      file: "Storage refused the photo file",
+      copy: "Storage refused the privacy copy file",
+      details: "Firestore refused the photo's details",
+    }[err.step];
+    if (where) {
+      return `Not saved: ${where} (${code}). Check the latest Storage and Firestore rules are published in the Firebase console, then log out of the portal and back in.`;
+    }
     return "Only staff with clinical access can see or add patient photos. If you should have access, check the Firestore and Storage rules have been published.";
+  }
+  if (code === "NO_RECORD") {
+    return "That patient isn't in the patient list, so the photo can't be linked to them. Press Change and search for them by name.";
   }
   if (code === "BAD_TYPE") return "Only JPG, PNG or WebP photos can be added.";
   if (code === "TOO_LARGE") return "That photo is too large (12 MB maximum after resizing).";
