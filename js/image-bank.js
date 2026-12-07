@@ -1157,7 +1157,7 @@ function createBank(host, { mode = "manage", canEdit = false, onPick = null } = 
           <form class="ib-ai-ask" data-role="ask" novalidate>
             <label class="lh-label ib-ai-q" for="ib-ai-q" data-role="asklabel"></label>
             <div class="ib-ai-base" data-role="from" hidden></div>
-            <textarea id="ib-ai-q" rows="3" maxlength="1000"
+            <textarea id="ib-ai-q" rows="3" maxlength="3500"
               placeholder="e.g. Remove the background, or make it a clean line drawing with the injection points shown as small dots"></textarea>
             <div class="ib-ai-acts">
               <button type="submit" class="ff-btn is-primary" data-role="go"></button>
