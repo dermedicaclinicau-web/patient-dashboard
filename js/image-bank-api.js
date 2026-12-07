@@ -2,7 +2,7 @@
 // Older Google Drive picture IDs keep working, both before and after moving.
 import { db, auth, storage } from "./firebase-config.js";
 import {
-  collection, doc, getDoc, getDocs, setDoc, updateDoc, query, where, limit, serverTimestamp,
+  collection, doc, getDoc, getDocs, setDoc, updateDoc, query, where, limit, serverTimestamp, writeBatch,
 } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
 import { ref as sref, uploadBytes, getBlob, getDownloadURL } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-storage.js";
 import { callApi } from "./appointments.js";
@@ -37,6 +37,7 @@ function toImage(d) {
     mime: x.mime || "image/png", size: x.size || 0, width: x.width || 0, height: x.height || 0,
     fullPath: x.fullPath || "", thumbPath: x.thumbPath || "", driveId: x.driveId || "",
     trashed: x.trashed === true, updated: ms(x.updatedAt) || ms(x.createdAt) || 1,
+    tags: Array.isArray(x.tags) ? x.tags.filter((t) => typeof t === "string" && t) : [],
   };
 }
 function toFolder(d) {
@@ -115,14 +116,20 @@ export async function bankList(folderId = "") {
   return r;
 }
 
-export async function bankSearch(q) {
+// Names and tags. tag: only pictures with that tag (any folder).
+export async function bankSearch(q, tag = "") {
   const s = String(q || "").trim().toLowerCase();
+  const tg = String(tag || "").trim().toLowerCase();
   const a = await loadAll();
-  if (s.length < 2) return { ok: true, folders: [], images: [] };
+  if (s.length < 2 && !tg) return { ok: true, folders: [], images: [] };
+  const hasTag = (m) => !tg || m.tags.some((t) => t.toLowerCase() === tg);
+  const textOk = (m) => s.length < 2 || m.name.toLowerCase().includes(s) || m.tags.some((t) => t.toLowerCase().includes(s));
   return {
     ok: true,
-    folders: [...a.folders.values()].filter((f) => folderAlive(f.id, a) && f.name.toLowerCase().includes(s)).sort(byName).map(pubFolder),
-    images: [...a.images.values()].filter((m) => !m.trashed && folderAlive(m.folderId, a) && m.name.toLowerCase().includes(s)).sort(byName),
+    folders: tg || s.length < 2 ? [] : [...a.folders.values()]
+      .filter((f) => folderAlive(f.id, a) && f.name.toLowerCase().includes(s)).sort(byName).map(pubFolder),
+    images: [...a.images.values()]
+      .filter((m) => !m.trashed && folderAlive(m.folderId, a) && hasTag(m) && textOk(m)).sort(byName),
   };
 }
 
@@ -130,6 +137,70 @@ export async function bankStats() {
   const a = await loadAll(true);
   const imgs = [...a.images.values()].filter((m) => !m.trashed);
   return { count: imgs.length, fromDrive: imgs.filter((m) => m.driveId).length };
+}
+
+/* ---------- Tags, the folder tree, and who can change things ---------- */
+
+const cleanTag = (s) => String(s || "").replace(/[\r\n\t,#]+/g, " ").replace(/\s+/g, " ").trim().slice(0, 30);
+
+// Tidy, no repeats (ignoring capitals), at most 20
+export function normTags(list) {
+  const seen = new Set();
+  const out = [];
+  for (const t of list || []) {
+    const c = cleanTag(t);
+    const k = c.toLowerCase();
+    if (c && !seen.has(k)) { seen.add(k); out.push(c); }
+  }
+  return out.slice(0, 20);
+}
+
+// Every tag in use, most used first: [{ tag, n }]
+export async function bankAllTags() {
+  const a = await loadAll();
+  const n = new Map();
+  for (const m of a.images.values()) {
+    if (m.trashed || !folderAlive(m.folderId, a)) continue;
+    for (const t of m.tags) {
+      const k = t.toLowerCase();
+      const e = n.get(k) || { tag: t, n: 0 };
+      e.n++;
+      n.set(k, e);
+    }
+  }
+  return [...n.values()].sort((x, y) => y.n - x.n || x.tag.localeCompare(y.tag, "en-AU"));
+}
+
+// Every folder in tree order, for "Move to…": [{ id, name, parentId, depth }]
+export async function bankFolders() {
+  const a = await loadAll();
+  const kids = new Map();
+  for (const f of a.folders.values()) {
+    if (f.trashed) continue;
+    const k = f.parentId || "";
+    if (!kids.has(k)) kids.set(k, []);
+    kids.get(k).push(f);
+  }
+  const out = [];
+  const walk = (pid, depth) => {
+    if (depth > 30) return;
+    (kids.get(pid) || []).sort(byName).forEach((f) => {
+      out.push({ id: f.id, name: f.name, parentId: f.parentId || "", depth });
+      walk(f.id, depth + 1);
+    });
+  };
+  walk("", 0);
+  return out;
+}
+
+// Admins and staff with Build forms (the same as the Firestore rules)
+export async function bankCanEdit() {
+  const u = auth.currentUser;
+  if (!u) return false;
+  try {
+    const c = (await u.getIdTokenResult()).claims;
+    return /^admin$/i.test(String(c.staffRole || "")) || (Array.isArray(c.perms) && c.perms.includes("forms.build"));
+  } catch { return false; }
 }
 
 /* ---------- Folders and names ---------- */
@@ -182,6 +253,57 @@ export async function bankTrash(id, kind) {
   item.trashed = true;
   listCache.clear();
   return { ok: true };
+}
+
+// Moves pictures (kind "image") or folders (kind "folder") into another folder ("" = the top)
+export async function bankMove(ids, kind, toId = "") {
+  toId = toId || "";
+  const a = await loadAll();
+  if (toId && !folderAlive(toId, a)) throw fail("NOT_FOUND");
+  const map = kind === "folder" ? a.folders : a.images;
+  const items = [...new Set(ids)].map((id) => map.get(id)).filter(Boolean);
+  if (!items.length) throw fail("NOT_FOUND");
+  if (kind === "folder") {
+    // Not into itself, or into a folder inside it
+    for (let id = toId, g = 0; id && g++ < 40; id = (a.folders.get(id) || {}).parentId || "") {
+      if (items.some((f) => f.id === id)) throw fail("BAD_MOVE");
+    }
+  }
+  const field = kind === "folder" ? "parentId" : "folderId";
+  const toName = toId ? a.folders.get(toId).name : TOP.name;
+  const todo = items.filter((x) => (x[field] || "") !== toId);
+  if (!todo.length) return { ok: true, moved: 0, toName };
+  const me = await who();
+  for (let i = 0; i < todo.length; i += 400) {
+    const b = writeBatch(db);
+    todo.slice(i, i + 400).forEach((x) => b.update(doc(db, kind === "folder" ? FOLDERS : IMAGES, x.id), {
+      [field]: toId, updatedAt: serverTimestamp(), updatedBy: me.name, updatedByUid: me.uid,
+    }));
+    await b.commit();
+  }
+  todo.forEach((x) => { x[field] = toId; });
+  listCache.clear();
+  return { ok: true, moved: todo.length, toName };
+}
+
+// New tags for pictures: [{ id, tags }]. Only the ones that changed are saved.
+export async function bankSetTags(changes) {
+  const a = await loadAll();
+  const todo = changes
+    .map((c) => ({ item: a.images.get(c.id), tags: normTags(c.tags) }))
+    .filter((c) => c.item && c.tags.join("\n") !== c.item.tags.join("\n"));
+  if (!todo.length) return { ok: true, changed: 0 };
+  const me = await who();
+  for (let i = 0; i < todo.length; i += 400) {
+    const b = writeBatch(db);
+    todo.slice(i, i + 400).forEach((c) => b.update(doc(db, IMAGES, c.item.id), {
+      tags: c.tags, updatedAt: serverTimestamp(), updatedBy: me.name, updatedByUid: me.uid,
+    }));
+    await b.commit();
+  }
+  todo.forEach((c) => { c.item.tags = c.tags; });
+  listCache.clear();
+  return { ok: true, changed: todo.length };
 }
 
 /* ---------- Remembered on this computer (IndexedDB) ---------- */
@@ -427,7 +549,7 @@ export async function bankUpload(parentId, file, { driveId = "" } = {}) {
   });
   const image = {
     kind: "image", id: ref.id, name: p.name, folderId: parentId || "", mime: p.mime, size: p.blob.size,
-    width: p.width, height: p.height, fullPath, thumbPath, driveId, trashed: false, updated: Date.now(),
+    width: p.width, height: p.height, fullPath, thumbPath, driveId, trashed: false, updated: Date.now(), tags: [],
   };
   if (all) all.images.set(ref.id, image);
   listCache.clear();
@@ -507,7 +629,8 @@ export function bankError(err) {
     case "FORBIDDEN":
     case "permission-denied":
     case "storage/unauthorized":
-      return "Only admins can change the Image Bank. If you are an admin, check the new Firestore and Storage rules have been published.";
+      return "Only Admins and staff with Build forms can change the Image Bank. If you should have access, check the Firestore and Storage rules have been published.";
+    case "BAD_MOVE": return "A folder can't go inside itself, or inside a folder within it.";
     case "NOT_FOUND":
     case "storage/object-not-found":
       return "That item couldn't be found. It may have been deleted.";

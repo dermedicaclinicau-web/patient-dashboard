@@ -203,8 +203,9 @@ service cloud.firestore {
 
     function validBankImage(d) {
       return d.keys().hasOnly(['name', 'folderId', 'size', 'mime', 'width', 'height', 'fullPath', 'thumbPath',
-                               'driveId', 'trashed', 'createdAt', 'createdBy', 'createdByUid',
+                               'driveId', 'trashed', 'tags', 'createdAt', 'createdBy', 'createdByUid',
                                'updatedAt', 'updatedBy', 'updatedByUid'])
+        && d.get('tags', []) is list && d.get('tags', []).size() <= 20
         && d.name is string && d.name.size() > 0 && d.name.size() <= 120
         && d.folderId is string && d.folderId.size() <= 40
         && d.mime in ['image/png', 'image/jpeg', 'image/webp', 'image/gif']
@@ -2276,3 +2277,4 @@ match /inv_count_drafts/{id} {
     }
   }
 }
+

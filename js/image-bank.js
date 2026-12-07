@@ -1,8 +1,10 @@
 // The Image Bank: browse, upload, organise and choose images.
 // Used as its own page (#/image-bank) and as the picker for the Image field.
+// Admins and staff with Build forms can upload, rename, move (drag and drop, or the ⋯ menu), tag and delete.
 import {
   bankList, cachedList, rememberList, bankSearch, bankMkdir, bankRename, bankTrash,
   bankUpload, bankImage, bankError, thumbFor, bankStats, migrateFromDrive,
+  bankMove, bankSetTags, bankAllTags, bankFolders, bankCanEdit, normTags,
 } from "./image-bank-api.js";
 import { listFormTemplates } from "./form-templates.js";
 import { confirmDialog } from "./dialog.js";
@@ -20,8 +22,15 @@ const I = {
   pencil: ic('<path d="M12 20h9"/><path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z"/>'),
   trash: ic('<polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6M14 11v6"/>'),
   chev: ic('<polyline points="9 18 15 12 9 6"/>'),
+  dots: ic('<circle cx="5" cy="12" r="1.3"/><circle cx="12" cy="12" r="1.3"/><circle cx="19" cy="12" r="1.3"/>'),
+  move: ic('<path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/><polyline points="12 11 15 14 12 17"/><line x1="8" y1="14" x2="15" y2="14"/>'),
+  tag: ic('<path d="M20.59 13.41l-7.17 7.17a2 2 0 0 1-2.83 0L2 12V2h10l8.59 8.59a2 2 0 0 1 0 2.82z"/><line x1="7" y1="7" x2="7.01" y2="7"/>'),
+  check: ic('<polyline points="20 6 9 17 4 12"/>'),
+  x: ic('<line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/>'),
 };
 const byName = (a, b) => String(a.name).localeCompare(String(b.name), "en-AU", { numeric: true });
+const plural = (n, w) => `${n} ${w}${n === 1 ? "" : "s"}`;
+const tagsOf = (m) => (Array.isArray(m.tags) ? m.tags : []);
 
 function promptDialog({ title, label, value = "", confirm = "Save" }) {
   return new Promise((resolve) => {
@@ -59,13 +68,152 @@ function promptDialog({ title, label, value = "", confirm = "Save" }) {
   });
 }
 
+// Choose a folder. Resolves with its id ("" = the top of the Image Bank), or null if cancelled.
+function moveDialog({ title, tree, blocked = new Set(), current = null }) {
+  return new Promise((resolve) => {
+    let out = null;
+    let pick = null;
+    const dlg = document.createElement("dialog");
+    dlg.className = "lh-dialog ib-dlg";
+    const row = (id, name, depth) => {
+      const here = id === current;
+      const off = here || blocked.has(id);
+      return `<button type="button" class="ib-mv-row" data-to="${esc(id)}" data-name="${esc(name.toLowerCase())}"
+        style="padding-left:${10 + depth * 18}px"${off ? " disabled" : ""}>${I.folder}<span>${esc(name)}</span>${here ? "<em>here now</em>" : ""}</button>`;
+    };
+    dlg.innerHTML = `
+      <form class="lh-form" novalidate>
+        <div class="lh-dialog-head"><h3>${esc(title)}</h3></div>
+        ${tree.length > 8 ? `<label class="ib-search ib-mv-find">${I.search}<input type="search" placeholder="Find a folder" aria-label="Find a folder" /></label>` : ""}
+        <div class="ib-mv-list">${row("", "Image Bank (top level)", 0)}${tree.map((f) => row(f.id, f.name, f.depth + 1)).join("")}</div>
+        <div class="lh-actions">
+          <button type="button" class="lh-btn is-quiet" data-act="cancel">Cancel</button>
+          <button type="submit" class="lh-btn is-primary" disabled>Move here</button>
+        </div>
+      </form>`;
+    const ok = dlg.querySelector('[type="submit"]');
+    const list = dlg.querySelector(".ib-mv-list");
+    list.addEventListener("click", (e) => {
+      const b = e.target.closest("[data-to]");
+      if (!b || b.disabled) return;
+      list.querySelectorAll(".is-on").forEach((x) => x.classList.remove("is-on"));
+      b.classList.add("is-on");
+      pick = b.dataset.to;
+      ok.disabled = false;
+    });
+    list.addEventListener("dblclick", (e) => {
+      const b = e.target.closest("[data-to]");
+      if (b && !b.disabled) { out = b.dataset.to; dlg.close(); }
+    });
+    const find = dlg.querySelector(".ib-mv-find input");
+    if (find) {
+      find.addEventListener("input", () => {
+        const q = find.value.trim().toLowerCase();
+        list.querySelectorAll(".ib-mv-row").forEach((b) => { b.hidden = !!q && !b.dataset.name.includes(q); });
+      });
+    }
+    dlg.querySelector('[data-act="cancel"]').addEventListener("click", () => dlg.close());
+    dlg.querySelector("form").addEventListener("submit", (e) => {
+      e.preventDefault();
+      if (pick === null) return;
+      out = pick;
+      dlg.close();
+    });
+    dlg.addEventListener("close", () => { dlg.remove(); resolve(out); });
+    document.body.appendChild(dlg);
+    dlg.showModal();
+    (find || list.querySelector(".ib-mv-row:not([disabled])"))?.focus();
+  });
+}
+
+// Tags for one or more pictures. have: [{ tag, n }] (n: how many of them have it).
+// Resolves with { add, remove } (remove: lower-case tags) or null if cancelled.
+function tagDialog({ title, have, total, all }) {
+  return new Promise((resolve) => {
+    let out = null;
+    const lc = (s) => s.toLowerCase();
+    const added = [];
+    const removed = new Set();
+    const dlg = document.createElement("dialog");
+    dlg.className = "lh-dialog ib-dlg";
+    dlg.innerHTML = `
+      <form class="lh-form" novalidate>
+        <div class="lh-dialog-head"><h3>${esc(title)}</h3></div>
+        <p class="muted ib-tg-help">Tags help staff find pictures when they search, e.g. <em>lips</em>, <em>consent diagram</em> or <em>face model</em>.${
+          total > 1 ? " Changes apply to every selected picture." : ""}</p>
+        <div class="ib-tg-box" data-role="chips"></div>
+        <label class="lh-field"><span class="lh-label">Add a tag</span>
+          <input type="text" maxlength="30" list="ib-tg-list" placeholder="Type a tag, then press Enter" />
+        </label>
+        <datalist id="ib-tg-list">${all.map((t) => `<option value="${esc(t.tag)}"></option>`).join("")}</datalist>
+        <div class="ib-tg-sugg" data-role="sugg"></div>
+        <div class="lh-actions">
+          <button type="button" class="lh-btn is-quiet" data-act="cancel">Cancel</button>
+          <button type="submit" class="lh-btn is-primary">Save tags</button>
+        </div>
+      </form>`;
+    const input = dlg.querySelector("input");
+    const chipsEl = dlg.querySelector('[data-role="chips"]');
+    const suggEl = dlg.querySelector('[data-role="sugg"]');
+    const onNow = () => new Set([...have.filter((h) => !removed.has(lc(h.tag))).map((h) => lc(h.tag)), ...added.map(lc)]);
+    function draw() {
+      const chips = have.map((h) => {
+        const off = removed.has(lc(h.tag));
+        const part = total > 1 && h.n < total ? ` <small>${h.n} of ${total}</small>` : "";
+        return `<button type="button" class="ib-tg-chip${off ? " is-off" : ""}" data-tg="${esc(h.tag)}" title="${off ? "Put it back" : "Take it off"}">${
+          esc(h.tag)}${part}${off ? "" : I.x}</button>`;
+      }).concat(added.map((t) => `<button type="button" class="ib-tg-chip is-new" data-new="${esc(t)}" title="Take it off">${esc(t)}${I.x}</button>`));
+      chipsEl.innerHTML = chips.length ? chips.join("") : '<span class="muted">No tags yet.</span>';
+      const now = onNow();
+      const sugg = all.filter((t) => !now.has(lc(t.tag))).slice(0, 12);
+      suggEl.innerHTML = sugg.length ? `<span class="muted">Used before:</span> ${sugg.map((t) =>
+        `<button type="button" class="ib-tg-sug" data-add="${esc(t.tag)}">+ ${esc(t.tag)}</button>`).join("")}` : "";
+    }
+    function addTag(raw) {
+      const [t] = normTags([raw]);
+      if (!t) return;
+      const k = lc(t);
+      if (removed.has(k)) removed.delete(k);
+      const h = have.find((x) => lc(x.tag) === k);
+      // New, or only on some of the selected pictures: add it to all of them
+      if (!added.some((a) => lc(a) === k) && (!h || h.n < total)) added.push(h ? h.tag : t);
+      draw();
+    }
+    input.addEventListener("keydown", (e) => {
+      if (e.key === "Enter" || e.key === ",") { e.preventDefault(); addTag(input.value); input.value = ""; }
+    });
+    dlg.addEventListener("click", (e) => {
+      const c = e.target.closest("[data-tg]");
+      if (c) { const k = lc(c.dataset.tg); if (removed.has(k)) removed.delete(k); else removed.add(k); draw(); return; }
+      const n = e.target.closest("[data-new]");
+      if (n) { const i = added.indexOf(n.dataset.new); if (i >= 0) added.splice(i, 1); draw(); return; }
+      const s = e.target.closest("[data-add]");
+      if (s) { addTag(s.dataset.add); input.focus(); }
+    });
+    dlg.querySelector('[data-act="cancel"]').addEventListener("click", () => dlg.close());
+    dlg.querySelector("form").addEventListener("submit", (e) => {
+      e.preventDefault();
+      if (input.value.trim()) { addTag(input.value); input.value = ""; }   // a tag typed but not entered still counts
+      out = { add: [...added], remove: [...removed] };
+      dlg.close();
+    });
+    dlg.addEventListener("close", () => { dlg.remove(); resolve(out); });
+    document.body.appendChild(dlg);
+    draw();
+    dlg.showModal();
+    input.focus();
+  });
+}
+
 /* ===================== The bank itself ===================== */
 
 // mode "manage": click an image to view it. mode "pick": click an image to choose it (onPick).
-function createBank(host, { mode = "manage", isAdmin = false, onPick = null } = {}) {
+// canEdit: upload, folders, rename, move, tags and delete.
+function createBank(host, { mode = "manage", canEdit = false, onPick = null } = {}) {
   const picking = mode === "pick";
-  const canEdit = isAdmin;
-  const state = { folderId: "", path: [], folders: [], images: [], next: null, q: "", searching: false };
+  const selectable = canEdit && !picking;   // ticking several pictures
+  const dragOk = canEdit;
+  const state = { folderId: "", path: [], folders: [], images: [], next: null, q: "", tag: "", searching: false, sel: new Set(), tags: [] };
   let token = 0;
   let observer = null;
 
@@ -75,7 +223,7 @@ function createBank(host, { mode = "manage", isAdmin = false, onPick = null } = 
         <nav class="ib-crumbs" data-role="crumbs" aria-label="Folder"></nav>
         <div class="ib-actions">
           <label class="ib-search">${I.search}
-            <input type="search" data-role="q" placeholder="Search images" aria-label="Search images" />
+            <input type="search" data-role="q" placeholder="Search names and tags" aria-label="Search images by name or tag" />
           </label>
           ${canEdit ? `
             <button type="button" class="ff-btn" data-act="mkdir">${I.newFolder}<span>New folder</span></button>
@@ -84,60 +232,103 @@ function createBank(host, { mode = "manage", isAdmin = false, onPick = null } = 
             </label>` : ""}
         </div>
       </div>
+      <div class="ib-tagrow" data-role="tagrow" hidden></div>
+      <div class="ib-selbar" data-role="selbar" hidden></div>
       <div class="ib-uploads" data-role="uploads"></div>
       <div class="ib-area" data-role="area">
         <div class="ib-grid" data-role="grid"></div>
         <div class="ib-more" data-role="more"></div>
         ${canEdit ? '<div class="ib-drop" data-role="drop">Drop images here to upload them</div>' : ""}
       </div>
+      ${selectable ? '<p class="ib-hint muted">Drag pictures onto a folder (or a folder name at the top) to move them, or use the ⋯ menu. Tick several to move, tag or delete them together.</p>' : ""}
     </div>`;
 
   const $ = (s) => host.querySelector(s);
+  const root = $(".ib");
   const grid = $('[data-role="grid"]');
   const crumbs = $('[data-role="crumbs"]');
   const more = $('[data-role="more"]');
   const qInput = $('[data-role="q"]');
+  const tagRow = $('[data-role="tagrow"]');
+  const selBar = $('[data-role="selbar"]');
 
   /* ---------- Drawing ---------- */
-  const tools = (kind, x) => canEdit ? `
-    <div class="ib-tools">
-      <button type="button" class="ib-tool" data-rename="${esc(x.id)}" data-kind="${kind}" title="Rename" aria-label="Rename ${esc(x.name)}">${I.pencil}</button>
-      <button type="button" class="ib-tool is-danger" data-trash="${esc(x.id)}" data-kind="${kind}" title="Delete" aria-label="Delete ${esc(x.name)}">${I.trash}</button>
-    </div>` : "";
+  const menuBtn = (kind, x) => canEdit ? `<button type="button" class="ib-menu-btn" data-menu="${esc(x.id)}" data-kind="${kind}"
+    title="Options" aria-label="Options for ${esc(x.name)}" aria-haspopup="menu">${I.dots}</button>` : "";
 
   const folderTile = (f) => `
-    <div class="ib-tile is-folder">
+    <div class="ib-tile is-folder" data-tile="folder" data-id="${esc(f.id)}"${dragOk ? ` draggable="true" data-drop="${esc(f.id)}"` : ""}>
       <button type="button" class="ib-hit" data-open="${esc(f.id)}" title="${esc(f.name)}">
         <span class="ib-thumb">${I.folder}</span><span class="ib-name">${esc(f.name)}</span>
-      </button>${tools("folder", f)}
+      </button>${menuBtn("folder", f)}
     </div>`;
 
-  const imageTile = (m) => `
-    <div class="ib-tile is-image">
-      <button type="button" class="ib-hit" data-img="${esc(m.id)}" title="${esc(m.name)}">
+  const imageTile = (m) => {
+    const on = state.sel.has(m.id);
+    const tg = tagsOf(m);
+    return `
+    <div class="ib-tile is-image${on ? " is-sel" : ""}" data-tile="image" data-id="${esc(m.id)}"${dragOk ? ' draggable="true"' : ""}>
+      <button type="button" class="ib-hit" data-img="${esc(m.id)}" title="${esc(m.name)}${tg.length ? " · " + esc(tg.join(", ")) : ""}">
         <span class="ib-thumb${m.localThumb ? " is-loaded" : ""}" data-thumb="${esc(m.id)}">${
-          m.localThumb ? `<img src="${esc(m.localThumb)}" alt="" />` : I.image}</span>
+          m.localThumb ? `<img src="${esc(m.localThumb)}" alt="" draggable="false" />` : I.image}</span>
         <span class="ib-name">${esc(m.name)}</span>
-      </button>${tools("image", m)}
+      </button>
+      ${tg.length ? `<div class="ib-tags">${tg.slice(0, 3).map((t) => `<span class="ib-tag">${esc(t)}</span>`).join("")}${
+        tg.length > 3 ? `<span class="ib-tag is-more">+${tg.length - 3}</span>` : ""}</div>` : ""}
+      ${selectable ? `<label class="ib-check" title="Select"><input type="checkbox" data-sel="${esc(m.id)}"${on ? " checked" : ""}
+        aria-label="Select ${esc(m.name)}" />${I.check}</label>` : ""}
+      ${menuBtn("image", m)}
     </div>`;
+  };
 
   function renderCrumbs() {
     if (state.searching) {
-      crumbs.innerHTML = `<span class="ib-crumb is-here">Search results for “${esc(state.q)}”</span>
-        <button type="button" class="ib-clear" data-act="clear">Clear search</button>`;
+      const what = [state.tag && `tagged “${esc(state.tag)}”`, state.q.length >= 2 && `matching “${esc(state.q)}”`].filter(Boolean).join(" and ");
+      crumbs.innerHTML = `<span class="ib-crumb is-here">Pictures ${what}</span>
+        <button type="button" class="ib-clear" data-act="clear">Clear</button>`;
       return;
     }
     crumbs.innerHTML = state.path.map((p, i) => i === state.path.length - 1
       ? `<span class="ib-crumb is-here" aria-current="page">${esc(p.name)}</span>`
-      : `<button type="button" class="ib-crumb" data-open="${esc(p.id)}">${esc(p.name)}</button>${I.chev}`).join("");
+      : `<button type="button" class="ib-crumb" data-open="${esc(p.id)}"${dragOk ? ` data-drop="${esc(p.id)}"` : ""}>${esc(p.name)}</button>${I.chev}`).join("");
+  }
+
+  function renderTags() {
+    const list = state.tags.slice(0, 30);
+    if (state.tag && !list.some((t) => t.tag.toLowerCase() === state.tag.toLowerCase())) list.unshift({ tag: state.tag, n: "" });
+    if (!list.length) { tagRow.hidden = true; tagRow.innerHTML = ""; return; }
+    tagRow.hidden = false;
+    const cur = state.tag.toLowerCase();
+    tagRow.innerHTML = `${I.tag}<button type="button" class="ib-chip${cur ? "" : " is-on"}" data-tagf="">All</button>` +
+      list.map((t) => `<button type="button" class="ib-chip${cur && cur === t.tag.toLowerCase() ? " is-on" : ""}" data-tagf="${esc(t.tag)}"
+        aria-pressed="${cur === t.tag.toLowerCase()}">${esc(t.tag)}${t.n ? ` <em>${t.n}</em>` : ""}</button>`).join("");
+  }
+
+  function renderSel() {
+    if (!selectable) return;
+    const n = state.sel.size;
+    selBar.hidden = !n;
+    root.classList.toggle("is-selecting", n > 0);
+    if (!n) { selBar.innerHTML = ""; return; }
+    const allOn = state.images.length > 0 && state.images.every((m) => state.sel.has(m.id));
+    selBar.innerHTML = `<strong>${plural(n, "picture")} selected</strong>
+      <button type="button" class="ff-btn" data-sact="move">${I.move}<span>Move to…</span></button>
+      <button type="button" class="ff-btn" data-sact="tags">${I.tag}<span>Tags…</span></button>
+      <button type="button" class="ff-btn is-danger" data-sact="trash">${I.trash}<span>Delete</span></button>
+      <span class="ib-sp"></span>
+      ${allOn ? "" : '<button type="button" class="lh-btn is-quiet" data-sact="all">Select all</button>'}
+      <button type="button" class="lh-btn is-quiet" data-sact="none">Clear selection</button>`;
   }
 
   function render() {
+    closeMenu();
     renderCrumbs();
+    const shown = new Set(state.images.map((m) => m.id));
+    [...state.sel].forEach((id) => { if (!shown.has(id)) state.sel.delete(id); });
     if (!state.folders.length && !state.images.length) {
       grid.innerHTML = `<div class="ib-empty">${state.searching
-        ? "No images or folders match that search."
-        : canEdit ? "This folder is empty. Upload images, or create a folder to organise them." : "No images here yet."}</div>`;
+        ? "No pictures or folders match."
+        : canEdit ? "This folder is empty. Upload images, drag pictures in, or create a folder to organise them." : "No images here yet."}</div>`;
     } else {
       grid.innerHTML = state.folders.map(folderTile).join("") + state.images.map(imageTile).join("");
     }
@@ -145,6 +336,7 @@ function createBank(host, { mode = "manage", isAdmin = false, onPick = null } = 
     if (!state.searching && state.path.length) {
       rememberList({ folder: { id: state.folderId }, path: state.path, folders: state.folders, images: state.images, next: state.next });
     }
+    renderSel();
     watchThumbs();
   }
 
@@ -158,6 +350,8 @@ function createBank(host, { mode = "manage", isAdmin = false, onPick = null } = 
       <button type="button" class="ff-btn" data-act="retry">Try again</button></div>`;
   }
 
+  const refreshTags = () => bankAllTags().then((t) => { state.tags = t; renderTags(); }).catch(() => { /* not essential */ });
+
   /* ---------- Thumbnails: only for tiles on screen ---------- */
   function loadThumb(span) {
     const m = state.images.find((x) => x.id === span.dataset.thumb);
@@ -166,7 +360,7 @@ function createBank(host, { mode = "manage", isAdmin = false, onPick = null } = 
     thumbFor(m)
       .then((url) => {
         if (!url || !span.isConnected) return;
-        span.innerHTML = `<img src="${esc(url)}" alt="" />`;
+        span.innerHTML = `<img src="${esc(url)}" alt="" draggable="false" />`;
         span.classList.add("is-loaded");
       })
       .catch(() => { /* leave the picture icon */ })
@@ -194,7 +388,7 @@ function createBank(host, { mode = "manage", isAdmin = false, onPick = null } = 
   });
   const sig = (r) => JSON.stringify([
     r.folders.map((f) => f.id + f.name),
-    r.images.map((m) => m.id + m.name + m.updated),
+    r.images.map((m) => m.id + m.name + m.updated + tagsOf(m).join(",")),
     r.next,
   ]);
 
@@ -202,13 +396,16 @@ function createBank(host, { mode = "manage", isAdmin = false, onPick = null } = 
     const t = ++token;
     state.searching = false;
     state.q = "";
+    state.tag = "";
+    state.sel.clear();
     qInput.value = "";
+    renderTags();
     const cached = cachedList(folderId);
     if (cached) { apply(cached); render(); } else renderLoading();
     try {
       const r = await bankList(folderId);
       if (t !== token) return;
-      if (!cached || sig(cached) !== sig(r)) { apply(r); render(); } // only redraw if Drive changed
+      if (!cached || sig(cached) !== sig(r)) { apply(r); render(); } // only redraw if something changed
     } catch (err) {
       if (t !== token) return;
       console.error("Image bank list failed:", err);
@@ -231,17 +428,18 @@ function createBank(host, { mode = "manage", isAdmin = false, onPick = null } = 
   }
 
   async function runSearch(q) {
-    if (q.length < 2) {
+    state.q = q;
+    if (q.length < 2 && !state.tag) {
       if (state.searching) open(state.folderId);
       return;
     }
     const t = ++token;
     state.searching = true;
-    state.q = q;
+    state.sel.clear();
     renderCrumbs();
     renderLoading();
     try {
-      const r = await bankSearch(q);
+      const r = await bankSearch(q, state.tag);
       if (t !== token) return;
       state.folders = r.folders;
       state.images = r.images;
@@ -253,8 +451,66 @@ function createBank(host, { mode = "manage", isAdmin = false, onPick = null } = 
     }
   }
 
+  /* ---------- The ⋯ menu ---------- */
+  let menuEl = null;
+  function outside(e) {
+    if (menuEl && !menuEl.contains(e.target) && !(e.target.closest && e.target.closest("[data-menu]"))) closeMenu();
+  }
+  function closeMenu() {
+    if (!menuEl) return;
+    menuEl.remove();
+    menuEl = null;
+    document.removeEventListener("pointerdown", outside, true);
+    window.removeEventListener("resize", closeMenu);
+    window.removeEventListener("scroll", closeMenu, true);
+  }
+  function openMenu(btn) {
+    const kind = btn.dataset.kind;
+    const id = btn.dataset.menu;
+    if (menuEl && menuEl.dataset.for === id) { closeMenu(); return; }
+    closeMenu();
+    const items = [["rename", I.pencil, "Rename"], ["move", I.move, "Move to…"]];
+    if (kind === "image") items.push(["tags", I.tag, "Tags…"]);
+    items.push(["trash", I.trash, "Delete", " is-danger"]);
+    const m = document.createElement("div");
+    m.className = "ib-menu";
+    m.setAttribute("role", "menu");
+    m.dataset.for = id;
+    m.innerHTML = items.map(([a, icon, label, cls = ""]) =>
+      `<button type="button" role="menuitem" class="ib-menu-i${cls}" data-mact="${a}">${icon}<span>${label}</span></button>`).join("");
+    (host.closest("dialog") || document.body).appendChild(m);   // inside the picker's dialog, so it shows above it
+    const r = btn.getBoundingClientRect();
+    m.style.top = `${Math.max(8, Math.min(r.bottom + 4, innerHeight - m.offsetHeight - 8))}px`;
+    m.style.left = `${Math.max(8, Math.min(r.right - m.offsetWidth, innerWidth - m.offsetWidth - 8))}px`;
+    m.addEventListener("click", (e) => {
+      const b = e.target.closest("[data-mact]");
+      if (!b) return;
+      closeMenu();
+      const a = b.dataset.mact;
+      if (a === "rename") rename(kind, id);
+      else if (a === "move") chooseMove(kind, [id]);
+      else if (a === "tags") editTags([id]);
+      else if (a === "trash") trash(kind, [id]);
+    });
+    m.addEventListener("keydown", (e) => {
+      const list = [...m.querySelectorAll("[data-mact]")];
+      const i = list.indexOf(document.activeElement);
+      if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); closeMenu(); btn.focus(); }
+      else if (e.key === "ArrowDown") { e.preventDefault(); list[(i + 1) % list.length].focus(); }
+      else if (e.key === "ArrowUp") { e.preventDefault(); list[(i - 1 + list.length) % list.length].focus(); }
+    });
+    menuEl = m;
+    setTimeout(() => {
+      document.addEventListener("pointerdown", outside, true);
+      window.addEventListener("resize", closeMenu);
+      window.addEventListener("scroll", closeMenu, true);
+    }, 0);
+    m.querySelector("button").focus();
+  }
+
   /* ---------- Actions ---------- */
   const findItem = (kind, id) => (kind === "folder" ? state.folders : state.images).find((x) => x.id === id);
+  const itemsOf = (kind, ids) => (kind === "folder" ? state.folders : state.images).filter((x) => ids.includes(x.id));
 
   async function makeFolder() {
     const name = await promptDialog({ title: "New folder", label: "Folder name", confirm: "Create folder" });
@@ -279,31 +535,112 @@ function createBank(host, { mode = "manage", isAdmin = false, onPick = null } = 
     } catch (err) { showToast(bankError(err)); }
   }
 
-  async function trash(kind, id) {
-    const item = findItem(kind, id);
-    if (!item) return;
-    let message = kind === "folder"
-      ? `Everything inside “${item.name}” is removed from the Image Bank too. Forms and emails already using these pictures keep showing them.`
-      : "It's removed from the Image Bank. Forms and emails already using it keep showing it.";
-    if (kind === "image") {
-      try {
-        const used = (await listFormTemplates({ isAdmin: true }))
-          .filter((t) => (t.fields || []).some((f) => f.type === "image" && (f.fileId === id || (item.driveId && f.fileId === item.driveId))));
-        if (used.length) {
-          const names = used.slice(0, 3).map((t) => t.name).join(", ") + (used.length > 3 ? ` and ${used.length - 3} more` : "");
-          message = `It's used in ${used.length} form${used.length === 1 ? "" : "s"}: ${names}. ${message}`;
-        }
-      } catch (err) { console.warn("Couldn't check which forms use this image:", err); }
-    }
-    const ok = await confirmDialog({ title: `Delete “${item.name}”?`, message, confirmLabel: "Delete", tone: "danger" });
-    if (!ok) return;
+  async function doMove(kind, ids, to) {
     try {
-      await bankTrash(id, kind);
-      if (kind === "folder") state.folders = state.folders.filter((x) => x.id !== id);
-      else state.images = state.images.filter((x) => x.id !== id);
+      const r = await bankMove(ids, kind, to);
+      if (!r.moved) { showToast(`Already in “${r.toName}”.`); return; }
+      if (!state.searching && to !== state.folderId) {
+        if (kind === "folder") state.folders = state.folders.filter((x) => !ids.includes(x.id));
+        else state.images = state.images.filter((x) => !ids.includes(x.id));
+      } else if (kind === "image") {
+        state.images.forEach((m) => { if (ids.includes(m.id)) m.folderId = to; });
+      }
+      ids.forEach((id) => state.sel.delete(id));
       render();
-      showToast("Deleted from the Image Bank");
+      showToast(`Moved ${ids.length === 1 ? "it" : plural(r.moved, kind === "folder" ? "folder" : "picture")} to “${r.toName}”`);
     } catch (err) { showToast(bankError(err)); }
+  }
+
+  async function chooseMove(kind, ids) {
+    const items = itemsOf(kind, ids);
+    if (!items.length) return;
+    let tree;
+    try { tree = await bankFolders(); } catch (err) { showToast(bankError(err)); return; }
+    const blocked = new Set();
+    if (kind === "folder") {
+      // A folder can't go inside itself, or inside a folder within it
+      const byId = new Map(tree.map((f) => [f.id, f]));
+      tree.forEach((f) => {
+        for (let id = f.id, g = 0; id && g++ < 40; id = (byId.get(id) || {}).parentId) {
+          if (ids.includes(id)) { blocked.add(f.id); break; }
+        }
+      });
+    }
+    const same = kind === "image" && items.every((m) => (m.folderId || "") === (items[0].folderId || ""));
+    const current = !state.searching ? state.folderId : same ? items[0].folderId || "" : null;
+    const label = items.length === 1 ? `“${items[0].name}”` : plural(items.length, kind === "folder" ? "folder" : "picture");
+    const to = await moveDialog({ title: `Move ${label} to…`, tree, blocked, current });
+    if (to === null) return;
+    doMove(kind, items.map((x) => x.id), to);
+  }
+
+  async function editTags(ids) {
+    const items = itemsOf("image", ids);
+    if (!items.length) return;
+    const cnt = new Map();
+    items.forEach((m) => tagsOf(m).forEach((t) => {
+      const k = t.toLowerCase();
+      const e = cnt.get(k) || { tag: t, n: 0 };
+      e.n++;
+      cnt.set(k, e);
+    }));
+    const have = [...cnt.values()].sort((a, b) => b.n - a.n || a.tag.localeCompare(b.tag, "en-AU"));
+    const res = await tagDialog({
+      title: items.length === 1 ? `Tags for “${items[0].name}”` : `Tags for ${plural(items.length, "picture")}`,
+      have, total: items.length, all: state.tags,
+    });
+    if (!res || (!res.add.length && !res.remove.length)) return;
+    const rm = new Set(res.remove);
+    const changes = items.map((m) => ({ id: m.id, tags: normTags([...tagsOf(m).filter((t) => !rm.has(t.toLowerCase())), ...res.add]) }));
+    try {
+      const r = await bankSetTags(changes);
+      changes.forEach((c) => { const m = items.find((x) => x.id === c.id); if (m) m.tags = c.tags; });
+      render();
+      refreshTags();
+      showToast(!r.changed ? "Nothing changed." : items.length > 1 ? `Tags saved on ${plural(r.changed, "picture")}` : "Tags saved");
+    } catch (err) { showToast(bankError(err)); }
+  }
+
+  async function formsUsing(items) {
+    try {
+      const keys = new Set(items.flatMap((m) => [m.id, m.driveId].filter(Boolean)));
+      return (await listFormTemplates({ isAdmin: true }))
+        .filter((t) => (t.fields || []).some((f) => f.type === "image" && keys.has(f.fileId)));
+    } catch (err) {
+      console.warn("Couldn't check which forms use these images:", err);
+      return [];
+    }
+  }
+
+  async function trash(kind, ids) {
+    const items = itemsOf(kind, ids);
+    if (!items.length) return;
+    const one = items.length === 1;
+    let message = kind === "folder"
+      ? `Everything inside ${one ? `“${items[0].name}”` : "these folders"} is removed from the Image Bank too. Forms and emails already using these pictures keep showing them.`
+      : `${one ? "It's" : "They're"} removed from the Image Bank. Forms and emails already using ${one ? "it keep showing it" : "them keep showing them"}.`;
+    if (kind === "image") {
+      const used = await formsUsing(items);
+      if (used.length) {
+        const names = used.slice(0, 3).map((t) => t.name).join(", ") + (used.length > 3 ? ` and ${used.length - 3} more` : "");
+        message = `${one ? "It's" : "Some are"} used in ${plural(used.length, "form")}: ${names}. ${message}`;
+      }
+    }
+    const title = one ? `Delete “${items[0].name}”?` : `Delete ${plural(items.length, kind === "folder" ? "folder" : "picture")}?`;
+    const ok = await confirmDialog({ title, message, confirmLabel: "Delete", tone: "danger" });
+    if (!ok) return;
+    const gone = new Set();
+    let lastErr = null;
+    for (const x of items) {
+      try { await bankTrash(x.id, kind); gone.add(x.id); } catch (err) { lastErr = err; }
+    }
+    if (kind === "folder") state.folders = state.folders.filter((x) => !gone.has(x.id));
+    else state.images = state.images.filter((x) => !gone.has(x.id));
+    gone.forEach((id) => state.sel.delete(id));
+    render();
+    if (kind === "image") refreshTags();
+    if (lastErr) showToast(`${gone.size ? `${gone.size} deleted. ` : ""}${bankError(lastErr)}`);
+    else showToast("Deleted from the Image Bank");
   }
 
   function preview(m) {
@@ -358,28 +695,114 @@ function createBank(host, { mode = "manage", isAdmin = false, onPick = null } = 
     }
   }
 
+  /* ---------- Moving by drag and drop ---------- */
+  let drag = null;   // { kind, ids }
+  const dropAt = (e) => { const t = e.target.closest && e.target.closest("[data-drop]"); return t && host.contains(t) ? t : null; };
+  const canDrop = (to) => !!drag && !(drag.kind === "folder" && drag.ids.includes(to));
+  const clearDrop = () => host.querySelectorAll(".is-drop").forEach((x) => x.classList.remove("is-drop"));
+  function endDrag() {
+    drag = null;
+    clearDrop();
+    grid.querySelectorAll(".is-dragged").forEach((x) => x.classList.remove("is-dragged"));
+  }
+
+  if (dragOk) {
+    host.addEventListener("dragstart", (e) => {
+      const tile = e.target.closest && e.target.closest("[data-tile][draggable]");
+      if (!tile || !e.dataTransfer) return;
+      closeMenu();
+      const kind = tile.dataset.tile;
+      const id = tile.dataset.id;
+      const ids = kind === "image" && state.sel.has(id) ? [...state.sel] : [id];
+      drag = { kind, ids };
+      e.dataTransfer.effectAllowed = "move";
+      e.dataTransfer.setData("application/x-image-bank", ids.join(","));   // Firefox needs some data to drag
+      if (ids.length > 1) {
+        const ghost = document.createElement("div");
+        ghost.className = "ib-ghost";
+        ghost.textContent = `Moving ${plural(ids.length, "picture")}`;
+        document.body.appendChild(ghost);
+        e.dataTransfer.setDragImage(ghost, 16, 16);
+        setTimeout(() => ghost.remove(), 0);
+      }
+      requestAnimationFrame(() => ids.forEach((x) => {
+        const el = grid.querySelector(`[data-tile][data-id="${CSS.escape(x)}"]`);
+        if (el) el.classList.add("is-dragged");
+      }));
+    });
+    host.addEventListener("dragover", (e) => {
+      if (!drag) return;
+      const t = dropAt(e);
+      if (!t || !canDrop(t.dataset.drop)) return;
+      e.preventDefault();
+      e.dataTransfer.dropEffect = "move";
+      if (!t.classList.contains("is-drop")) { clearDrop(); t.classList.add("is-drop"); }
+    });
+    host.addEventListener("dragleave", (e) => {
+      const t = dropAt(e);
+      if (t && !t.contains(e.relatedTarget)) t.classList.remove("is-drop");
+    });
+    host.addEventListener("drop", (e) => {
+      if (!drag) return;
+      const t = dropAt(e);
+      const d = drag;
+      endDrag();
+      if (!t || !(d.kind !== "folder" || !d.ids.includes(t.dataset.drop))) return;
+      e.preventDefault();
+      e.stopPropagation();
+      doMove(d.kind, d.ids, t.dataset.drop);
+    });
+    host.addEventListener("dragend", endDrag);
+  }
+
   /* ---------- Events ---------- */
   host.addEventListener("click", (e) => {
     const t = e.target;
+    const mb = t.closest("[data-menu]");
+    if (mb) { openMenu(mb); return; }
+    if (t.closest(".ib-check")) return;   // the tick box looks after itself (change event)
     const openBtn = t.closest("[data-open]");
     if (openBtn) { open(openBtn.dataset.open); return; }
     const imgBtn = t.closest("[data-img]");
     if (imgBtn) {
       const m = state.images.find((x) => x.id === imgBtn.dataset.img);
       if (!m) return;
-      if (picking && onPick) onPick({ id: m.id, name: m.name });
-      else preview(m);
+      if (picking && onPick) { onPick({ id: m.id, name: m.name }); return; }
+      if (selectable && state.sel.size) {   // while selecting, a click ticks or unticks
+        if (state.sel.has(m.id)) state.sel.delete(m.id); else state.sel.add(m.id);
+        render();
+        return;
+      }
+      preview(m);
       return;
     }
-    const ren = t.closest("[data-rename]");
-    if (ren) { rename(ren.dataset.kind, ren.dataset.rename); return; }
-    const del = t.closest("[data-trash]");
-    if (del) { trash(del.dataset.kind, del.dataset.trash); return; }
+    const tf = t.closest("[data-tagf]");
+    if (tf) { state.tag = tf.dataset.tagf; renderTags(); runSearch(qInput.value.trim()); return; }
+    const sa = t.closest("[data-sact]");
+    if (sa) {
+      const ids = [...state.sel];
+      const a = sa.dataset.sact;
+      if (a === "move") chooseMove("image", ids);
+      else if (a === "tags") editTags(ids);
+      else if (a === "trash") trash("image", ids);
+      else if (a === "all") { state.images.forEach((m) => state.sel.add(m.id)); render(); }
+      else if (a === "none") { state.sel.clear(); render(); }
+      return;
+    }
     const act = t.closest("[data-act]");
     if (!act) return;
     if (act.dataset.act === "mkdir") makeFolder();
     else if (act.dataset.act === "more") loadMore();
     else if (act.dataset.act === "clear" || act.dataset.act === "retry") open(state.folderId);
+  });
+
+  host.addEventListener("change", (e) => {
+    const cb = e.target.closest && e.target.closest("[data-sel]");
+    if (!cb) return;
+    if (cb.checked) state.sel.add(cb.dataset.sel); else state.sel.delete(cb.dataset.sel);
+    const tile = cb.closest(".ib-tile");
+    if (tile) tile.classList.toggle("is-sel", cb.checked);
+    renderSel();
   });
 
   let searchTimer = null;
@@ -409,12 +832,14 @@ function createBank(host, { mode = "manage", isAdmin = false, onPick = null } = 
   }
 
   open("");
-  return { reload: () => open(state.folderId) };
+  refreshTags();
+  return { reload: () => { open(state.folderId); refreshTags(); } };
 }
 
 /* ===================== The Image Bank page ===================== */
 
-export function mountImageBank(container, { isAdmin = false } = {}) {
+export async function mountImageBank(container, { isAdmin = false } = {}) {
+  const canEdit = isAdmin || (await bankCanEdit());
   const root = document.createElement("section");
   root.className = "page wide";
   root.innerHTML = `
@@ -423,13 +848,14 @@ export function mountImageBank(container, { isAdmin = false } = {}) {
       <div>
         <h2>Image Bank</h2>
         <p class="muted">Diagrams and model pictures for your forms and emails, stored securely in the portal.${
-          isAdmin ? " Drag images onto the page to upload them." : " Only admins can add or change images."}</p>
+          canEdit ? " Drag images onto the page to upload them, and drag pictures onto folders to move them."
+            : " Only Admins and staff who build forms can add or change images."}</p>
       </div>
     </div>
     <div data-role="move"></div>
     <div data-role="bank"></div>`;
   container.replaceChildren(root);
-  const bank = createBank(root.querySelector('[data-role="bank"]'), { mode: "manage", isAdmin });
+  const bank = createBank(root.querySelector('[data-role="bank"]'), { mode: "manage", canEdit });
   if (isAdmin) setupMove(root.querySelector('[data-role="move"]'), bank);
 }
 
@@ -485,7 +911,6 @@ async function setupMove(box, bank) {
   };
 }
 
-
 /* ===================== Picker (used by the Image field) ===================== */
 
 // Resolves with { id, name } or null if cancelled
@@ -499,11 +924,14 @@ export function openImagePicker({ isAdmin = false } = {}) {
         <button type="button" class="lh-btn is-quiet" data-act="close">Cancel</button></div>
       <div class="ib-picker-body"></div>`;
     document.body.appendChild(dlg);
-    createBank(dlg.querySelector(".ib-picker-body"), {
-      mode: "pick", isAdmin, onPick: (img) => { picked = img; dlg.close(); },
-    });
     dlg.querySelector('[data-act="close"]').addEventListener("click", () => dlg.close());
     dlg.addEventListener("close", () => { dlg.remove(); resolve(picked); });
     dlg.showModal();
+    (isAdmin ? Promise.resolve(true) : bankCanEdit()).then((canEdit) => {
+      if (!dlg.isConnected) return;
+      createBank(dlg.querySelector(".ib-picker-body"), {
+        mode: "pick", canEdit, onPick: (img) => { picked = img; dlg.close(); },
+      });
+    });
   });
 }
