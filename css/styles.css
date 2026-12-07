@@ -17334,3 +17334,26 @@ a.ib-usepop-i:hover,a.ib-usepop-i:focus-visible{background:#f0fdfa;outline:none}
 .sp-ph-img { aspect-ratio: 16 / 10; background: #f1f5f9; display: block; }
 .sp-ph-img img { width: 100%; height: 100%; object-fit: contain; display: block; }
 .sp-ph small { padding: 0 8px 6px; font-size: .76rem; color: #334155; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* ===== Patient photos: the patient and treatment boxes ===== */
+.pp-combo { position: relative; }
+.pp-pop { position: absolute; z-index: 20; left: 0; right: 0; top: calc(100% + 4px); max-height: 270px; overflow-y: auto;
+  background: #fff; border: 1px solid #e2e8f0; border-radius: 12px; box-shadow: 0 14px 34px rgba(15, 23, 42, .16); padding: 4px; }
+.pp-pop-h { margin: 8px 10px 3px; font-size: .7rem; font-weight: 700; letter-spacing: .05em; text-transform: uppercase; color: #64748b; }
+.pp-pop-h:first-child { margin-top: 4px; }
+.pp-opt { display: flex; flex-direction: column; gap: 1px; width: 100%; text-align: left; padding: 8px 10px; margin: 0;
+  border: 0; border-radius: 8px; background: none; font: inherit; color: inherit; cursor: pointer; }
+.pp-opt:hover, .pp-opt.is-on { background: #eff6ff; }
+.pp-opt b { font-weight: 600; font-size: .92rem; }
+.pp-opt small { color: #64748b; font-size: .78rem; line-height: 1.35; }
+.pp-opt.is-off { cursor: default; color: #64748b; }
+.pp-opt.is-off:hover { background: none; }
+.pp-pick { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; }
+.pp-pick .lh-btn { padding: 3px 10px; font-size: .82rem; }
+.pp-pick-sub { flex-basis: 100%; color: #64748b; font-size: .8rem; }
+.pp-txq { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 8px; font-size: .82rem; }
+.pp-txq:empty { display: none; }
+.pp-txc { border: 1px solid #bfdbfe; background: #eff6ff; color: #1e3a8a; border-radius: 999px; padding: 4px 11px;
+  font: inherit; font-size: .82rem; cursor: pointer; }
+.pp-txc:hover { background: #dbeafe; }
+.pp-txc.is-on { background: #1d4ed8; border-color: #1d4ed8; color: #fff; }

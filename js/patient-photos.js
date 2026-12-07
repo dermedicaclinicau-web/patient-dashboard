@@ -84,6 +84,93 @@ function watchThumbs(scope, list) {
 
 /* ---------- Who, which treatment, when ---------- */
 
+// Day Sheet service names tidied for a treatment name: "DermaGlow Max Face prg" → "DermaGlow Max Face"
+const cleanSvc = (s) => String(s || "").replace(/\s*\[?\b(?:prg|prk)\b\]?\s*$/i, "").replace(/\s+/g, " ").trim();
+// Reviews and consults go to the end of the list: photos are rarely of those
+const lateSvc = (s) => /^(review|consult)/i.test(s);
+const tidyList = (arr) => {
+  const u = [...new Set((arr || []).map(cleanSvc).filter(Boolean))];
+  return [...u.filter((s) => !lateSvc(s)), ...u.filter(lateSvc)];
+};
+// Every word typed is in the text somewhere (any order, any capitals)
+const matches = (text, q) => {
+  const t = String(text || "").toLowerCase();
+  return String(q || "").toLowerCase().split(/\s+/).filter(Boolean).every((w) => t.includes(w));
+};
+// "30 Sep"
+const shortDay = (k) => {
+  const d = parseDateKey(k);
+  return d ? d.toLocaleDateString("en-AU", { day: "numeric", month: "short" }) : "";
+};
+
+// A text box with its own list underneath: styled, and works with the keyboard (↑ ↓ Enter Esc).
+// items(text) → [{ group, label, sub, off }] (off: a note, not something to pick). onPick(item).
+function comboBox(input, pop, items, onPick) {
+  let list = [];
+  let at = -1;
+  const ok = (i) => !!list[i] && !list[i].off;
+  const mark = () => pop.querySelectorAll("[data-opt]").forEach((b) => {
+    const on = Number(b.dataset.opt) === at;
+    b.classList.toggle("is-on", on);
+    b.setAttribute("aria-selected", String(on));
+    if (!on) return;
+    const top = b.offsetTop;
+    const bottom = top + b.offsetHeight;
+    if (top < pop.scrollTop) pop.scrollTop = top;
+    else if (bottom > pop.scrollTop + pop.clientHeight) pop.scrollTop = bottom - pop.clientHeight;
+  });
+  function hide() { pop.hidden = true; at = -1; }
+  function draw() {
+    list = items(input.value.trim());
+    at = input.value.trim() ? list.findIndex((x) => !x.off) : -1;
+    if (!list.length) { hide(); pop.innerHTML = ""; return; }
+    let g = "";
+    pop.innerHTML = list.map((x, i) => {
+      const head = x.group && x.group !== g ? `<p class="pp-pop-h">${esc((g = x.group))}</p>` : "";
+      const inner = `<b>${esc(x.label)}</b>${x.sub ? `<small>${esc(x.sub)}</small>` : ""}`;
+      return head + (x.off ? `<p class="pp-opt is-off">${inner}</p>`
+        : `<button type="button" class="pp-opt" role="option" data-opt="${i}" tabindex="-1">${inner}</button>`);
+    }).join("");
+    pop.hidden = false;
+    mark();
+  }
+  function step(d) {
+    let i = at < 0 ? (d > 0 ? -1 : list.length) : at;
+    for (let n = 0; n < list.length; n++) {
+      i = (i + d + list.length) % list.length;
+      if (ok(i)) { at = i; mark(); return; }
+    }
+  }
+  function pick(i) {
+    if (!ok(i)) return;
+    const x = list[i];
+    hide();
+    onPick(x);
+  }
+  input.addEventListener("focus", draw);
+  input.addEventListener("input", draw);
+  input.addEventListener("blur", () => setTimeout(hide, 150));
+  input.addEventListener("keydown", (e) => {
+    if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+      e.preventDefault();
+      if (pop.hidden) draw(); else step(e.key === "ArrowDown" ? 1 : -1);
+    } else if (e.key === "Enter" && !pop.hidden) {
+      e.preventDefault();
+      if (at >= 0) pick(at); else hide();
+    } else if (e.key === "Escape" && !pop.hidden) {
+      e.preventDefault();   // closes the list, not the window
+      e.stopPropagation();
+      hide();
+    }
+  });
+  pop.addEventListener("mousedown", (e) => e.preventDefault());   // the box keeps focus while picking
+  pop.addEventListener("click", (e) => {
+    const b = e.target.closest("[data-opt]");
+    if (b) pick(Number(b.dataset.opt));
+  });
+  return { refresh: () => { if (document.activeElement === input) draw(); }, hide };
+}
+
 // file: a new photo (shown as a preview). photo: one being changed. last: the answers for the previous photo in this upload.
 // patient: { id, name, pttId } to start with (the patient's page). folders: [{ id, label }] to choose from (the patient's page).
 // Resolves with { patient: { id, name, pttId }, apptDate, takenDate, treatment, marketingOk, folderId (only with folders) },
@@ -95,7 +182,8 @@ export function photoDetailsDialog({ file = null, photo = null, last = null, cou
     let pick = photo ? { id: photo.patientId, name: photo.patientName, pttId: photo.pttId }
       : last && last.patient ? { ...last.patient } : patient ? { ...patient } : null;
     let day = [];        // that day's bookings: [{ pid, name, time, staff, services }]
-    let found = [];      // search results
+    let found = [];      // patients found by the search
+    let foundFor = "";   // what those results were searched for
     let seq = 0;
     let timer = 0;
     let out = null;
@@ -113,15 +201,21 @@ export function photoDetailsDialog({ file = null, photo = null, last = null, cou
             <label class="lh-field"><span class="lh-label">Treatment date (the appointment)</span>
               <input type="date" name="apptDate" max="${today}" value="${esc(was.apptDate || today)}" /></label>
             <div class="lh-field"><span class="lh-label">Patient</span>
-              <div class="pp-chosen" data-role="chosen"></div>
-              <div data-role="day"></div>
-              <details class="pp-other" data-role="other"><summary>Not on that day's list? Search all patients</summary>
-                <input class="fe-input pp-q" type="search" data-role="q" placeholder="Search by name or mobile" autocomplete="off" />
-                <div data-role="res"></div></details>
+              <div class="pp-pick" data-role="chosen" hidden></div>
+              <div class="pp-combo" data-role="ptbox">
+                <input class="fe-input" type="search" data-role="q" autocomplete="off" aria-label="Patient"
+                  placeholder="Type a name or mobile, or choose from that day's bookings" />
+                <div class="pp-pop" data-role="ptpop" role="listbox" hidden></div>
+              </div>
             </div>
-            <label class="lh-field"><span class="lh-label">Treatment</span>
-              <input name="treatment" list="pp-tx" maxlength="120" value="${esc(was.treatment || "")}" placeholder="Type, or choose from the list" />
-              <datalist id="pp-tx"></datalist></label>
+            <div class="lh-field"><span class="lh-label">Treatment</span>
+              <div class="pp-combo">
+                <input class="fe-input" name="treatment" maxlength="120" autocomplete="off" aria-label="Treatment"
+                  value="${esc(was.treatment || "")}" placeholder="Type, or choose from the list" />
+                <div class="pp-pop" data-role="txpop" role="listbox" hidden></div>
+              </div>
+              <div class="pp-txq" data-role="txq"></div>
+            </div>
             <label class="lh-field"><span class="lh-label">Photo taken</span>
               <input type="date" name="takenDate" max="${today}" value="${esc(was.takenDate || today)}" />
               <small class="muted">For a before-and-after, the day the after photo was taken.</small></label>
@@ -142,41 +236,103 @@ export function photoDetailsDialog({ file = null, photo = null, last = null, cou
     document.body.appendChild(dlg);
     const form = dlg.querySelector("form");
     const f = form.elements;
+    const qIn = dlg.querySelector('[data-role="q"]');
     const err = dlg.querySelector(".lh-error");
     const okBtn = dlg.querySelector('[type="submit"]');
     const fail = (t) => { err.textContent = t; err.hidden = false; };
-    const isPick = (x) => !!pick && [pick.apptPid, pick.id, pick.pttId].filter(Boolean).includes(x.pid);
+    const isPick = (x) => !!pick && [pick.apptPid, pick.id, pick.pttId].filter(Boolean)
+      .some((id) => String(id).toLowerCase() === x.pid.toLowerCase());
+    const firstName = () => String((pick && pick.name) || "").split(" ")[0];
+    const myServices = () => tidyList((day.find(isPick) || {}).services);
 
+    // The chosen patient as a chip, with Change. Nobody chosen yet: the search box.
     function drawChosen() {
-      dlg.querySelector('[data-role="chosen"]').innerHTML = pick
-        ? `<span class="pp-chip">${esc(pick.name)}${pick.pttId ? ` <small>${esc(pick.pttId)}</small>` : ""}</span>`
-        : '<span class="muted">Choose from that day\'s bookings, or search below.</span>';
+      const box = dlg.querySelector('[data-role="chosen"]');
+      dlg.querySelector('[data-role="ptbox"]').hidden = !!pick;
+      box.hidden = !pick;
+      box.innerHTML = pick ? `<span class="pp-chip">${esc(pick.name)}${pick.pttId ? ` <small>${esc(pick.pttId)}</small>` : ""}</span>
+        <button type="button" class="lh-btn is-quiet" data-act="change">Change</button>
+        ${pick.sub ? `<small class="pp-pick-sub">${esc(pick.sub)}</small>` : ""}` : "";
     }
-    function drawDay() {
-      const box = dlg.querySelector('[data-role="day"]');
-      if (!day.length) { box.innerHTML = '<p class="muted pp-none">No bookings with a patient on that day.</p>'; return; }
-      box.innerHTML = `<div class="pp-list" role="radiogroup" aria-label="Patients booked that day">${day.map((x) => {
-        const on = isPick(x);
-        return `<button type="button" role="radio" aria-checked="${on}" class="pp-pt${on ? " is-on" : ""}" data-pt="${esc(x.pid)}">
-          <b>${esc(x.name)}</b><small>${esc([x.time, x.services.join(", "), x.staff].filter(Boolean).join(" · "))}</small></button>`;
-      }).join("")}</div>`;
+    // One-tap chips: what this patient was booked for that day
+    function drawTxChips() {
+      const mine = myServices();
+      const cur = f.treatment.value.trim().toLowerCase();
+      dlg.querySelector('[data-role="txq"]').innerHTML = mine.length
+        ? `<span class="muted">Booked for ${esc(firstName())}:</span>${mine.map((s) =>
+          `<button type="button" class="pp-txc${s.toLowerCase() === cur ? " is-on" : ""}" data-tx="${esc(s)}">${esc(s)}</button>`).join("")}`
+        : "";
     }
+    // When they were booked for just one treatment, it's filled in
     function fillTx() {
-      const mine = (day.find(isPick) || {}).services || [];
-      const all = [...new Set([...mine, ...day.flatMap((x) => x.services)])];
-      dlg.querySelector("#pp-tx").innerHTML = all.map((s) => `<option value="${esc(s)}"></option>`).join("");
+      const mine = myServices();
       if (!f.treatment.value.trim() && mine.length === 1) f.treatment.value = mine[0];
+      drawTxChips();
     }
     function showResult() {
       const r = resultText({ apptDate: f.apptDate.value, takenDate: f.takenDate.value || today });
       dlg.querySelector('[data-role="result"]').textContent = r ? `Photo from ${r.charAt(0).toLowerCase()}${r.slice(1)}.` : "";
     }
+
+    // Patient: that day's bookings first, then everyone else who matches
+    const ptCombo = comboBox(qIn, dlg.querySelector('[data-role="ptpop"]'), (q) => {
+      const booked = day.filter((x) => !q || matches(x.name, q)).map((x) => ({
+        kind: "day", x, group: `Booked on ${shortDay(f.apptDate.value)}`, label: x.name,
+        sub: [x.time, tidyList(x.services).join(", "), x.staff].filter(Boolean).join(" · "),
+      }));
+      if (q.length < 2) return booked;
+      if (foundFor !== q) return [...booked, { off: true, group: "All patients", label: "Searching…" }];
+      const onDay = new Set(day.map((x) => x.pid.toLowerCase()));
+      const more = found
+        .filter((p) => !onDay.has(String(p.pttId || "").toLowerCase()) && !onDay.has(String(p.id || "").toLowerCase()))
+        .map((p) => ({
+          kind: "found", p, group: "All patients", label: p.name,
+          sub: [formatDobLong(p.dobKey), p.mobile && formatMobile(p.mobile), p.pttId].filter(Boolean).join(" · "),
+        }));
+      return booked.length || more.length ? [...booked, ...more]
+        : [{ off: true, label: "No patients match", sub: "Check the spelling, or try their mobile number" }];
+    }, (it) => {
+      pick = it.kind === "day"
+        ? { apptPid: it.x.pid, id: "", name: it.x.name, pttId: "", sub: it.sub }
+        : { id: it.p.id, name: it.p.name, pttId: it.p.pttId || "", sub: it.sub };
+      qIn.value = "";
+      err.hidden = true;
+      drawChosen();
+      fillTx();
+      if (!f.treatment.value.trim()) f.treatment.focus();
+    });
+    qIn.addEventListener("focus", () => warmPatients(), { once: true });   // the list loads while they start typing
+    qIn.addEventListener("input", () => {
+      clearTimeout(timer);
+      const q = qIn.value.trim();
+      if (q.length < 2) return;
+      timer = setTimeout(async () => {
+        const my = ++seq;
+        let r = [];
+        try { r = await searchPatients(q, 8); } catch (ex) { console.warn("Patient search failed:", ex); }
+        if (my !== seq || !dlg.isConnected) return;
+        found = r;
+        foundFor = q;
+        ptCombo.refresh();
+      }, 250);
+    });
+
+    // Treatment: what they were booked for, then the other treatments that day. Anything else can be typed.
+    const txCombo = comboBox(f.treatment, dlg.querySelector('[data-role="txpop"]'), (q) => {
+      const mine = myServices();
+      const rest = tidyList(day.flatMap((x) => x.services)).filter((s) => !mine.includes(s));
+      const who = firstName();
+      return [
+        ...mine.filter((s) => matches(s, q)).map((s) => ({ group: who ? `Booked for ${who}` : "Booked", label: s })),
+        ...rest.filter((s) => matches(s, q)).map((s) => ({ group: `Other treatments on ${shortDay(f.apptDate.value)}`, label: s })),
+      ].slice(0, 40);
+    }, (it) => { f.treatment.value = it.label; drawTxChips(); });
+    f.treatment.addEventListener("input", drawTxChips);
+
     async function loadDay() {
       const k = f.apptDate.value;
-      const box = dlg.querySelector('[data-role="day"]');
       day = [];
-      if (!parseDateKey(k)) { box.innerHTML = ""; return; }
-      box.innerHTML = '<p class="muted pp-none">Loading that day\'s bookings…</p>';
+      if (!parseDateKey(k)) { drawTxChips(); return; }
       try {
         const data = await fetchDayAppointments(k);
         if (f.apptDate.value !== k || !dlg.isConnected) return;
@@ -189,77 +345,27 @@ export function photoDetailsDialog({ file = null, photo = null, last = null, cou
           by.set(pid, x);
         });
         day = [...by.values()];
-        drawDay();
-        fillTx();
       } catch (ex) {
         console.warn("Day's bookings not loaded:", ex);
-        if (dlg.isConnected) box.innerHTML = '<p class="muted pp-none">That day\'s bookings couldn\'t be loaded. Search for the patient instead.</p>';
       }
-    }
-    function drawResults(msg) {
-      const box = dlg.querySelector('[data-role="res"]');
-      box.innerHTML = msg ? `<p class="muted pp-none">${esc(msg)}</p>` : `<div class="pp-list">${found.map((p, i) => `
-        <button type="button" class="pp-pt" data-found="${i}"><b>${esc(p.name)}</b>
-          <small>${esc([formatDobLong(p.dobKey), p.mobile && formatMobile(p.mobile), p.pttId].filter(Boolean).join(" · "))}</small></button>`).join("")}</div>`;
+      if (!dlg.isConnected) return;
+      ptCombo.refresh();
+      txCombo.refresh();
+      fillTx();
     }
 
     f.apptDate.addEventListener("change", () => { showResult(); loadDay(); });
     f.takenDate.addEventListener("input", showResult);
-    dlg.querySelector('[data-role="other"]').addEventListener("toggle", (e) => {
-      if (!e.target.open) return;
-      warmPatients();   // the list loads while they start typing
-      dlg.querySelector('[data-role="q"]').focus();
-    });
-    dlg.addEventListener("input", (e) => {
-      if (e.target.dataset.role !== "q") return;
-      clearTimeout(timer);
-      const v = e.target.value;
-      if (v.trim().length < 2) { found = []; drawResults(""); return; }
-      timer = setTimeout(async () => {
-        const my = ++seq;
-        drawResults("Searching…");
-        try {
-          const r = await searchPatients(v, 8);
-          if (my !== seq || !dlg.isConnected) return;
-          found = r;
-          drawResults(r.length ? "" : "No patients match. Check the spelling.");
-        } catch (ex) {
-          if (my !== seq) return;
-          console.warn("Patient search failed:", ex);
-          drawResults("Couldn't search. Try again.");
-        }
-      }, 250);
-    });
-    dlg.addEventListener("keydown", (e) => {
-      if (e.key === "Enter" && e.target.dataset && e.target.dataset.role === "q") e.preventDefault();   // Enter doesn't save the form
-    });
     dlg.addEventListener("click", (e) => {
-      const pt = e.target.closest("[data-pt]");
-      if (pt) {
-        const x = day.find((d) => d.pid === pt.dataset.pt);
-        if (!x) return;
-        pick = { apptPid: x.pid, id: "", name: x.name, pttId: "" };
-        err.hidden = true;
+      if (e.target.closest('[data-act="change"]')) {
+        pick = null;
         drawChosen();
-        drawDay();
-        fillTx();
+        drawTxChips();
+        qIn.focus();
         return;
       }
-      const fd = e.target.closest("[data-found]");
-      if (fd) {
-        const p = found[Number(fd.dataset.found)];
-        if (!p) return;
-        pick = { id: p.id, name: p.name, pttId: p.pttId || "" };
-        err.hidden = true;
-        found = [];
-        dlg.querySelector('[data-role="q"]').value = "";
-        drawResults("");
-        dlg.querySelector('[data-role="other"]').open = false;
-        drawChosen();
-        drawDay();
-        fillTx();
-        return;
-      }
+      const tx = e.target.closest("[data-tx]");
+      if (tx) { f.treatment.value = tx.dataset.tx; txCombo.hide(); drawTxChips(); return; }
       if (e.target.closest('[data-act="cancel"]')) dlg.close();
     });
     form.addEventListener("submit", async (e) => {
@@ -270,8 +376,8 @@ export function photoDetailsDialog({ file = null, photo = null, last = null, cou
       const treatment = f.treatment.value.replace(/\s+/g, " ").trim();
       if (!parseDateKey(apptDate)) { fail("Choose the treatment date."); return; }
       if (apptDate > today || takenDate > today) { fail("Dates can't be in the future."); return; }
-      if (!pick) { fail("Choose the patient."); return; }
-      if (!treatment) { fail("Enter the treatment."); return; }
+      if (!pick) { fail("Choose the patient."); qIn.focus(); return; }
+      if (!treatment) { fail("Enter the treatment."); f.treatment.focus(); return; }
       let pt = pick.id ? { id: pick.id, name: pick.name, pttId: pick.pttId || "" } : null;
       if (!pt) {
         // A booking's patient: find their patient record
@@ -281,7 +387,7 @@ export function photoDetailsDialog({ file = null, photo = null, last = null, cou
           if (p) pt = { id: p.id, name: p.name || pick.name, pttId: p.pttId || "" };
         } catch (ex) { console.warn("Patient lookup failed:", ex); }
         okBtn.disabled = false;
-        if (!pt) { fail("That patient isn't in the patient list. Search for them under “Not on that day's list?”."); return; }
+        if (!pt) { fail("That patient isn't in the patient list. Press Change and type their name to find them."); return; }
       }
       out = { patient: pt, apptDate, takenDate, treatment: treatment.slice(0, 120), marketingOk: f.mkt.checked };
       if (fl) out.folderId = fl.length > 1 ? f.folder.value : curFolder;
@@ -300,9 +406,12 @@ export function photoDetailsDialog({ file = null, photo = null, last = null, cou
     dlg.showModal();
     drawChosen();
     showResult();
+    drawTxChips();
     loadDay();
+    if (!pick) qIn.focus();   // the day's bookings drop down as soon as they load
   });
 }
+
 
 /* ---------- One photo ---------- */
 
