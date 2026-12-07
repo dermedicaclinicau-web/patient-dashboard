@@ -659,7 +659,6 @@ function createBank(host, { mode = "manage", canEdit = false, onPick = null } = 
     let used = null;           // forms using the original, looked up when Replace is chosen
     let understood = false;    // ticked "completed forms will show the new picture"
     let orig = null;           // the picture as sent to the AI
-    let last = null;           // { prompt, src } for Try again
     let answer = "";           // the AI's words, when it answered without a picture
     let errMsg = "";
     let saved = false;
@@ -668,6 +667,9 @@ function createBank(host, { mode = "manage", canEdit = false, onPick = null } = 
     let thinkMsg = "";
     let thinkSec = "";
     const busy = () => phase === "working" || phase === "saving";
+    let origSrc = "";   // the original as shown, for the Versions panel
+    const verName = (i) => (i < 0 ? "the original" : `Version ${i + 1}`);
+    const short = (s) => { s = String(s || ""); return s.length > 48 ? `${s.slice(0, 46)}…` : s; };
 
     const dlg = document.createElement("dialog");
     dlg.className = "lh-dialog ib-ai";
@@ -705,11 +707,7 @@ function createBank(host, { mode = "manage", canEdit = false, onPick = null } = 
         <div class="ib-ai-group"><span class="ib-ai-gl">Keep the same <small>tap to switch on · goes with every request</small></span>
           <div class="ib-ai-sugs">${AI_IDEAS.keep.map(([k, label]) =>
             `<button type="button" class="ib-ai-keep" data-keepchip="${k}" aria-pressed="false">${I.check}<span>${esc(label)}</span></button>`).join("")}</div></div>
-        <div class="ib-ai-from" data-role="from" hidden>
-          <span class="muted">Work from:</span>
-          <label><input type="radio" name="ib-ai-from" value="orig" checked /> the original</label>
-          <label><input type="radio" name="ib-ai-from" value="res" /> the result shown</label>
-        </div>
+        <div class="ib-ai-base" data-role="from" hidden></div>
         <div class="ib-ai-acts">
           <button type="submit" class="ff-btn is-primary" data-role="go"></button>
           <span class="ib-ai-status" data-role="status" role="status"></span>
@@ -764,8 +762,10 @@ function createBank(host, { mode = "manage", canEdit = false, onPick = null } = 
           : keepAs === "replace" && used === null ? "Checking which forms use the original…"
           : keepAs === "replace" && used.length && !understood ? "Tick the box to confirm, then press <b>Replace the original</b>."
           : `All set. Press <b>${keepAs === "new" ? "Save as a new picture" : "Replace the original"}</b>.`;
+      } else if (results.length && cur < 0) {
+        text = "You're looking at the original. <b>Tap a version</b> above to keep it, or describe a change below to make a new version from the original.";
       } else if (results.length) {
-        text = "<b>Step 2:</b> check the AI's picture. Happy with it? Press <b>Yes, use this picture</b>. Not quite? Press <b>Try again</b>, or change the request below.";
+        text = `<b>Step 2:</b> check Version ${cur + 1}. Happy with it? Press <b>Yes, use Version ${cur + 1}</b>. Not quite? Press <b>Try again</b>, tap another version, or describe the next change below.`;
       } else if (answer) {
         text = "The AI answered instead of making a picture. Change the request below, then press <b>Generate</b>.";
       } else {
@@ -782,19 +782,41 @@ function createBank(host, { mode = "manage", canEdit = false, onPick = null } = 
       const over = busy()
         ? `<div class="ib-ai-think"><span class="ib-ai-orb">${I.spark}</span><b data-role="thinkmsg">${esc(thinkMsg)}</b><small data-role="thinksec">${esc(thinkSec)}</small></div>`
         : phase === "done" ? `<div class="ib-ai-think is-done"><span class="ib-ai-orb">${I.check}</span><b>Saved</b></div>` : "";
-      $d('[data-role="res"]').innerHTML = (r ? `<img src="${r.src}" alt="The AI's version" />`
-        : `<p class="muted">${answer ? "No new picture this time." : "The AI's picture will show here."}</p>`) + over;
-      $d('[data-role="rescap"]').textContent = results.length > 1 ? `${cur + 1} of ${results.length}` : "";
+      const body = r ? `<img src="${r.src}" alt="Version ${cur + 1}" />`
+        : results.length ? `<p class="muted">You're working from the original.<br>Describe a change below to make a new version from it.</p>`
+        : `<p class="muted">${answer ? "No new picture this time." : "The AI's picture will show here."}</p>`;
+      $d('[data-role="res"]').innerHTML = body + over;
+      $d('[data-role="rescap"]').textContent = r ? `Version ${cur + 1} · from ${verName(r.parent)}` : "";
     }
 
+    // Every version so far. Tapping one shows it, makes it the starting point for the next request, and is what gets kept.
     function drawHist() {
       const hist = $d('[data-role="hist"]');
-      hist.hidden = results.length < 2;
-      hist.innerHTML = results.length < 2 ? "" : '<span class="muted">Versions:</span>' + results.map((x, i) =>
-        `<button type="button" class="${i === cur ? "is-on" : ""}" data-pick="${i}" aria-label="Show version ${i + 1}"${busy() ? " disabled" : ""}>
-          <img src="${x.src}" alt="" /></button>`).join("");
+      hist.hidden = !results.length;
+      if (!results.length) { hist.innerHTML = ""; return; }
+      const dis = busy() ? " disabled" : "";
+      const card = (i, src, title, sub) => `<button type="button" class="ib-ai-ver${i === cur ? " is-on" : ""}" data-pick="${i}"
+          aria-pressed="${i === cur}" title="${esc(sub)}"${dis}>
+          <span class="ib-ai-vimg">${src ? `<img src="${src}" alt="" />` : ""}</span>
+          <span class="ib-ai-vt"><b>${title}</b><small>${esc(sub)}</small></span></button>`;
+      hist.innerHTML = `<div class="ib-ai-vhead"><b>Versions</b>
+          <span class="muted">Tap one to look at it. Your next request starts from the one you pick, and it's the one you keep.</span></div>
+        <div class="ib-ai-vlist">${card(-1, origSrc ? esc(origSrc) : "", "Original", "As it is now")}${results.map((x, i) =>
+          card(i, x.src, `Version ${i + 1}`, `${short(x.prompt)} · from ${verName(x.parent)}`)).join("")}</div>`;
     }
 
+    // Above the request box: what the next request changes
+    function drawBase() {
+      const el = $d('[data-role="from"]');
+      el.hidden = !results.length;
+      if (!results.length) { el.innerHTML = ""; return; }
+      const r = results[cur];
+      const pic = r ? `<img src="${r.src}" alt="" />` : origSrc ? `<img src="${esc(origSrc)}" alt="" />` : "";
+      el.innerHTML = `<span class="ib-ai-vimg is-sm">${pic}</span>
+        <span>Your next request changes <b>${cur >= 0 ? `Version ${cur + 1}` : "the original"}</b>.</span>
+        ${cur >= 0 ? `<button type="button" class="lh-btn is-quiet" data-pick="-1"${phase === "working" ? " disabled" : ""}>Start from the original instead</button>` : ""}`;
+    }
+    
     function drawNote() {
       const r = results[cur];
       const note = answer || (r && r.text) || "";
@@ -805,9 +827,14 @@ function createBank(host, { mode = "manage", canEdit = false, onPick = null } = 
 
     function reviewHtml() {
       const dis = busy() ? " disabled" : "";
+      if (cur < 0) {
+        return `<p class="ib-ai-small muted">You're looking at the original. Tap a version above to keep it,
+          or describe a change below to make a new version from the original.</p>`;
+      }
+      const v = `Version ${cur + 1}`;
       return `<div class="ib-ai-use-row">
-        <span class="ib-ai-q"><span class="ib-ai-sn">2</span>Happy with it?</span>
-        <button type="button" class="ff-btn is-primary${phase === "review" ? " is-next" : ""}" data-ai="use"${dis}>${I.check}<span>Yes, use this picture</span></button>
+        <span class="ib-ai-q"><span class="ib-ai-sn">2</span>Happy with ${v}?</span>
+        <button type="button" class="ff-btn is-primary${phase === "review" ? " is-next" : ""}" data-ai="use"${dis}>${I.check}<span>Yes, use ${v}</span></button>
         <button type="button" class="ff-btn" data-ai="again"${dis}>↻ Try again</button>
       </div>
       <ul class="ib-ai-checks">
@@ -815,9 +842,10 @@ function createBank(host, { mode = "manage", canEdit = false, onPick = null } = 
         <li>Has anything else changed that shouldn't have, like the face, proportions or markings? If so, switch on a <em>Keep the same</em> chip below and try again.</li>
         <li>Is any text spelled correctly?</li>
       </ul>
-      <p class="ib-ai-small muted"><b>Try again</b> makes a new version of the same request. Every version stays in the strip above, so you can go back to an earlier one.
-        To build on this version instead of the original, choose <em>Work from: the result shown</em> below.</p>`;
+      <p class="ib-ai-small muted"><b>Try again</b> makes another take of the request that made ${v}, from the same starting picture.
+        To change ${v} further, describe the next change below: the new version starts from ${v}.</p>`;
     }
+
 
     function chooseHtml() {
       const dis = phase !== "choose" ? " disabled" : "";
@@ -842,7 +870,7 @@ function createBank(host, { mode = "manage", canEdit = false, onPick = null } = 
       }
       const ready = keepAs === "new" || (keepAs === "replace" && used !== null && (!used.length || understood));
       const label = keepAs === "replace" ? "Replace the original" : "Save as a new picture";
-      return `<span class="ib-ai-q"><span class="ib-ai-sn">3</span>How should the new picture be kept?</span>
+      return `<span class="ib-ai-q"><span class="ib-ai-sn">3</span>How should Version ${cur + 1} be kept?</span>
         <div class="ib-ai-choose" role="radiogroup" aria-label="How to keep the new picture">
           ${opt("new", "Save as a new picture", "Recommended. The original stays as it is, so nothing that uses it changes.")}
           ${opt("replace", "Replace the original", "Forms and emails that use it will show the new picture.", " is-warn")}
@@ -874,9 +902,8 @@ function createBank(host, { mode = "manage", canEdit = false, onPick = null } = 
       const typed = ta.value.trim().length >= 3;
       go.classList.toggle("is-next", phase === "ask" && typed);
       ta.classList.toggle("is-next", phase === "ask" && !typed);
-      $d('[data-role="asklabel"]').innerHTML = results.length ? "Not quite right? Change the request"
+      $d('[data-role="asklabel"]').innerHTML = results.length ? "Describe the next change"
         : '<span class="ib-ai-sn">1</span>What should the AI change?';
-      $d('[data-role="from"]').hidden = !results.length;
       dlg.querySelectorAll("[data-sug]").forEach((x) => { x.disabled = working; });
       dlg.querySelectorAll("[data-keepchip]").forEach((x) => {
         const on = keeps.has(x.dataset.keepchip);
@@ -894,25 +921,29 @@ function createBank(host, { mode = "manage", canEdit = false, onPick = null } = 
       drawNext();
       drawRes();
       drawHist();
+      drawBase();
       drawNote();
       drawUse();
       drawAsk();
     }
 
     /* --- doing --- */
-    async function run(prompt, src) {
+    // ask: what's sent to the AI (the request plus any "Keep the same"). prompt: the request as typed, for the Versions panel.
+    // parent: the version it starts from (-1 = the original).
+    async function run(ask, prompt, parent) {
       if (busy()) return;
+      const src = parent >= 0 ? results[parent] : orig;
       if (!src) { errMsg = "The picture is still loading. Try again in a moment."; draw(); return; }
-      last = { prompt, src };
       errMsg = "";
       phase = "working";
       startThink(THINK_GEN);
       draw();
       try {
-        const r = await bankAskAi({ prompt, mime: src.mime, data: src.data, name: m.name });
+        const r = await bankAskAi({ prompt: ask, mime: src.mime, data: src.data, name: m.name });
         if (!dlg.isConnected) return;
         if (r.image) {
-          results.push({ src: `data:${r.image.mime};base64,${r.image.data}`, mime: r.image.mime, data: r.image.data, text: r.text });
+          results.push({ src: `data:${r.image.mime};base64,${r.image.data}`, mime: r.image.mime, data: r.image.data,
+            text: r.text, ask, prompt, parent });
           cur = results.length - 1;
           answer = "";
         } else {
@@ -929,6 +960,7 @@ function createBank(host, { mode = "manage", canEdit = false, onPick = null } = 
         }
       }
     }
+
 
     async function keep() {
       const r = results[cur];
@@ -1007,7 +1039,15 @@ function createBank(host, { mode = "manage", canEdit = false, onPick = null } = 
         return;
       }
       const pick = t.closest("[data-pick]");
-      if (pick) { if (!pick.disabled) { cur = Number(pick.dataset.pick); answer = ""; draw(); } return; }
+      if (pick) {
+        if (pick.disabled) return;
+        cur = Number(pick.dataset.pick);
+        answer = "";
+        errMsg = "";
+        if (cur < 0 && phase === "choose") phase = "review";   // the original can't be "kept"
+        draw();
+        return;
+      }
       const kp = t.closest("[data-keep]");
       if (kp) {
         if (kp.disabled) return;
@@ -1024,7 +1064,7 @@ function createBank(host, { mode = "manage", canEdit = false, onPick = null } = 
       if (!b || b.disabled) return;
       const a = b.dataset.ai;
       if (a === "close") { if (leaveOk()) dlg.close(); }
-      else if (a === "again" && last) run(last.prompt, last.src);
+      else if (a === "again" && results[cur]) { const r = results[cur]; run(r.ask, r.prompt, r.parent); }
       else if (a === "use") { phase = "choose"; errMsg = ""; draw(); $d('[data-role="use"]').scrollIntoView({ block: "nearest", behavior: "smooth" }); }
       else if (a === "back") { phase = "review"; errMsg = ""; draw(); }
       else if (a === "save") keep();
@@ -1034,9 +1074,8 @@ function createBank(host, { mode = "manage", canEdit = false, onPick = null } = 
       if (busy()) return;
       const prompt = ta.value.trim();
       if (prompt.length < 3) { errMsg = "Type what you'd like the AI to change first."; draw(); ta.focus(); return; }
-      const fromRes = (dlg.querySelector('input[name="ib-ai-from"]:checked') || {}).value === "res";
       const also = AI_IDEAS.keep.filter(([k]) => keeps.has(k)).map(([, , rule]) => rule);
-      run(also.length ? `${prompt}\nAlso: ${also.join(". ")}.` : prompt, fromRes && results[cur] ? results[cur] : orig);
+      run(also.length ? `${prompt}\nAlso: ${also.join(". ")}.` : prompt, prompt, cur);
     });
 
     document.body.appendChild(dlg);
@@ -1047,6 +1086,7 @@ function createBank(host, { mode = "manage", canEdit = false, onPick = null } = 
       .then(async (src) => {
         if (!dlg.isConnected) return;
         $d('[data-role="orig"]').innerHTML = `<img src="${esc(src)}" alt="${esc(m.name)}" />`;
+        origSrc = src;
         orig = await forAi(src);
       })
       .catch((err) => {
