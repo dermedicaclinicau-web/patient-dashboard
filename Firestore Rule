@@ -1033,8 +1033,9 @@ match /inv_count_drafts/{id} {
     match /patient_photos/{photoId} {
       function okPhoto(d) {
         return d.keys().hasOnly(['patientId', 'patientName', 'pttId', 'apptDate', 'takenDate', 'treatment',
-                                 'marketingOk', 'marketingBy', 'marketingAt', 'folderId', 'name', 'mime', 'size',
+                                 'marketingOk', 'marketingBy', 'marketingAt', 'layout', 'folderId', 'name', 'mime', 'size',
                                  'width', 'height', 'fullPath', 'thumbPath', 'trashed', 'deleteReason', 'log',
+                                 'mask', 'maskedPath', 'maskedThumbPath', 'maskedAt', 'maskedBy',
                                  'createdAt', 'createdBy', 'createdByUid', 'updatedAt', 'updatedBy', 'updatedByUid'])
           && d.patientId is string && d.patientId.size() > 0 && d.patientId.size() <= 120
           && d.patientName is string && d.patientName.size() <= 120
@@ -1045,6 +1046,13 @@ match /inv_count_drafts/{id} {
           && d.marketingOk is bool
           && d.marketingBy is string && d.marketingBy.size() <= 120
           && d.marketingAt is string && d.marketingAt.size() <= 40
+          && d.get('layout', 'single') in ['single', 'side', 'stacked']
+          && d.get('mask', {}) is map && d.get('mask', {}).get('boxes', []) is list
+          && d.get('mask', {}).get('boxes', []).size() <= 40
+          && d.get('maskedPath', '').matches('(patient_photos/' + photoId + '/masked-[0-9]{10,16})?')
+          && d.get('maskedThumbPath', '').matches('(patient_photos/' + photoId + '/mthumb-[0-9]{10,16})?')
+          && d.get('maskedAt', '') is string
+          && d.get('maskedBy', '') is string && d.get('maskedBy', '').size() <= 120
           && d.folderId is string && d.folderId.size() <= 40
           && d.name is string && d.name.size() <= 160
           && d.mime in ['image/jpeg', 'image/png', 'image/webp']
@@ -1068,7 +1076,8 @@ match /inv_count_drafts/{id} {
       allow update: if can('clinical.view') && okPhoto(request.resource.data)
         && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
              'patientId', 'patientName', 'pttId', 'apptDate', 'takenDate', 'treatment',
-             'marketingOk', 'marketingBy', 'marketingAt', 'folderId', 'trashed', 'deleteReason', 'log',
+             'marketingOk', 'marketingBy', 'marketingAt', 'layout', 'folderId', 'trashed', 'deleteReason', 'log',
+             'mask', 'maskedPath', 'maskedThumbPath', 'maskedAt', 'maskedBy',
              'updatedAt', 'updatedBy', 'updatedByUid'])
         && request.resource.data.updatedByUid == request.auth.uid
         && request.resource.data.updatedAt == request.time

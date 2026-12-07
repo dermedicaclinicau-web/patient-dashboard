@@ -17357,3 +17357,132 @@ button.ph-tile:hover { border-color: #93c5fd; box-shadow: 0 4px 14px rgba(15, 23
   font: inherit; font-size: .82rem; cursor: pointer; }
 .pp-txc:hover { background: #dbeafe; }
 .pp-txc.is-on { background: #1d4ed8; border-color: #1d4ed8; color: #fff; }
+
+/* ===== Patient photos: before and after in one picture ===== */
+.ba { position: relative; }
+.ba-box { position: relative; display: inline-block; max-width: 100%; line-height: 0; vertical-align: top; }
+.ba-box img { display: block; max-width: 100%; height: auto; }
+.pp-prev .ba-box img { max-height: 60vh; }
+.pp-view .ba-box img { max-height: 70vh; }
+.ba-tag { position: absolute; z-index: 1; transform: translateX(-50%); padding: 2px 9px; border-radius: 999px;
+  background: rgba(15, 23, 42, .75); color: #fff; font-size: 11px; font-weight: 700; letter-spacing: .06em; line-height: 1.5;
+  text-transform: uppercase; white-space: nowrap; pointer-events: none; }
+.ba-tag.is-a { background: rgba(15, 118, 110, .9); }
+.ba.is-side .ba-tag { top: 8px; }
+.ba.is-side .ba-tag.is-b { left: 25%; }
+.ba.is-side .ba-tag.is-a { left: 75%; }
+.ba.is-stacked .ba-tag { left: 50%; }
+.ba.is-stacked .ba-tag.is-b { top: 8px; }
+.ba.is-stacked .ba-tag.is-a { top: calc(50% + 8px); }
+.pp-view .ba-tag, .pp-prev .ba-tag { padding: 4px 12px; font-size: 13px; }
+
+/* Patient page tiles: the picture fills its box, Consented sits at the bottom */
+.ph-img { position: relative; overflow: hidden; }
+.pph-pic { position: absolute; inset: 0; display: grid; place-items: center; color: #94a3b8; }
+.ph-img .ph-mkt { top: auto; bottom: 8px; }
+
+/* Image Bank tiles */
+.ib-tile.is-photo .ib-mkt { top: auto; bottom: 6px; }
+.ib.is-v-sm .ba-tag { padding: 1px 6px; font-size: 9px; }
+.ib.is-v-list .ba-tag { display: none; }
+
+/* The choice in the details window */
+.pp-lays { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
+.pp-lay { position: relative; display: flex; flex-direction: column; align-items: center; gap: 6px; padding: 10px 6px;
+  border: 1.5px solid #e2e8f0; border-radius: 12px; background: #fff; text-align: center; cursor: pointer; }
+.pp-lay input { position: absolute; opacity: 0; pointer-events: none; }
+.pp-lay:hover { border-color: #93c5fd; }
+.pp-lay:has(input:checked) { border-color: #2563eb; background: #eff6ff; }
+.pp-lay:has(input:focus-visible) { outline: 2px solid #2563eb; outline-offset: 2px; }
+.pp-lay-t { font-size: .82rem; font-weight: 600; line-height: 1.25; color: #0f172a; }
+.pp-lay-t small { display: block; font-size: .74rem; font-weight: 400; color: #64748b; }
+.pp-lay-ic { display: grid; gap: 2px; width: 44px; height: 32px; padding: 2px; box-sizing: border-box;
+  border: 1.5px solid #94a3b8; border-radius: 6px; }
+.pp-lay-ic.is-side { grid-template-columns: 1fr 1fr; }
+.pp-lay-ic.is-stacked { grid-template-rows: 1fr 1fr; }
+.pp-lay-ic i { display: grid; place-items: center; border-radius: 3px; background: #e2e8f0; color: #475569;
+  font-size: 9px; font-style: normal; font-weight: 700; }
+.pp-lay-ic i + i { background: #ccfbf1; color: #0f766e; }
+.pp-lay:has(input:checked) .pp-lay-ic { border-color: #2563eb; }
+@media (max-width: 480px) {
+  .pp-lays { grid-template-columns: 1fr; }
+  .pp-lay { flex-direction: row; text-align: left; }
+}
+
+
+/* ===== Patient photos: hiding identifying features ===== */
+.ph-img .ph-mkt.is-warn, .ib-tile.is-photo .ib-mkt.is-warn { background: #b45309; color: #fff; }
+.ph-hid, .ib-hid { position: absolute; right: 6px; bottom: 6px; z-index: 1; display: inline-flex; align-items: center; gap: 3px;
+  padding: 2px 7px; border-radius: 999px; background: rgba(15, 23, 42, .75); color: #fff;
+  font-size: 10.5px; font-weight: 700; font-style: normal; line-height: 1.5; pointer-events: none; }
+.ph-hid svg { width: 11px; height: 11px; }
+.ib.is-v-sm .ib-hid, .ib.is-v-list .ib-hid { display: none; }
+.ib-phwarn { color: #b45309; font-style: normal; font-weight: 600; }
+
+.pp-warn { display: flex; gap: 8px; align-items: flex-start; margin: 0 0 10px; padding: 10px 12px; border-radius: 10px;
+  background: #fffbeb; border: 1px solid #fcd34d; color: #92400e; font-size: .86rem; }
+.pp-warn svg { flex: none; width: 18px; height: 18px; }
+.pp-sw { display: inline-flex; gap: 2px; margin: 0 0 10px; padding: 3px; border-radius: 10px; background: #f1f5f9; }
+.pp-sw button { display: inline-flex; align-items: center; gap: 5px; padding: 5px 12px; border: 0; border-radius: 8px;
+  background: transparent; font: inherit; font-size: .84rem; color: #475569; cursor: pointer; }
+.pp-sw button svg { width: 14px; height: 14px; }
+.pp-sw button.is-on { background: #fff; color: #0f172a; font-weight: 600; box-shadow: 0 1px 2px rgba(15, 23, 42, .12); }
+
+/* The editor */
+.pm-dlg { width: min(1100px, 96vw); }
+.pm-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 10px 0 6px; }
+.pm-tools svg { width: 16px; height: 16px; }
+.pm-kinds { display: inline-flex; gap: 2px; padding: 3px; border-radius: 10px; background: #f1f5f9; }
+.pm-kind { padding: 5px 12px; border: 0; border-radius: 8px; background: transparent; font: inherit; font-size: .84rem;
+  color: #475569; cursor: pointer; }
+.pm-kind.is-on { background: #fff; color: #0f172a; font-weight: 600; box-shadow: 0 1px 2px rgba(15, 23, 42, .12); }
+.pm-status { min-height: 1.3em; margin: 0 0 8px; font-size: .86rem; color: #475569; }
+.pm-status.is-ok { color: #047857; }
+.pm-status.is-bad { color: #b91c1c; }
+.pm-status.is-wait { color: #1d4ed8; }
+.pm-main { display: grid; grid-template-columns: minmax(0, 1fr) 260px; gap: 16px; align-items: start; }
+.pm-stage { display: grid; place-items: center; min-height: 260px; padding: 8px; border-radius: 12px; background: #0f172a; }
+.pm-canvas { display: block; touch-action: none; cursor: crosshair; }
+.pm-side { font-size: .86rem; color: #334155; }
+.pm-how { margin: 0 0 12px; }
+.pm-h { margin: 0 0 4px; font-weight: 600; color: #0f172a; }
+.pm-list { margin: 0 0 12px; padding-left: 18px; }
+.pm-list li { margin: 2px 0; }
+.pm-note { margin: 0 0 12px; font-size: .8rem; color: #64748b; }
+.pm-ok { display: flex; gap: 8px; align-items: center; padding: 10px 12px; border-radius: 10px; background: #f0fdf4;
+  border: 1px solid #bbf7d0; font-weight: 600; color: #065f46; cursor: pointer; }
+.pm-foot { display: flex; align-items: center; gap: 8px; margin-top: 14px; }
+@media (max-width: 760px) {
+  .pm-main { grid-template-columns: 1fr; }
+}
+
+/* Consultation notes: labels on the visit photo strip */
+.sp-ph-img { position: relative; }
+.sp-ph-pic { display: block; }
+.sp-ph-img .ba-tag { padding: 0 4px; font-size: 8px; }
+
+/* ===== Privacy copy editor: Before and After, logo ===== */
+.pm-dlg { width: min(1180px, 96vw); }
+.pm-main { grid-template-columns: minmax(0, 1fr) 300px; }
+.pm-side { max-height: 72vh; overflow: auto; padding-right: 4px; }
+.pm-sec { margin: 0 0 12px; padding: 0 0 12px; border-bottom: 1px solid #e2e8f0; }
+.pm-h { display: flex; align-items: center; gap: 8px; }
+.pm-n { display: inline-grid; place-items: center; width: 20px; height: 20px; border-radius: 50%;
+  background: #0f172a; color: #fff; font-size: .72rem; font-weight: 700; }
+.pm-sw { display: flex; align-items: center; gap: 8px; margin: 4px 0 8px; cursor: pointer; }
+.pm-opts { display: grid; gap: 8px; padding: 10px; border-radius: 10px; background: #f8fafc; }
+.pm-two { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.pm-in { display: grid; gap: 2px; }
+.pm-in small, .pm-row small { color: #64748b; font-size: .74rem; font-weight: 600; }
+.pm-in input { width: 100%; box-sizing: border-box; padding: 6px 8px; border: 1px solid #cbd5e1; border-radius: 8px;
+  font: inherit; font-size: .86rem; }
+.pm-row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.pm-row small { min-width: 62px; }
+.pm-row input[type="range"] { flex: 1; min-width: 120px; }
+.pm-chip { max-width: 100%; padding: 4px 10px; border: 1px solid #cbd5e1; border-radius: 999px; background: #fff;
+  font: inherit; font-size: .8rem; color: #334155; cursor: pointer; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pm-chip.is-on { border-color: #2563eb; background: #eff6ff; color: #1d4ed8; font-weight: 600; }
+.pm-link { padding: 0; border: 0; background: none; font: inherit; font-size: .8rem; color: #2563eb;
+  text-decoration: underline; cursor: pointer; }
+.pm-tip { margin: 0; font-size: .78rem; color: #64748b; }
+.pm-note.is-bad { color: #b91c1c; }

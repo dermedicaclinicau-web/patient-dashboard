@@ -10,6 +10,7 @@ import { ref as sref, uploadBytes, getBlob } from "https://www.gstatic.com/fireb
 
 const COL = "patient_photos";
 const OK_TYPES = ["image/jpeg", "image/png", "image/webp"];
+export const LAYOUTS = ["single", "side", "stacked"];   // one photo, or before and after in one picture
 const MAX_SIDE = 3000;               // a before-and-after side by side is wide
 const MAX_BYTES = 12 * 1024 * 1024;
 const fail = (code, message) => Object.assign(new Error(message || code), { code });
@@ -40,6 +41,11 @@ function toPhoto(id, x, now = 0) {
     id, patientId: x.patientId || "", patientName: x.patientName || "Patient", pttId: x.pttId || "",
     apptDate: x.apptDate || "", takenDate: x.takenDate || x.apptDate || "", treatment: x.treatment || "",
     marketingOk: x.marketingOk === true, marketingBy: x.marketingBy || "", marketingAt: x.marketingAt || "",
+    layout: LAYOUTS.includes(x.layout) ? x.layout : "single",
+    maskBoxes: x.mask && Array.isArray(x.mask.boxes) ? x.mask.boxes : [],
+    maskData: x.mask && typeof x.mask === "object" ? x.mask : {},
+    maskLabels: !!(x.mask && x.mask.labels && x.mask.labels.on),
+    maskedPath: x.maskedPath || "", maskedThumbPath: x.maskedThumbPath || "", maskedAt: x.maskedAt || "", maskedBy: x.maskedBy || "",
     folderId: x.folderId || "", name: x.name || "", mime: x.mime || "image/jpeg", size: x.size || 0,
     width: x.width || 0, height: x.height || 0, fullPath: x.fullPath || "", thumbPath: x.thumbPath || "",
     trashed: x.trashed === true, log: Array.isArray(x.log) ? x.log : [],
@@ -132,7 +138,7 @@ async function prepare(file) {
 }
 
 // patient: { id (patient_list id), name, pttId }. Dates are "YYYY-MM-DD".
-export async function photoUpload({ file, folderId, patient, apptDate, takenDate, treatment, marketingOk }) {
+export async function photoUpload({ file, folderId, patient, apptDate, takenDate, treatment, marketingOk, layout }) {
   if (!patient || !patient.id) throw fail("NO_PATIENT");
   const p = await prepare(file);
   const me = await who();
@@ -146,6 +152,7 @@ export async function photoUpload({ file, folderId, patient, apptDate, takenDate
   const data = {
     patientId: patient.id, patientName: clean(patient.name, 120), pttId: clean(patient.pttId, 60),
     apptDate, takenDate: takenDate || apptDate, treatment: clean(treatment, 120), marketingOk: !!marketingOk,
+    layout: LAYOUTS.includes(layout) ? layout : "single",
     marketingBy: marketingOk ? me.name : "", marketingAt: marketingOk ? now : "",
     folderId: folderId || "", name: clean(file.name, 160), mime: p.mime, size: p.blob.size, width: p.width, height: p.height,
     fullPath, thumbPath, trashed: false, deleteReason: "",
@@ -165,6 +172,7 @@ export async function photoUpdate(p, changes, what) {
   const me = await who();
   const now = new Date().toISOString();
   const data = { ...changes };
+  if ("layout" in data && !LAYOUTS.includes(data.layout)) data.layout = "single";
   if ("marketingOk" in data) {
     data.marketingOk = !!data.marketingOk;
     if (data.marketingOk !== p.marketingOk) {
@@ -182,6 +190,32 @@ export async function photoUpdate(p, changes, what) {
 export const photoTrash = (p, reason) => photoUpdate(p, { trashed: true, deleteReason: clean(reason, 300) }, `Deleted: ${clean(reason, 150)}`);
 export async function photoMove(list, folderId) {
   for (const p of list) await photoUpdate(p, { folderId: folderId || "" }, "Moved to another folder");
+}
+
+// The privacy copy: the same photo with identifying features covered, and Before, After and the logo if chosen.
+// The original files never change. mask: { boxes, labels, logo } (kept so it can be changed later). blob, thumb: the finished copy.
+export async function photoSaveMask(p, { mask, blob, thumb }) {
+  const me = await who();
+  const ts = Date.now();
+  const maskedPath = `${COL}/${p.id}/masked-${ts}`;
+  const maskedThumbPath = `${COL}/${p.id}/mthumb-${ts}`;
+  const meta = { cacheControl: "private, no-store" };
+  await uploadBytes(sref(storage, maskedPath), blob, { ...meta, contentType: "image/jpeg" });
+  await uploadBytes(sref(storage, maskedThumbPath), thumb, { ...meta, contentType: thumb.type || "image/jpeg" });
+  await photoUpdate(p, { mask, maskedPath, maskedThumbPath, maskedAt: new Date().toISOString(), maskedBy: me.name },
+    p.maskedPath ? "Privacy copy changed" : "Privacy copy made");
+  p.maskBoxes = mask.boxes || [];
+  p.maskData = mask;
+  p.maskLabels = !!(mask.labels && mask.labels.on);
+  return p;
+}
+// Back to showing the photo as taken (the earlier privacy copy files stay in Storage, unused)
+export async function photoClearMask(p) {
+  await photoUpdate(p, { mask: { boxes: [] }, maskedPath: "", maskedThumbPath: "", maskedAt: "", maskedBy: "" }, "Privacy copy removed");
+  p.maskBoxes = [];
+  p.maskData = { boxes: [] };
+  p.maskLabels = false;
+  return p;
 }
 
 /* ---------- Showing ---------- */
@@ -202,8 +236,11 @@ function pic(path) {
   }
   return picCache.get(path);
 }
-export const photoThumb = (p) => pic(p.thumbPath).catch(() => pic(p.fullPath));
+// Grids show the privacy copy when there is one
+export const photoThumb = (p) => (p.maskedThumbPath ? pic(p.maskedThumbPath) : Promise.reject(fail("NONE")))
+  .catch(() => pic(p.thumbPath)).catch(() => pic(p.fullPath));
 export const photoFull = (p) => pic(p.fullPath);
+export const photoMasked = (p) => pic(p.maskedPath);
 
 export function photoError(err) {
   const code = String((err && err.code) || "");

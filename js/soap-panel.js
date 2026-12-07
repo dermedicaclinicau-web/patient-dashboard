@@ -25,7 +25,7 @@ import { getPlanSettings } from "./plan-api.js";
 import { monthLabel } from "./master-plan-api.js";
 import { serviceKey } from "./inventory-api.js";
 import { photosForPatient, canSeePhotos, photoThumb } from "./patient-photos-api.js";
-import { openPhoto, resultText } from "./patient-photos.js";
+import { openPhoto, resultText, baTags, baClass, shownBa } from "./patient-photos.js";
 
 const svg = (p) =>
   `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${p}</svg>`;
@@ -766,7 +766,7 @@ function visitPhotosHtml() {
     <p class="sp-photos-h">${cam}<span>Photos from this visit</span><em>${list.length}</em></p>
     <div class="sp-photos-row">${list.map((p) => `
       <button type="button" class="sp-ph" data-vph="${escapeHtml(p.id)}" title="${escapeHtml(`${p.treatment} · ${resultText(p)}`)}">
-        <span class="sp-ph-img" data-vth="${escapeHtml(p.id)}"></span><small>${escapeHtml(p.treatment)}</small></button>`).join("")}</div>
+        <span class="sp-ph-img${baClass(p.layout)}"><span class="sp-ph-pic" data-vth="${escapeHtml(p.id)}"></span>${shownBa(p) ? baTags(p.layout) : ""}</span><small>${escapeHtml(p.treatment)}</small></button>`).join("")}</div>
   </div>`;
 }
 

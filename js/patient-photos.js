@@ -5,8 +5,9 @@ import { getPatient, patientIds } from "./patients.js";
 import { searchPatients, warmPatients } from "./patient-list.js";
 import { bankFolders } from "./image-bank-api.js";
 import {
-  photoThumb, photoFull, photoUpdate, photoTrash, photoUpload, photoError, photosForPatient, canSeePhotos,
+  photoThumb, photoFull, photoMasked, photoUpdate, photoTrash, photoUpload, photoError, photosForPatient, canSeePhotos,
 } from "./patient-photos-api.js";
+import { openMaskEditor } from "./patient-photo-mask.js";
 import { showToast, toDateKey, parseDateKey, formatMobile, formatDobLong } from "./utils.js";
 
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) =>
@@ -14,7 +15,20 @@ const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) =>
 const ic = (p, cls = "") => `<svg${cls ? ` class="${cls}"` : ""} viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${p}</svg>`;
 const CAM = ic('<path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"/><circle cx="12" cy="13" r="4"/>');
 const CHEV = ic('<polyline points="6 9 12 15 18 9"/>', "sum-chev");
+const SHIELD = ic('<path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/>');
 const plural = (n, w) => `${n} ${w}${n === 1 ? "" : "s"}`;
+
+/* ---------- Before and after in one picture ---------- */
+
+const BA = { side: "Before and after, side by side", stacked: "Before and after, one above the other" };
+const BA_OPTS = [["single", "One photo", ""], ["side", "Before & after", "side by side"], ["stacked", "Before & after", "one above the other"]];
+// The BEFORE and AFTER labels, laid over the picture (inside an element with baClass)
+export function baTags(layout) {
+  return BA[layout] ? '<span class="ba-tag is-b">Before</span><span class="ba-tag is-a">After</span>' : "";
+}
+export const baClass = (layout) => (BA[layout] ? ` ba is-${layout}` : "");
+// Grids show the privacy copy: when Before and After are already written on it, no overlay labels on top
+export const shownBa = (p) => !(p.maskedThumbPath && p.maskLabels);
 
 /* ---------- How long ---------- */
 
@@ -59,10 +73,13 @@ export function photoWhen(p) {
 /* ---------- Thumbnails ---------- */
 
 function tileHtml(p) {
-  return `<button type="button" class="ph-tile" data-ph-open="${esc(p.id)}" title="${esc(`${p.treatment} · ${resultText(p)}`)}">
-    <span class="ph-img" data-ph-th="${esc(p.id)}">${CAM}</span>
-    <span class="ph-t"><b>${esc(p.treatment)}</b><small>${esc(resultText(p))}</small></span>
-    ${p.marketingOk ? '<em class="ph-mkt">Marketing OK</em>' : ""}</button>`;
+  const hid = !!p.maskedPath;
+  return `<button type="button" class="ph-tile" data-ph-open="${esc(p.id)}" title="${esc([p.treatment, BA[p.layout], resultText(p),
+    hid && "Identifying features hidden"].filter(Boolean).join(" · "))}">
+    <span class="ph-img${baClass(p.layout)}"><span class="pph-pic" data-ph-th="${esc(p.id)}">${CAM}</span>${shownBa(p) ? baTags(p.layout) : ""}${
+      p.marketingOk ? `<em class="ph-mkt${hid ? "" : " is-warn"}">${hid ? "✓ Consented" : "✓ Consented · not hidden"}</em>` : ""}${
+      hid ? `<em class="ph-hid">${SHIELD}Hidden</em>` : ""}</span>
+    <span class="ph-t"><b>${esc(p.treatment)}</b><small>${esc(resultText(p))}</small></span></button>`;
 }
 // Loads the small pictures as they come on screen (a closed section loads nothing)
 function watchThumbs(scope, list) {
@@ -179,6 +196,8 @@ export function photoDetailsDialog({ file = null, photo = null, last = null, cou
   return new Promise((resolve) => {
     const today = toDateKey();
     const was = photo || last || {};
+    const lay0 = (photo && photo.layout) || (last && last.layout) || "single";
+    const hide0 = last ? last.hide !== false : true;
     let pick = photo ? { id: photo.patientId, name: photo.patientName, pttId: photo.pttId }
       : last && last.patient ? { ...last.patient } : patient ? { ...patient } : null;
     let day = [];        // that day's bookings: [{ pid, name, time, staff, services }]
@@ -198,6 +217,12 @@ export function photoDetailsDialog({ file = null, photo = null, last = null, cou
         <div class="pp-grid">
           <div class="pp-prev" data-role="pic"><div class="skeleton" style="height:180px;width:100%"></div></div>
           <div class="pp-fields">
+            <div class="lh-field"><span class="lh-label">What's in this photo?</span>
+              <div class="pp-lays" role="radiogroup" aria-label="What's in this photo?">${BA_OPTS.map(([k, a, b]) => `
+                <label class="pp-lay"><input type="radio" name="layout" value="${k}"${k === lay0 ? " checked" : ""} />
+                  <span class="pp-lay-ic is-${k}" aria-hidden="true">${k === "single" ? "<i></i>" : "<i>B</i><i>A</i>"}</span>
+                  <span class="pp-lay-t">${a}${b ? `<small>${b}</small>` : ""}</span></label>`).join("")}
+              </div></div>
             <label class="lh-field"><span class="lh-label">Treatment date (the appointment)</span>
               <input type="date" name="apptDate" max="${today}" value="${esc(was.apptDate || today)}" /></label>
             <div class="lh-field"><span class="lh-label">Patient</span>
@@ -222,6 +247,8 @@ export function photoDetailsDialog({ file = null, photo = null, last = null, cou
             <p class="pp-result" data-role="result"></p>
             <label class="pp-mkt"><input type="checkbox" name="mkt"${photo && photo.marketingOk ? " checked" : ""} />
               <span>The patient has agreed in writing to this photo being used in marketing</span></label>
+            ${file ? `<label class="pp-mkt"><input type="checkbox" name="hide"${hide0 ? " checked" : ""} />
+              <span>Hide the eyes and other identifying features after saving (recommended)</span></label>` : ""}
             ${fl && fl.length > 1 ? `<label class="lh-field"><span class="lh-label">Image Bank folder</span>
               <select class="fb-select" name="folder">${fl.map((x) =>
                 `<option value="${esc(x.id)}"${x.id === curFolder ? " selected" : ""}>${esc(x.label)}</option>`).join("")}</select></label>` : ""}
@@ -389,17 +416,31 @@ export function photoDetailsDialog({ file = null, photo = null, last = null, cou
         okBtn.disabled = false;
         if (!pt) { fail("That patient isn't in the patient list. Press Change and type their name to find them."); return; }
       }
-      out = { patient: pt, apptDate, takenDate, treatment: treatment.slice(0, 120), marketingOk: f.mkt.checked };
+      out = { patient: pt, apptDate, takenDate, treatment: treatment.slice(0, 120), marketingOk: f.mkt.checked,
+        layout: f.layout.value || "single", hide: !!(f.hide && f.hide.checked) };
       if (fl) out.folderId = fl.length > 1 ? f.folder.value : curFolder;
       dlg.close();
     });
 
     const picEl = dlg.querySelector('[data-role="pic"]');
+    const layNow = () => f.layout.value || "single";
+    // The preview, with BEFORE and AFTER on it when it's a before-and-after
+    const showPic = (src) => {
+      picEl.innerHTML = `<span class="ba-box${baClass(layNow())}" data-role="ba"><img src="${esc(src)}" alt="" />${baTags(layNow())}</span>`;
+    };
+    function drawBa() {
+      const box = dlg.querySelector('[data-role="ba"]');
+      if (!box) return;
+      box.className = `ba-box${baClass(layNow())}`;
+      box.querySelectorAll(".ba-tag").forEach((t) => t.remove());
+      box.insertAdjacentHTML("beforeend", baTags(layNow()));
+    }
+    form.addEventListener("change", (e) => { if (e.target.name === "layout") drawBa(); });
     if (file) {
       preview = URL.createObjectURL(file);
-      picEl.innerHTML = `<img src="${preview}" alt="" />`;
+      showPic(preview);
     } else if (photo) {
-      photoThumb(photo).then((u) => { if (dlg.isConnected) picEl.innerHTML = `<img src="${esc(u)}" alt="" />`; })
+      photoThumb(photo).then((u) => { if (dlg.isConnected) showPic(u); })
         .catch(() => { if (dlg.isConnected) picEl.innerHTML = ""; });
     }
     dlg.addEventListener("close", () => { clearTimeout(timer); if (preview) URL.revokeObjectURL(preview); dlg.remove(); resolve(out); });
@@ -415,52 +456,91 @@ export function photoDetailsDialog({ file = null, photo = null, last = null, cou
 
 /* ---------- One photo ---------- */
 
-// The photo, its details, and Edit, Open patient and Delete. onChange: after any change.
+// The photo, its details, and Edit, Hide identifying features, Open patient and Delete. onChange: after any change.
+// When there's a privacy copy it shows first; Original shows the photo as taken.
 export function openPhoto(p, { onChange = () => {} } = {}) {
   const dlg = document.createElement("dialog");
   dlg.className = "lh-dialog ib-preview pp-view";
   const stamp = (t) => (t ? new Date(t).toLocaleString("en-AU", { day: "numeric", month: "short", year: "numeric", hour: "numeric", minute: "2-digit" }) : "");
+  let orig = false;   // showing the original instead of the privacy copy
+  let tok = 0;
   function draw() {
+    const hid = !!p.maskedPath;
+    const masked = hid && !orig;
+    const t = ++tok;
     dlg.innerHTML = `
       <div class="ib-prev-head"><strong>${esc(p.patientName)} · ${esc(p.treatment)}</strong>
         <div class="ib-prev-acts">
           <a class="lh-btn" href="#/patient/${encodeURIComponent(p.patientId)}" target="_blank" rel="noopener">Open patient</a>
           <button type="button" class="lh-btn" data-act="edit">Edit details</button>
+          <button type="button" class="lh-btn" data-act="mask">${hid ? "Edit privacy copy" : "Hide identifying features"}</button>
+          ${hid ? '<button type="button" class="lh-btn" data-act="download">Download privacy copy</button>' : ""}
           <button type="button" class="lh-btn is-quiet" data-act="close">Close</button>
         </div></div>
+      ${p.marketingOk && !hid ? `<p class="pp-warn">${SHIELD}<span>Agreed for marketing, but the eyes and other identifying features
+        aren't hidden yet. Press <b>Hide identifying features</b> before this photo is shared.</span></p>` : ""}
+      ${hid ? `<div class="pp-sw" role="group" aria-label="Which version">
+        <button type="button" class="${masked ? "is-on" : ""}" data-view="mask" aria-pressed="${masked}">${SHIELD}Privacy copy</button>
+        <button type="button" class="${masked ? "" : "is-on"}" data-view="orig" aria-pressed="${!masked}">Original</button></div>` : ""}
       <div class="pp-view-body">
         <div class="ib-prev-body" data-role="pic"><div class="skeleton" style="height:320px;width:100%;border-radius:10px"></div></div>
         <dl class="ib-info-dl pp-dl">
           <dt>Patient</dt><dd>${esc(p.patientName)}${p.pttId ? ` <small class="muted">${esc(p.pttId)}</small>` : ""}</dd>
           <dt>Treatment</dt><dd>${esc(p.treatment)}</dd>
+          ${BA[p.layout] ? `<dt>Type</dt><dd>${esc(BA[p.layout])}</dd>` : ""}
           <dt>Treatment date</dt><dd>${esc(dayText(p.apptDate))} <small class="muted">${esc(agoText(p.apptDate))}</small></dd>
           <dt>Photo taken</dt><dd>${esc(dayText(p.takenDate))} <small class="muted">${esc(resultText(p))}</small></dd>
           <dt>Marketing</dt><dd>${p.marketingOk
             ? `Patient agreed${p.marketingBy ? ` (recorded by ${esc(p.marketingBy)}${p.marketingAt ? `, ${esc(stamp(p.marketingAt))}` : ""})` : ""}`
             : "Not agreed: clinical record only"}</dd>
+          <dt>Identity</dt><dd>${hid
+            ? `Hidden in the privacy copy${p.maskedBy ? ` (by ${esc(p.maskedBy)}${p.maskedAt ? `, ${esc(stamp(p.maskedAt))}` : ""})` : ""}`
+            : "Not hidden"}</dd>
           <dt>Added</dt><dd>${esc([stamp(p.created), p.createdBy && `by ${p.createdBy}`].filter(Boolean).join(" "))}</dd>
           ${p.log.length > 1 ? `<dt>Changes</dt><dd>${p.log.slice(1).slice(-5).reverse().map((l) =>
             `<div class="pp-log">${esc(l.what)} <small class="muted">${esc([stamp(l.at), l.by].filter(Boolean).join(" · "))}</small></div>`).join("")}</dd>` : ""}
         </dl>
       </div>
       <div class="pp-view-foot"><button type="button" class="ff-btn is-danger" data-act="delete">Delete photo</button></div>`;
-    photoFull(p)
-      .then((src) => { const el = dlg.querySelector('[data-role="pic"]'); if (el) el.innerHTML = `<img src="${esc(src)}" alt="" />`; })
-      .catch((ex) => { const el = dlg.querySelector('[data-role="pic"]'); if (el) el.innerHTML = `<p class="ib-empty is-error">${esc(photoError(ex))}</p>`; });
+    (masked ? photoMasked(p) : photoFull(p))
+      .then((src) => { const el = dlg.querySelector('[data-role="pic"]');
+        if (el && t === tok) el.innerHTML = `<span class="ba-box${baClass(p.layout)}"><img src="${esc(src)}" alt="" />${
+          masked && p.maskLabels ? "" : baTags(p.layout)}</span>`; })
+      .catch((ex) => { const el = dlg.querySelector('[data-role="pic"]');
+        if (el && t === tok) el.innerHTML = `<p class="ib-empty is-error">${esc(photoError(ex))}</p>`; });
   }
   dlg.addEventListener("click", async (e) => {
     if (e.target === dlg) { dlg.close(); return; }
     if (e.target.closest("a[href]")) return;
+    const v = e.target.closest("[data-view]");
+    if (v) { orig = v.dataset.view === "orig"; draw(); return; }
     const b = e.target.closest("[data-act]");
     if (!b) return;
     if (b.dataset.act === "close") { dlg.close(); return; }
+    if (b.dataset.act === "mask") {
+      if (await openMaskEditor(p)) { orig = false; if (dlg.isConnected) draw(); onChange(); }
+      return;
+    }
+    if (b.dataset.act === "download") {
+      try {
+        const src = await photoMasked(p);
+        const a = document.createElement("a");
+        a.href = src;
+        // No patient name in the file name: this copy is the one that leaves the clinic
+        a.download = `${[p.treatment, p.takenDate, "privacy"].join(" ").replace(/[^A-Za-z0-9 _-]+/g, "").trim().replace(/\s+/g, "-")}.jpg`;
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+      } catch (ex) { showToast(photoError(ex)); }
+      return;
+    }
     if (b.dataset.act === "edit") {
       const r = await photoDetailsDialog({ photo: p });
       if (!r) return;
       try {
         await photoUpdate(p, {
           patientId: r.patient.id, patientName: r.patient.name, pttId: r.patient.pttId,
-          apptDate: r.apptDate, takenDate: r.takenDate, treatment: r.treatment, marketingOk: r.marketingOk,
+          apptDate: r.apptDate, takenDate: r.takenDate, treatment: r.treatment, marketingOk: r.marketingOk, layout: r.layout,
         }, "Details changed");
         if (dlg.isConnected) draw();
         showToast("Photo details saved");
@@ -484,7 +564,6 @@ export function openPhoto(p, { onChange = () => {} } = {}) {
   draw();
   dlg.showModal();
 }
-
 // Several photos (e.g. from the calendar): a grid; tap one to open it. One photo opens straight away.
 export function openPhotoSet(list, { title = "Photos", onChange = () => {} } = {}) {
   if (!list || !list.length) return;
@@ -651,7 +730,11 @@ export function mountPatientPhotos(root, patient, { onChange = () => {} } = {}) 
         if (!d) break;
         last = d;
         showToast("Saving the photo…");
-        try { await photoUpload({ file: files[i], ...d }); n++; }
+        try {
+          const np = await photoUpload({ file: files[i], ...d });
+          n++;
+          if (d.hide) await openMaskEditor(np);
+        }
         catch (err) { console.error("Patient photo upload failed:", err); showToast(photoError(err)); }
       }
       if (n) { showToast(n === 1 ? "Photo added" : `${n} photos added`); card.open = true; changed(); }

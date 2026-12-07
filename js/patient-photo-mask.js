@@ -1,0 +1,814 @@
+// The privacy copy of a patient photo: identifying features covered (eyes, tattoos, birthmarks, jewellery,
+// the background), Before and After written on it, and a logo. The eyes are found by an AI model that runs in
+// this browser: the photo is never sent anywhere. The original photo is never changed.
+import { db } from "./firebase-config.js";
+import { doc, getDoc } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
+import { bankImage } from "./image-bank-api.js";
+import { photoFull, photoSaveMask, photoClearMask, photoError } from "./patient-photos-api.js";
+import { confirmDialog } from "./dialog.js";
+import { showToast } from "./utils.js";
+
+const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) =>
+  ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+const EYE = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg>';
+const MP = "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14";
+const MODEL = "https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/1/face_landmarker.task";
+// Face mesh points around both eyes and eyebrows (MediaPipe numbering)
+const EYES = [33, 133, 159, 145, 160, 144, 158, 153, 70, 63, 105, 66, 107,
+  263, 362, 386, 374, 387, 373, 385, 380, 300, 293, 334, 296, 336];
+const CHECKS = ["Eyes (one bar per face)", "Tattoos, birthmarks and distinctive scars", "Jewellery and piercings",
+  "The background: name badges, screens, mirrors, other people"];
+const LOOKS = { dark: "Dark", light: "Light", plain: "Text only" };
+const BA_LAYOUT = ["side", "stacked"];
+const STYLE_KEY = "pm-style";   // the last look and logo chosen (this computer only, never patient data)
+const FONT = (px) => `700 ${Math.round(px)}px "Helvetica Neue", Helvetica, Arial, sans-serif`;
+const toBlob = (c, type, q) => new Promise((r) => c.toBlob(r, type, q));
+const num = (v, d, lo, hi) => { const n = Number(v); return Number.isFinite(n) ? Math.min(hi, Math.max(lo, n)) : d; };
+const clamp = (v, lo, hi) => (hi < lo ? (lo + hi) / 2 : Math.min(Math.max(v, lo), hi));
+const loadImg = (src) => new Promise((ok, bad) => {
+  const im = new Image();
+  im.onload = () => ok(im);
+  im.onerror = () => bad(new Error("The picture couldn't be opened."));
+  im.src = src;
+});
+function savedStyle() { try { return JSON.parse(localStorage.getItem(STYLE_KEY)) || {}; } catch { return {}; } }
+
+// The face finder: loaded the first time it's needed, then kept for the rest of the visit
+let lmJob = null;
+function landmarker() {
+  if (!lmJob) {
+    lmJob = (async () => {
+      const { FilesetResolver, FaceLandmarker } = await import(`${MP}/vision_bundle.mjs`);
+      const files = await FilesetResolver.forVisionTasks(`${MP}/wasm`);
+      const make = (delegate) => FaceLandmarker.createFromOptions(files, {
+        baseOptions: { modelAssetPath: MODEL, delegate }, runningMode: "IMAGE", numFaces: 6,
+        minFaceDetectionConfidence: 0.3, minFacePresenceConfidence: 0.3,
+      });
+      try { return await make("GPU"); } catch { return make("CPU"); }
+    })();
+    lmJob.catch(() => { lmJob = null; });
+  }
+  return lmJob;
+}
+
+// The clinic logo: the one on the Form Builder letterhead ("" if there isn't one)
+let clinicJob = null;
+function clinicLogo() {
+  if (!clinicJob) {
+    clinicJob = getDoc(doc(db, "form_settings", "letterhead")).then((s) => String((s.exists() && s.data().logo) || ""));
+    clinicJob.catch(() => { clinicJob = null; });
+  }
+  return clinicJob;
+}
+
+// "After · 6 weeks", from the treatment date and the photo date ("" when they're the same day)
+function afterText(p) {
+  const d = Math.round((Date.parse(`${p.takenDate}T00:00:00`) - Date.parse(`${p.apptDate}T00:00:00`)) / 864e5);
+  if (!(d > 0)) return "";
+  const u = (v, w) => `${v} ${w}${v === 1 ? "" : "s"}`;
+  const span = d < 14 ? u(d, "day") : d < 70 ? u(Math.round(d / 7), "week")
+    : d < 730 ? u(Math.round(d / 30.44), "month") : u(Math.round(d / 365.25), "year");
+  return `After · ${span}`;
+}
+
+// One bar over both eyes and eyebrows, turned to follow the face.
+// Covers: { x, y } centre (fractions of width and height), { w, h } (fractions of width), r (radians), k (bar or pixel), a (found by AI)
+function eyeBar(lm, W, H) {
+  const P = (i) => ({ x: lm[i].x * W, y: lm[i].y * H });
+  const a = P(33);
+  const b = P(263);
+  let r = Math.atan2(b.y - a.y, b.x - a.x);
+  if (Math.abs(r) > Math.PI / 2) r += r > 0 ? -Math.PI : Math.PI;   // keep it the right way up
+  const u = { x: Math.cos(r), y: Math.sin(r) };
+  const n = { x: -u.y, y: u.x };
+  const pts = EYES.map(P);
+  const m = pts.reduce((s, q) => ({ x: s.x + q.x / pts.length, y: s.y + q.y / pts.length }), { x: 0, y: 0 });
+  let u0 = Infinity; let u1 = -Infinity; let n0 = Infinity; let n1 = -Infinity;
+  pts.forEach((q) => {
+    const dx = q.x - m.x;
+    const dy = q.y - m.y;
+    const pu = dx * u.x + dy * u.y;
+    const pn = dx * n.x + dy * n.y;
+    u0 = Math.min(u0, pu); u1 = Math.max(u1, pu); n0 = Math.min(n0, pn); n1 = Math.max(n1, pn);
+  });
+  const w = (u1 - u0) * 1.25;
+  const h = Math.max((n1 - n0) * 1.3, w * 0.22);
+  const cu = (u0 + u1) / 2;
+  const cn = (n0 + n1) / 2;
+  return { x: (m.x + u.x * cu + n.x * cn) / W, y: (m.y + u.y * cu + n.y * cn) / H, w: w / W, h: h / W, r, k: "bar", a: true };
+}
+
+// One cover, drawn in the photo's own pixels (the caller sets any scaling)
+function drawBox(ctx, img, b, W, H) {
+  const cx = b.x * W;
+  const cy = b.y * H;
+  const w = b.w * W;
+  const h = b.h * W;
+  ctx.save();
+  ctx.translate(cx, cy);
+  ctx.rotate(b.r || 0);
+  ctx.beginPath();
+  ctx.rect(-w / 2, -h / 2, w, h);
+  if (b.k === "pixel") {
+    ctx.clip();
+    ctx.rotate(-(b.r || 0));
+    const R = Math.hypot(w, h) / 2;   // the turned cover fits inside this square
+    const x0 = Math.max(0, cx - R);
+    const y0 = Math.max(0, cy - R);
+    const x1 = Math.min(W, cx + R);
+    const y1 = Math.min(H, cy + R);
+    if (x1 > x0 && y1 > y0) {
+      const block = Math.max(8, Math.round(Math.max(w, h) / 6));
+      const t = document.createElement("canvas");
+      t.width = Math.max(1, Math.round((x1 - x0) / block));
+      t.height = Math.max(1, Math.round((y1 - y0) / block));
+      t.getContext("2d").drawImage(img, x0, y0, x1 - x0, y1 - y0, 0, 0, t.width, t.height);
+      ctx.imageSmoothingEnabled = false;
+      ctx.drawImage(t, x0 - cx, y0 - cy, x1 - x0, y1 - y0);
+    }
+  } else {
+    ctx.fillStyle = "#000";
+    ctx.fill();
+  }
+  ctx.restore();
+}
+
+function pill(ctx, x, y, w, h, r) {
+  ctx.beginPath();
+  if (ctx.roundRect) { ctx.roundRect(x, y, w, h, r); return; }
+  ctx.moveTo(x + r, y);
+  ctx.arcTo(x + w, y, x + w, y + h, r);
+  ctx.arcTo(x + w, y + h, x, y + h, r);
+  ctx.arcTo(x, y + h, x, y, r);
+  ctx.arcTo(x, y, x + w, y, r);
+  ctx.closePath();
+}
+// "Before" or "After", centred on (cx, cy)
+function drawLabel(ctx, text, cx, cy, px, look) {
+  if (!text) return;
+  ctx.save();
+  ctx.font = FONT(px);
+  ctx.textAlign = "center";
+  ctx.textBaseline = "middle";
+  const w = ctx.measureText(text).width + px * 1.2;
+  const h = px * 1.7;
+  if (look === "plain") {
+    ctx.shadowColor = "rgba(0, 0, 0, .65)";
+    ctx.shadowBlur = px * 0.35;
+    ctx.shadowOffsetY = px * 0.06;
+    ctx.fillStyle = "#fff";
+  } else {
+    pill(ctx, cx - w / 2, cy - h / 2, w, h, h / 2);
+    ctx.fillStyle = look === "light" ? "rgba(255, 255, 255, .92)" : "rgba(15, 23, 42, .78)";
+    ctx.fill();
+    ctx.fillStyle = look === "light" ? "#0f172a" : "#fff";
+  }
+  ctx.fillText(text, cx, cy + px * 0.04);
+  ctx.restore();
+}
+
+const tidy = (b) => ({
+  x: +b.x.toFixed(5), y: +b.y.toFixed(5), w: +b.w.toFixed(5), h: +b.h.toFixed(5),
+  r: +(b.r || 0).toFixed(4), k: b.k === "pixel" ? "pixel" : "bar", a: !!b.a,
+});
+const pos = (v) => (v && Number.isFinite(v.x) && Number.isFinite(v.y) ? { x: +v.x.toFixed(4), y: +v.y.toFixed(4) } : null);
+
+// Resolves true when a privacy copy was saved or removed, false when nothing changed
+export function openMaskEditor(p) {
+  return new Promise((resolve) => {
+    const md = p.maskData && typeof p.maskData === "object" ? p.maskData : {};
+    const st = savedStyle();
+    const hasBa = BA_LAYOUT.includes(p.layout);
+    const aft = afterText(p);
+    let boxes = (Array.isArray(md.boxes) ? md.boxes : p.maskBoxes || []).map((b) => ({ ...b }));
+    const ls = md.labels || st.labels || {};
+    const labels = {
+      on: hasBa && (md.labels ? !!ls.on : ls.on !== false),
+      before: String((md.labels && md.labels.before) || "Before").slice(0, 30),
+      after: String((md.labels && md.labels.after) || "After").slice(0, 30),
+      size: num(ls.size, 0.05, 0.02, 0.12),
+      look: LOOKS[ls.look] ? ls.look : "dark",
+      place: ls.place === "bottom" ? "bottom" : "top",
+      b: md.labels ? pos(md.labels.b) : null,   // null: its usual place
+      a: md.labels ? pos(md.labels.a) : null,
+    };
+    const gs = md.logo || st.logo || {};
+    const logo = {
+      on: !!gs.on, src: gs.src === "bank" ? "bank" : "clinic", id: String(gs.id || ""), name: String(gs.name || ""),
+      size: num(gs.size, 0.18, 0.05, 0.5), opacity: num(gs.opacity, 0.85, 0.2, 1), white: !!gs.white,
+      x: Number.isFinite(gs.x) ? gs.x : null, y: Number.isFinite(gs.y) ? gs.y : null,   // null: bottom-right corner
+    };
+    let sel = -1;
+    let kind = "bar";
+    let dirty = false;
+    let done = false;
+    let busy = false;
+    let img = null;
+    let W = 0;
+    let H = 0;
+    let s = 1;
+    let drag = null;
+    let canvas = null;
+    let ctx = null;
+    let logoImg = null;
+    let logoWhite = null;
+    let logoErr = "";
+    let logoTok = 0;
+    const undo = [];   // earlier covers, newest last
+    const mctx = document.createElement("canvas").getContext("2d");   // for measuring text
+    const had = !!p.maskedPath;
+    const dlg = document.createElement("dialog");
+    dlg.className = "lh-dialog pm-dlg";
+    dlg.innerHTML = `
+      <div class="ib-prev-head"><strong>Privacy copy</strong>
+        <div class="ib-prev-acts"><button type="button" class="lh-btn is-quiet" data-pm="cancel">Cancel</button></div></div>
+      <div class="pm-tools">
+        <button type="button" class="ff-btn" data-pm="eyes">${EYE}<span>Find the eyes</span></button>
+        <span class="pm-kinds" role="group" aria-label="How to cover">
+          <button type="button" class="pm-kind" data-kind="bar">Black bar</button>
+          <button type="button" class="pm-kind" data-kind="pixel">Pixelate</button></span>
+        <button type="button" class="ff-btn" data-pm="del" disabled>Remove selected</button>
+        <button type="button" class="lh-btn is-quiet" data-pm="clear">Remove all covers</button>
+        <button type="button" class="lh-btn is-quiet" data-pm="undo" title="Undo (Ctrl+Z)" disabled>↶ Undo</button>
+      </div>
+      <p class="pm-status" data-role="status" role="status"></p>
+      <div class="pm-main">
+        <div class="pm-stage" data-role="stage"><div class="skeleton" style="height:320px;width:100%"></div></div>
+        <div class="pm-side">
+          <div class="pm-sec"><p class="pm-h"><span class="pm-n">1</span>Cover identifying features</p>
+            <p class="pm-how"><b>Drag on the photo</b> to cover something. Tap a cover to select it: drag it to move it,
+              drag a corner to resize it, and drag the round handle to turn it.</p>
+            <ul class="pm-list">${CHECKS.map((c) => `<li>${esc(c)}</li>`).join("")}</ul></div>
+          <div data-role="side"></div>
+          <p class="pm-note">Black bars are safest for eyes. The eyes are found by an AI model that runs on this computer:
+            the photo isn't sent anywhere. The original photo stays as it is; this saves a separate privacy copy.</p>
+          <label class="pm-ok"><input type="checkbox" data-role="ok" /><span>I've checked the whole photo</span></label>
+        </div>
+      </div>
+      <div class="pm-foot">
+        ${had ? '<button type="button" class="ff-btn is-danger" data-pm="remove">Remove privacy copy</button>' : ""}
+        <span class="ib-sp"></span>
+        <button type="button" class="lh-btn is-quiet" data-pm="cancel">Cancel</button>
+        <button type="button" class="lh-btn is-primary" data-pm="save" disabled>Save privacy copy</button>
+      </div>`;
+    const $ = (q) => dlg.querySelector(q);
+    const okBox = $('[data-role="ok"]');
+    const status = (t, tone = "") => {
+      const el = $('[data-role="status"]');
+      el.textContent = t;
+      el.className = `pm-status${tone ? ` is-${tone}` : ""}`;
+    };
+    const labelsOn = () => hasBa && labels.on;
+    function sync() {
+      $('[data-pm="del"]').disabled = sel < 0;
+      $('[data-pm="clear"]').disabled = !boxes.length;
+      $('[data-pm="undo"]').disabled = !undo.length || busy;
+      const something = boxes.length || labelsOn() || (logo.on && logoImg);
+      $('[data-pm="save"]').disabled = busy || !img || !something || (logo.on && !logoImg) || !okBox.checked;
+      dlg.querySelectorAll("[data-kind]").forEach((b) => {
+        const on = b.dataset.kind === kind;
+        b.classList.toggle("is-on", on);
+        b.setAttribute("aria-pressed", String(on));
+      });
+    }
+    function snap() {
+      undo.push(JSON.stringify(boxes));
+      if (undo.length > 40) undo.shift();
+    }
+    function undoOne() {
+      if (!undo.length || busy) return;
+      boxes = JSON.parse(undo.pop());
+      sel = -1;
+      dirty = true;
+      redraw();
+      sync();
+    }
+
+    /* --- where Before, After and the logo sit --- */
+    const lblPx = () => Math.max(10, labels.size * Math.min(W, H));
+    function lblSize(k) {
+      const px = lblPx();
+      mctx.font = FONT(px);
+      return { w: mctx.measureText(k === "b" ? labels.before : labels.after).width + px * 1.2, h: px * 1.7 };
+    }
+    // Before on the left (or top) half, After on the right (or bottom) half, at the top or bottom of each half
+    function homeOf(k, z) {
+      const pad = Math.min(W, H) * 0.03;
+      const bottom = labels.place === "bottom";
+      if (p.layout === "stacked") {
+        const t0 = k === "b" ? 0 : H / 2;
+        const b0 = k === "b" ? H / 2 : H;
+        return { x: 0.5, y: (bottom ? b0 - pad - z.h / 2 : t0 + pad + z.h / 2) / H };
+      }
+      return { x: k === "b" ? 0.25 : 0.75, y: (bottom ? H - pad - z.h / 2 : pad + z.h / 2) / H };
+    }
+    function lblRect(k) {
+      const z = lblSize(k);
+      const at0 = labels[k] || homeOf(k, z);
+      return { cx: at0.x * W, cy: at0.y * H, w: z.w, h: z.h };
+    }
+    function logoRect() {
+      const w = logo.size * W;
+      const h = w * ((logoImg.naturalHeight || 1) / (logoImg.naturalWidth || 1));
+      const pad = Math.min(W, H) * 0.03;
+      return {
+        cx: logo.x == null ? W - pad - w / 2 : logo.x * W,
+        cy: logo.y == null ? H - pad - h / 2 : logo.y * H, w, h,
+      };
+    }
+    function logoSrc() {
+      if (!logo.white) return logoImg;
+      if (!logoWhite) {
+        const t = document.createElement("canvas");
+        t.width = logoImg.naturalWidth || 1;
+        t.height = logoImg.naturalHeight || 1;
+        const g = t.getContext("2d");
+        g.drawImage(logoImg, 0, 0);
+        g.globalCompositeOperation = "source-in";
+        g.fillStyle = "#fff";
+        g.fillRect(0, 0, t.width, t.height);
+        logoWhite = t;
+      }
+      return logoWhite;
+    }
+
+    /* --- drawing --- */
+    // Everything that goes into the privacy copy
+    function paint(g) {
+      g.drawImage(img, 0, 0, W, H);
+      boxes.forEach((b) => drawBox(g, img, b, W, H));
+      if (labelsOn()) {
+        ["b", "a"].forEach((k) => {
+          const r = lblRect(k);
+          drawLabel(g, (k === "b" ? labels.before : labels.after).trim(), r.cx, r.cy, lblPx(), labels.look);
+        });
+      }
+      if (logo.on && logoImg) {
+        const r = logoRect();
+        g.save();
+        g.globalAlpha = logo.opacity;
+        g.drawImage(logoSrc(), r.cx - r.w / 2, r.cy - r.h / 2, r.w, r.h);
+        g.restore();
+      }
+    }
+    function redraw() {
+      if (!ctx || !img) return;
+      ctx.clearRect(0, 0, W, H);
+      paint(ctx);
+      ctx.save();
+      ctx.lineWidth = 2 / s;
+      const b = boxes[sel];
+      if (b) {
+        const w = b.w * W;
+        const h = b.h * W;
+        const hs = 10 / s;
+        const ty = -h / 2 - 22 / s;
+        ctx.translate(b.x * W, b.y * H);
+        ctx.rotate(b.r || 0);
+        ctx.strokeStyle = "#38bdf8";
+        ctx.setLineDash([6 / s, 4 / s]);
+        ctx.strokeRect(-w / 2, -h / 2, w, h);
+        ctx.setLineDash([]);
+        ctx.strokeStyle = "#0284c7";
+        ctx.fillStyle = "#fff";
+        ctx.beginPath(); ctx.moveTo(0, -h / 2); ctx.lineTo(0, ty); ctx.stroke();
+        ctx.beginPath(); ctx.arc(0, ty, 7 / s, 0, Math.PI * 2); ctx.fill(); ctx.stroke();   // the turn handle
+        [[-1, -1], [1, -1], [1, 1], [-1, 1]].forEach(([sx, sy]) => {
+          ctx.fillRect((sx * w) / 2 - hs / 2, (sy * h) / 2 - hs / 2, hs, hs);
+          ctx.strokeRect((sx * w) / 2 - hs / 2, (sy * h) / 2 - hs / 2, hs, hs);
+        });
+      } else if (drag && (drag.kind === "logo" || drag.kind === "label")) {
+        const r = drag.kind === "logo" ? logoRect() : lblRect(drag.key);
+        ctx.strokeStyle = "#38bdf8";
+        ctx.setLineDash([6 / s, 4 / s]);
+        ctx.strokeRect(r.cx - r.w / 2, r.cy - r.h / 2, r.w, r.h);
+      }
+      ctx.restore();
+    }
+    function fit() {
+      if (!img || !canvas) return;
+      const stage = $('[data-role="stage"]');
+      s = Math.min(1, Math.max(200, stage.clientWidth - 16) / W, Math.max(260, innerHeight * 0.62) / H);
+      const dpr = window.devicePixelRatio || 1;
+      canvas.width = Math.round(W * s * dpr);
+      canvas.height = Math.round(H * s * dpr);
+      canvas.style.width = `${Math.round(W * s)}px`;
+      canvas.style.height = `${Math.round(H * s)}px`;
+      ctx.setTransform(s * dpr, 0, 0, s * dpr, 0, 0);
+      redraw();
+    }
+
+    /* --- the side panel: Before and After, and the logo --- */
+    function sideHtml() {
+      const chip = (attr, val, on, label) =>
+        `<button type="button" class="pm-chip${on ? " is-on" : ""}" ${attr}="${val}" aria-pressed="${on}">${label}</button>`;
+      const lbl = !hasBa
+        ? '<p class="pm-note">This photo is set as one photo. To write Before and After on it, change it to a before-and-after in <b>Edit details</b>.</p>'
+        : `<label class="pm-sw"><input type="checkbox" data-pc="lblon"${labels.on ? " checked" : ""} /><span>Write Before and After on the photo</span></label>
+          ${labels.on ? `<div class="pm-opts">
+            <div class="pm-two">
+              <label class="pm-in"><small>${p.layout === "stacked" ? "Top" : "Left"}</small>
+                <input data-pt="before" maxlength="30" value="${esc(labels.before)}" /></label>
+              <label class="pm-in"><small>${p.layout === "stacked" ? "Bottom" : "Right"}</small>
+                <input data-pt="after" maxlength="30" value="${esc(labels.after)}" /></label>
+            </div>
+            ${aft && labels.after !== aft ? `<p class="pm-tip"><button type="button" class="pm-link" data-pc="afttime">Use “${esc(aft)}”</button></p>` : ""}
+            <div class="pm-row"><small>Where</small>${chip("data-place", "top", labels.place === "top", "Top")}${
+              chip("data-place", "bottom", labels.place === "bottom", "Bottom")}</div>
+            <div class="pm-row"><small>Look</small>${Object.entries(LOOKS).map(([k, l]) => chip("data-look", k, labels.look === k, l)).join("")}</div>
+            <label class="pm-row"><small>Size</small><input type="range" data-pr="lblsize" min="0.02" max="0.12" step="0.005" value="${labels.size}" /></label>
+            <p class="pm-tip">Drag Before or After on the photo to move it.${labels.a || labels.b
+              ? ' <button type="button" class="pm-link" data-pc="lblhome">Put them back</button>' : ""}</p>
+          </div>` : ""}`;
+      const fromBank = logo.on && logo.src === "bank";
+      const lg = `
+        <div class="pm-row">${chip("data-lsrc", "none", !logo.on, "None")}${chip("data-lsrc", "clinic", logo.on && logo.src === "clinic", "Clinic logo")}
+          <button type="button" class="pm-chip${fromBank ? " is-on" : ""}" data-pc="pick" title="Choose a logo from the Image Bank">${
+            fromBank && logo.name ? esc(logo.name) : "From Image Bank…"}</button></div>
+        ${logo.on ? `<div class="pm-opts">
+          ${logoErr ? `<p class="pm-note is-bad">${esc(logoErr)}</p>` : !logoImg ? '<p class="pm-note">Loading the logo…</p>' : ""}
+          <label class="pm-row"><small>Size</small><input type="range" data-pr="logosize" min="0.05" max="0.5" step="0.01" value="${logo.size}" /></label>
+          <label class="pm-row"><small>Strength</small><input type="range" data-pr="logoop" min="0.2" max="1" step="0.05" value="${logo.opacity}" /></label>
+          <label class="pm-sw"><input type="checkbox" data-pc="white"${logo.white ? " checked" : ""} /><span>Make it white (for dark photos)</span></label>
+          <p class="pm-tip">Drag the logo on the photo to move it.${logo.x != null
+            ? ' <button type="button" class="pm-link" data-pc="logohome">Back to the corner</button>' : ""}</p>
+        </div>` : ""}`;
+      return `<div class="pm-sec"><p class="pm-h"><span class="pm-n">2</span>Before and After</p>${lbl}</div>
+        <div class="pm-sec"><p class="pm-h"><span class="pm-n">3</span>Logo</p>${lg}</div>`;
+    }
+    const drawSide = () => { $('[data-role="side"]').innerHTML = sideHtml(); };
+
+    async function loadLogo() {
+      const t = ++logoTok;
+      logoImg = null;
+      logoWhite = null;
+      logoErr = "";
+      drawSide();
+      redraw();
+      sync();
+      if (!logo.on) return;
+      try {
+        const src = logo.src === "bank" ? (logo.id ? await bankImage(logo.id) : "") : await clinicLogo();
+        if (!src) {
+          throw new Error(logo.src === "bank" ? "Choose a logo from the Image Bank."
+            : "There's no clinic logo on the letterhead yet. Add one in the Form Builder letterhead settings, or choose one from the Image Bank.");
+        }
+        const im = await loadImg(src);
+        if (t !== logoTok || !dlg.isConnected) return;
+        logoImg = im;
+      } catch (err) {
+        if (t !== logoTok || !dlg.isConnected) return;
+        logoErr = err.message || "The logo couldn't be loaded.";
+      }
+      drawSide();
+      redraw();
+      sync();
+    }
+    async function pickLogo() {
+      let pick = null;
+      try {
+        const { openImagePicker } = await import("./image-bank.js");
+        pick = await openImagePicker();
+      } catch (err) { showToast("The Image Bank couldn't be opened."); console.error(err); return; }
+      if (!pick || !dlg.isConnected) return;
+      Object.assign(logo, { on: true, src: "bank", id: pick.id, name: String(pick.name || "").slice(0, 120) });
+      dirty = true;
+      loadLogo();
+    }
+
+    /* --- dragging covers, labels and the logo --- */
+    const at = (e) => { const r = canvas.getBoundingClientRect(); return { x: (e.clientX - r.left) / s, y: (e.clientY - r.top) / s }; };
+    const local = (b, q) => {
+      const dx = q.x - b.x * W;
+      const dy = q.y - b.y * H;
+      const c = Math.cos(-(b.r || 0));
+      const sn = Math.sin(-(b.r || 0));
+      return { x: dx * c - dy * sn, y: dx * sn + dy * c };
+    };
+    const inside = (b, q) => { const l = local(b, q); return Math.abs(l.x) <= (b.w * W) / 2 && Math.abs(l.y) <= (b.h * W) / 2; };
+    const onCorner = (b, q) => {
+      const l = local(b, q);
+      const t = 14 / s;
+      return Math.abs(Math.abs(l.x) - (b.w * W) / 2) <= t && Math.abs(Math.abs(l.y) - (b.h * W) / 2) <= t;
+    };
+    const onTurn = (b, q) => {
+      const l = local(b, q);
+      return Math.hypot(l.x, l.y - (-(b.h * W) / 2 - 22 / s)) <= 12 / s;
+    };
+    // The logo or a label under the pointer (they're drawn on top, so they come first)
+    function overlayAt(q) {
+      const hit = (r) => Math.abs(q.x - r.cx) <= r.w / 2 && Math.abs(q.y - r.cy) <= r.h / 2;
+      if (logo.on && logoImg) { const r = logoRect(); if (hit(r)) return { kind: "logo", r }; }
+      if (labelsOn()) {
+        for (const k of ["a", "b"]) { const r = lblRect(k); if (hit(r)) return { kind: "label", key: k, r }; }
+      }
+      return null;
+    }
+
+    function down(e) {
+      if (busy || !img || e.button > 0) return;
+      e.preventDefault();
+      const q = at(e);
+      const id = e.pointerId;
+      canvas.setPointerCapture(id);
+      const cur = boxes[sel];
+      if (cur && onTurn(cur, q)) { drag = { kind: "turn", id, snap: true }; return; }
+      if (cur && onCorner(cur, q)) { drag = { kind: "size", id, snap: true }; return; }
+      const ov = overlayAt(q);
+      if (ov) {
+        sel = -1;
+        drag = { kind: ov.kind, key: ov.key, id, ox: q.x - ov.r.cx, oy: q.y - ov.r.cy };
+        redraw();
+        sync();
+        return;
+      }
+      for (let i = boxes.length - 1; i >= 0; i--) {
+        if (inside(boxes[i], q)) {
+          sel = i;
+          kind = boxes[i].k === "pixel" ? "pixel" : "bar";   // the buttons show what this cover is
+          drag = { kind: "move", id, snap: true, ox: q.x - boxes[i].x * W, oy: q.y - boxes[i].y * H };
+          redraw();
+          sync();
+          return;
+        }
+      }
+      snap();
+      boxes.push({ x: q.x / W, y: q.y / H, w: 0, h: 0, r: 0, k: kind, a: false });
+      sel = boxes.length - 1;
+      drag = { kind: "draw", id, sx: clamp(q.x, 0, W), sy: clamp(q.y, 0, H) };
+      redraw();
+      sync();
+    }
+    function move(e) {
+      if (!img) return;
+      const q = at(e);
+      if (!drag) {
+        const cur = boxes[sel];
+        canvas.style.cursor = cur && onTurn(cur, q) ? "grab" : cur && onCorner(cur, q) ? "nwse-resize"
+          : overlayAt(q) || boxes.some((b) => inside(b, q)) ? "move" : "crosshair";
+        return;
+      }
+      if (e.pointerId !== drag.id) return;
+      if (drag.kind === "logo" || drag.kind === "label") {
+        const r = drag.kind === "logo" ? logoRect() : lblRect(drag.key);
+        const cx = clamp(q.x - drag.ox, r.w / 2, W - r.w / 2);
+        const cy = clamp(q.y - drag.oy, r.h / 2, H - r.h / 2);
+        if (drag.kind === "logo") { logo.x = cx / W; logo.y = cy / H; } else labels[drag.key] = { x: cx / W, y: cy / H };
+        dirty = true;
+        redraw();
+        return;
+      }
+      const b = boxes[sel];
+      if (!b) return;
+      if (drag.snap) { snap(); drag.snap = false; }
+      if (drag.kind === "draw") {
+        const x = clamp(q.x, 0, W);
+        const y = clamp(q.y, 0, H);
+        b.x = (drag.sx + x) / 2 / W;
+        b.y = (drag.sy + y) / 2 / H;
+        b.w = Math.abs(x - drag.sx) / W;
+        b.h = Math.abs(y - drag.sy) / W;
+      } else if (drag.kind === "move") {
+        b.x = clamp(q.x - drag.ox, 0, W) / W;
+        b.y = clamp(q.y - drag.oy, 0, H) / H;
+      } else if (drag.kind === "size") {
+        const l = local(b, q);
+        b.w = Math.max(12, 2 * Math.abs(l.x)) / W;
+        b.h = Math.max(12, 2 * Math.abs(l.y)) / W;
+      } else if (drag.kind === "turn") {
+        let r = Math.atan2(q.y - b.y * H, q.x - b.x * W) + Math.PI / 2;
+        if (r > Math.PI) r -= 2 * Math.PI;
+        b.r = Math.abs(r) < 0.06 ? 0 : r;   // snaps straight when it's nearly straight
+      }
+      dirty = true;
+      redraw();
+    }
+    function up(e) {
+      if (!drag || e.pointerId !== drag.id) return;
+      const b = boxes[sel];
+      if (drag.kind === "draw" && b && (b.w * W < 8 || b.h * W < 8)) {   // a tap, not a drag
+        boxes.splice(sel, 1);
+        sel = -1;
+        undo.pop();
+      }
+      drag = null;
+      redraw();
+      sync();
+    }
+    function removeSel() {
+      if (sel < 0) return;
+      snap();
+      boxes.splice(sel, 1);
+      sel = -1;
+      dirty = true;
+      redraw();
+      sync();
+    }
+
+    /* --- the AI: find the eyes --- */
+    async function findEyes() {
+      if (!img || busy) return;
+      busy = true;
+      sync();
+      $('[data-pm="eyes"]').disabled = true;
+      status("Looking for eyes… The first time takes a few seconds.", "wait");
+      try {
+        const lm = await landmarker();
+        const faces = (lm.detect(img) || {}).faceLandmarks || [];
+        if (!dlg.isConnected) return;
+        if (faces.length || boxes.some((b) => b.a)) snap();
+        boxes = boxes.filter((b) => !b.a);
+        faces.forEach((f) => boxes.push(eyeBar(f, W, H)));
+        sel = -1;
+        if (faces.length) dirty = true;
+        status(faces.length
+          ? `${faces.length === 1 ? "The eyes are" : `The eyes on ${faces.length} faces are`} covered. Now check the rest of the photo.`
+          : "No face found. If the eyes or other features show, drag over them to cover them.", faces.length ? "ok" : "");
+      } catch (err) {
+        console.warn("Eye finder failed:", err);
+        status("The eye finder couldn't load. Check the internet connection, or drag over the eyes to cover them.", "bad");
+      } finally {
+        busy = false;
+        if (dlg.isConnected) { $('[data-pm="eyes"]').disabled = false; redraw(); sync(); }
+      }
+    }
+
+    /* --- saving --- */
+    async function save() {
+      if ($('[data-pm="save"]').disabled) return;
+      busy = true;
+      sync();
+      status("Saving the privacy copy…", "wait");
+      try {
+        const c = document.createElement("canvas");
+        c.width = W;
+        c.height = H;
+        paint(c.getContext("2d"));
+        const blob = await toBlob(c, "image/jpeg", 0.9);
+        const t = Math.min(1, 600 / Math.max(W, H));
+        const tc = document.createElement("canvas");
+        tc.width = Math.max(1, Math.round(W * t));
+        tc.height = Math.max(1, Math.round(H * t));
+        tc.getContext("2d").drawImage(c, 0, 0, tc.width, tc.height);
+        let thumb = await toBlob(tc, "image/webp", 0.82);
+        if (!thumb || thumb.type !== "image/webp") thumb = await toBlob(tc, "image/jpeg", 0.85);
+        if (!blob || !thumb) throw new Error("The privacy copy couldn't be made. Try again.");
+        const mask = {
+          boxes: boxes.map(tidy),
+          labels: {
+            on: labelsOn(), before: labels.before.trim().slice(0, 30), after: labels.after.trim().slice(0, 30),
+            size: +labels.size.toFixed(3), look: labels.look, place: labels.place, b: pos(labels.b), a: pos(labels.a),
+          },
+          logo: {
+            on: !!(logo.on && logoImg), src: logo.src, id: logo.src === "bank" ? logo.id : "", name: logo.src === "bank" ? logo.name : "",
+            size: +logo.size.toFixed(3), opacity: +logo.opacity.toFixed(2), white: logo.white,
+            x: logo.x == null ? null : +logo.x.toFixed(4), y: logo.y == null ? null : +logo.y.toFixed(4),
+          },
+        };
+        await photoSaveMask(p, { mask, blob, thumb });
+        try {
+          localStorage.setItem(STYLE_KEY, JSON.stringify({
+            labels: { on: labels.on, size: mask.labels.size, look: labels.look, place: labels.place },
+            logo: { ...mask.logo, on: logo.on },
+          }));
+        } catch { /* not essential */ }
+        done = true;
+        showToast("Privacy copy saved. The original is kept as it was.");
+        dlg.close();
+      } catch (err) {
+        console.error("Privacy copy failed:", err);
+        busy = false;
+        sync();
+        status(photoError(err), "bad");
+      }
+    }
+    async function removeCopy() {
+      if (busy) return;
+      const ok = await confirmDialog({
+        title: "Remove the privacy copy?",
+        message: "The photo goes back to showing as taken, with the eyes and other features showing. The original was never changed.",
+        confirmLabel: "Remove privacy copy", tone: "warning",
+      });
+      if (!ok) return;
+      busy = true;
+      sync();
+      try {
+        await photoClearMask(p);
+        done = true;
+        showToast("Privacy copy removed");
+        dlg.close();
+      } catch (err) {
+        busy = false;
+        sync();
+        status(photoError(err), "bad");
+      }
+    }
+    async function leave() {
+      if (busy) return;
+      if (dirty && !(await confirmDialog({
+        title: "Close without saving?", message: "Your changes to the privacy copy haven't been saved.",
+        confirmLabel: "Close without saving", tone: "warning",
+      }))) return;
+      dlg.close();
+    }
+
+    /* --- events --- */
+    const changed = (side = true) => { dirty = true; if (side) drawSide(); redraw(); sync(); };
+    dlg.addEventListener("click", (e) => {
+      const t = e.target;
+      const k = t.closest("[data-kind]");
+      if (k) {
+        kind = k.dataset.kind;
+        if (sel >= 0 && boxes[sel].k !== kind) { snap(); boxes[sel].k = kind; dirty = true; redraw(); }
+        sync();
+        return;
+      }
+      const pl = t.closest("[data-place]");
+      if (pl) { labels.place = pl.dataset.place; labels.a = null; labels.b = null; changed(); return; }
+      const lk = t.closest("[data-look]");
+      if (lk) { labels.look = lk.dataset.look; changed(); return; }
+      const src = t.closest("[data-lsrc]");
+      if (src) {
+        if (src.dataset.lsrc === "none") { logo.on = false; changed(); return; }
+        Object.assign(logo, { on: true, src: "clinic" });
+        dirty = true;
+        loadLogo();
+        return;
+      }
+      const pc = t.closest("button[data-pc]");
+      if (pc) {
+        const a = pc.dataset.pc;
+        if (a === "pick") pickLogo();
+        else if (a === "afttime") { labels.after = aft; changed(); }
+        else if (a === "lblhome") { labels.a = null; labels.b = null; changed(); }
+        else if (a === "logohome") { logo.x = null; logo.y = null; changed(); }
+        return;
+      }
+      const b = t.closest("[data-pm]");
+      if (!b || b.disabled) return;
+      const a = b.dataset.pm;
+      if (a === "cancel") leave();
+      else if (a === "eyes") findEyes();
+      else if (a === "del") removeSel();
+      else if (a === "undo") undoOne();
+      else if (a === "clear") { if (boxes.length) { snap(); boxes = []; sel = -1; changed(false); } }
+      else if (a === "save") save();
+      else if (a === "remove") removeCopy();
+    });
+    dlg.addEventListener("change", (e) => {
+      const a = e.target.dataset && e.target.dataset.pc;
+      if (a === "lblon") { labels.on = e.target.checked; changed(); }
+      else if (a === "white") { logo.white = e.target.checked; logoWhite = null; changed(false); }
+    });
+    dlg.addEventListener("input", (e) => {
+      const d = e.target.dataset || {};
+      if (d.pt) { labels[d.pt] = e.target.value; changed(false); return; }
+      if (d.pr === "lblsize") labels.size = num(e.target.value, 0.05, 0.02, 0.12);
+      else if (d.pr === "logosize") logo.size = num(e.target.value, 0.18, 0.05, 0.5);
+      else if (d.pr === "logoop") logo.opacity = num(e.target.value, 0.85, 0.2, 1);
+      else return;
+      changed(false);
+    });
+    dlg.addEventListener("keydown", (e) => {
+      if (/^(INPUT|TEXTAREA|SELECT)$/.test(e.target.tagName)) return;
+      if ((e.key === "Delete" || e.key === "Backspace") && sel >= 0) { e.preventDefault(); removeSel(); }
+      else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "z") { e.preventDefault(); undoOne(); }
+    });
+    dlg.addEventListener("cancel", (e) => { e.preventDefault(); leave(); });
+    okBox.addEventListener("change", sync);
+    const onResize = () => fit();
+    window.addEventListener("resize", onResize);
+    dlg.addEventListener("close", () => { window.removeEventListener("resize", onResize); dlg.remove(); resolve(done); });
+
+    document.body.appendChild(dlg);
+    drawSide();
+    dlg.showModal();
+    sync();
+    photoFull(p)
+      .then(loadImg)
+      .then((im) => {
+        if (!dlg.isConnected) return;
+        img = im;
+        W = im.naturalWidth || 1;
+        H = im.naturalHeight || 1;
+        const stage = $('[data-role="stage"]');
+        stage.innerHTML = '<canvas class="pm-canvas"></canvas>';
+        canvas = stage.querySelector("canvas");
+        ctx = canvas.getContext("2d");
+        canvas.addEventListener("pointerdown", down);
+        canvas.addEventListener("pointermove", move);
+        canvas.addEventListener("pointerup", up);
+        canvas.addEventListener("pointercancel", up);
+        fit();
+        sync();
+        if (logo.on) loadLogo();
+        if (!boxes.length && !had) findEyes();
+        else status(had ? "Showing the privacy copy as it was saved. Change anything, then save again." : "");
+      })
+      .catch((err) => {
+        if (!dlg.isConnected) return;
+        $('[data-role="stage"]').innerHTML = `<p class="ib-empty is-error">${esc(photoError(err))}</p>`;
+        status("");
+      });
+  });
+}

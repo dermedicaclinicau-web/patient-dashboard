@@ -8,7 +8,8 @@ import {
   bankStack, bankGroup, bankUngroup, bankSetCover, bankUsage, bankFolderPath, bankUsageMap, bankGroupUsage, bankSetFolderKind,
 } from "./image-bank-api.js";
 import { photosInFolder, photoThumb, photoUpload, photoMove, canSeePhotos, photoError } from "./patient-photos-api.js";
-import { photoDetailsDialog, openPhoto, photoWhen } from "./patient-photos.js";
+import { photoDetailsDialog, openPhoto, photoWhen, baTags, baClass, shownBa } from "./patient-photos.js";
+import { openMaskEditor } from "./patient-photo-mask.js";
 import { listFormTemplates } from "./form-templates.js";
 import { confirmDialog } from "./dialog.js";
 import { showToast } from "./utils.js";
@@ -922,9 +923,11 @@ function createBank(host, { mode = "manage", canEdit = false, onPick = null } = 
   const photoTile = (p) => `
     <div class="ib-tile is-image is-photo" data-tile="photo" data-id="${esc(p.id)}"${dragOk ? ' draggable="true"' : ""}>
       <button type="button" class="ib-hit" data-photo="${esc(p.id)}" title="${esc(`${p.patientName} · ${p.treatment}`)}">
-        <span class="ib-thumbwrap">
+        <span class="ib-thumbwrap${baClass(p.layout)}">
           <span class="ib-thumb" data-pthumb="${esc(p.id)}">${I.camera}</span>
-          ${p.marketingOk ? '<span class="ib-mkt">Marketing OK</span>' : ""}
+          ${shownBa(p) ? baTags(p.layout) : ""}
+          ${p.marketingOk ? `<span class="ib-mkt${p.maskedPath ? "" : " is-warn"}">${p.maskedPath ? "✓ Consented" : "✓ Consented · not hidden"}</span>` : ""}
+          ${p.maskedPath ? '<span class="ib-hid" title="Identifying features hidden">Hidden</span>' : ""}
         </span>
         <span class="ib-name">${esc(p.patientName || "Patient")}</span>
       </button>
@@ -950,7 +953,9 @@ function createBank(host, { mode = "manage", canEdit = false, onPick = null } = 
     photoBar.hidden = !state.photos || state.searching || picking;
     if (photoBar.hidden) { photoBar.innerHTML = ""; return; }
     const n = Array.isArray(state.pics) ? state.pics.length : 0;
-    photoBar.innerHTML = `${I.camera}<span><b>Patient photos.</b> Only staff with clinical access can see these.${n ? ` ${plural(n, "photo")} here.` : ""}</span>
+    const open = Array.isArray(state.pics) ? state.pics.filter((p) => p.marketingOk && !p.maskedPath).length : 0;
+    photoBar.innerHTML = `${I.camera}<span><b>Patient photos.</b> Only staff with clinical access can see these.${n ? ` ${plural(n, "photo")} here.` : ""}${
+      open ? ` <em class="ib-phwarn">${plural(open, "consented photo")} still ${open === 1 ? "shows" : "show"} identifying features.</em>` : ""}</span>
       ${clinical ? `<label class="ff-btn is-primary">${I.upload}<span>Add patient photos</span>
         <input type="file" data-role="pfile" accept="image/jpeg,image/png,image/webp" multiple hidden /></label>` : ""}`;
   }
@@ -994,6 +999,7 @@ function createBank(host, { mode = "manage", canEdit = false, onPick = null } = 
         const p = await photoUpload({ file, folderId: target, ...details });
         row.done();
         if (state.folderId === target && state.photos && Array.isArray(state.pics)) { state.pics.unshift(p); render(); }
+        if (details.hide && (await openMaskEditor(p))) render();
       } catch (err) {
         console.error("Patient photo upload failed:", err);
         row.fail(photoError(err));
