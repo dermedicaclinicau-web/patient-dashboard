@@ -394,6 +394,7 @@ function flagsOf(x, R) {
 /* ---------- AI summary (Admins only): the numbers below, written up by Claude through Apps Script (SeoTeamAi.gs) ---------- */
 
 const AI_COL = "seo_team_ai";
+const PROD = { strong: ["Strong", "good"], steady: ["Steady", "ok"], low: ["Below expected", "low"], unclear: ["Can't tell yet", "na"] };
 const aiId = (from, to) => `${from}__${to}`;
 const WD = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
 const median = (a) => { const s = a.filter((v) => v != null).sort((x, y) => x - y); return s.length ? s[Math.floor((s.length - 1) / 2)] : null; };
@@ -411,6 +412,37 @@ function seoFacts(c, R) {
   const pick = (o) => ({ clicks: o.clicks, nonBrandClicks: o.nonBrand ?? null, impressions: o.impressions,
     avgPosition: o.position != null ? Math.round(o.position * 10) / 10 : null, keyEvents: o.conversions });
   return { dates: `${R.from} to ${sTo}`, now: pick(cur), daysBefore: prev.days >= n * 0.8 ? pick(prev) : null };
+}
+
+// Output for the days and time worked, for the productivity part of the AI summary
+function prodOf(x, R) {
+  const r1 = (v) => Math.round(v * 10) / 10;
+  const steps = x.ticked + x.manual, saves = savesOf(x);
+  const out = steps + x.changes.length + saves + x.social.created + x.social.posted;
+  const days = x.activeDays.size, hrs = x.minutes / 60, checked = x.confirmed + x.notFound;
+  const listDaysActive = [...x.activeDays].filter((d) => R.listSet.has(d)).length;
+  return {
+    outputTotal: out,
+    outputParts: { stepsDone: steps, changesLogged: x.changes.length, websiteSaves: saves,
+      socialWritten: x.social.created, socialPostedByHand: x.social.posted },
+    outputPerActiveDay: days ? r1(out / days) : null,
+    stepsPerActiveDay: days ? r1(steps / days) : null,
+    outputPerTrackedHour: hrs >= 2 ? r1(out / hrs) : null,
+    trackedHours: r1(hrs),
+    activeOnTaskListDays: R.listDays ? `${listDaysActive} of ${R.listDays}` : null,
+    confirmedPct: checked >= 5 ? pct(x.confirmed, checked) : null,
+    pagesWorkedOn: x.pages.size,
+    enoughData: days >= 5 && out >= 10,
+  };
+}
+
+// The team's output, from each person's numbers
+function teamProd(people, R) {
+  const r1 = (v) => Math.round(v * 10) / 10;
+  const out = people.reduce((a, p) => a + ((p.productivity && p.productivity.outputTotal) || 0), 0);
+  const hrs = people.reduce((a, p) => a + ((p.productivity && p.productivity.trackedHours) || 0), 0);
+  return { outputTotal: out, outputPerTaskListDay: R.listDays ? r1(out / R.listDays) : null,
+    outputPerTrackedHour: hrs >= 2 ? r1(out / hrs) : null, trackedHours: r1(hrs) };
 }
 
 // One person's numbers, plus the period before (PR) when it was built
@@ -443,10 +475,12 @@ function factsOf(c, R, x, PR) {
     comments: x.comments, taskListsMade: x.lists,
     social: { written: s.created, sentForApproval: s.sent, approvedFirstTime: s.approvedFirst, approvedAfterChanges: s.approvedAfter,
       sentBackForChanges: s.changes, rejected: s.rejected, postedByHand: s.posted, approvedOthersPosts: s.approvals, sentBackOthersPosts: s.reviews },
+    productivity: prodOf(x, R),
     portalFlags: { concerns: f.bad, goingWell: f.good },
     periodBefore: !PR ? null : !px ? "No activity in the period before" : {
       daysActive: px.activeDays.size, totalMinutes: px.minutes, ticked: px.ticked + px.manual, confirmedOnWebsite: px.confirmed,
-      notFoundOnWebsite: px.notFound, changesLogged: px.changes.length, websiteSaves: savesOf(px), socialWritten: px.social.created },
+      notFoundOnWebsite: px.notFound, changesLogged: px.changes.length, websiteSaves: savesOf(px), socialWritten: px.social.created,
+      productivity: prodOf(px, PR) },
   };
 }
 // Shorter, for the team summary
@@ -460,8 +494,12 @@ function teamFacts(c, R, PR, people) {
       stepsTicked: t.ticked, markedDone: t.manual, confirmedOnWebsite: t.confirmed, confirmedRatePct: pct(t.confirmed, checked),
       notFoundOnWebsite: t.notFound, alreadyDoneFoundByCheck: t.foundDone, tasksFinished: t.tasksDone, tasksSkipped: t.skipped,
       changesLogged: t.changes, changeResults: t.made, socialPostsPublished: R.socialOk ? t.posted : null },
+    teamProductivity: teamProd(people, R),
     teamBefore: PR ? { timeMinutes: PR.team.minutes, websiteSaves: PR.team.saves, stepsTicked: PR.team.ticked + PR.team.manual,
-      confirmedOnWebsite: PR.team.confirmed, notFoundOnWebsite: PR.team.notFound, changesLogged: PR.team.changes } : null,
+      confirmedOnWebsite: PR.team.confirmed, notFoundOnWebsite: PR.team.notFound, changesLogged: PR.team.changes,
+      // Admins left out of the period before too when none are in this one (Hide Admins)
+      productivity: teamProd(PR.people.filter((x) => people.some((p) => /^admin$/i.test(p.role)) || !/^admin$/i.test(x.role))
+        .map((x) => ({ productivity: prodOf(x, PR) })), PR) } : null,
     dataGaps: [!R.actOk && "Time in SEO couldn't be read", !R.wpOk && "Website saves couldn't be read", !R.socialOk && "Social couldn't be read",
       R.unmapped.length && `${R.unmapped.length} WordPress login(s) aren't matched to a person, so their saves aren't counted`].filter(Boolean),
     people,
@@ -489,6 +527,7 @@ async function pool(jobs, n, after) {
 
 // A person's summary as plain text, for their monthly note
 const noteText = (p) => [p.headline, p.summary,
+  p.productivity && p.productivity.rating ? `Productivity: ${(PROD[p.productivity.rating] || PROD.unclear)[0]}. ${p.productivity.summary || ""}`.trim() : "",
   ...[["Went well", p.strengths], ["To look at", p.watch], ["To raise", p.talk]]
     .filter(([, a]) => Array.isArray(a) && a.length).map(([l, a]) => `${l}:\n${a.map((s) => "• " + s).join("\n")}`)]
   .filter(Boolean).join("\n\n");
@@ -785,6 +824,12 @@ export async function renderTeamReport(body, c) {
   /* --- AI summary --- */
   const aiList = (a) => (Array.isArray(a) && a.length ? `<ul>${a.map((s) => `<li>${esc(s)}</li>`).join("")}</ul>` : "");
   const aiBox = (cls, label, a) => { const l = aiList(a); return l ? `<div class="${cls}"><b>${label}</b>${l}</div>` : ""; };
+  const prodHtml = (pr) => {
+    if (!pr || !pr.rating) return "";
+    const [l, cl] = PROD[pr.rating] || PROD.unclear;
+    return `<div class="seo-rp-prod is-${cl}"><div class="seo-rp-prodh"><span>Productivity</span><b>${esc(l)}</b></div>
+      ${pr.summary ? `<p>${esc(pr.summary)}</p>` : ""}${aiList(pr.evidence)}</div>`;
+  };
 
   function aiCardHtml() {
     const list = shownPeople();
@@ -822,6 +867,7 @@ export async function renderTeamReport(body, c) {
     return `<div class="seo-card seo-rp-ai">${head}${stale}
       ${T.headline ? `<p class="seo-rp-aihead">${esc(T.headline)}</p>` : ""}
       ${T.summary ? `<p class="seo-rp-aip">${esc(T.summary)}</p>` : ""}
+      ${prodHtml(T.productivity)}
       <div class="seo-rp-aigrid">${aiBox("is-good", "Working well", T.working)}${aiBox("is-watch", "To look at", T.watch)}${aiBox("is-tip", "Try this", T.suggestions)}</div>
       ${done}${prog}${err}
       <p class="seo-note" style="margin:8px 0 0">Written by AI from the numbers below. Check it against the cards before you act on it.</p></div>`;
@@ -837,6 +883,7 @@ export async function renderTeamReport(body, c) {
       <div class="seo-rp-aiph"><span class="seo-rp-aitag">✨ AI summary</span><b>${esc(P.headline || "")}</b></div>
       ${P.summary ? `<p class="seo-rp-aip">${esc(P.summary)}</p>` : ""}
       ${P.trend ? `<p class="seo-note" style="margin:0 0 6px">${esc(P.trend)}</p>` : ""}
+      ${prodHtml(P.productivity)}
       <div class="seo-rp-aigrid">${aiBox("is-good", "Went well", P.strengths)}${aiBox("is-watch", "To look at", P.watch)}${aiBox("is-tip", "To raise in a one-to-one", P.talk)}</div>
       <div class="seo-w-acts"><button class="seo-btn" type="button" data-rp-aiuse="${esc(x.key)}">Use as my note</button>${again("↻ Write again")}</div></div>`;
   }
@@ -1107,6 +1154,16 @@ const CSS = `
 .seo-rp-aierr{margin:8px 0 0;color:#b91c1c;font-size:13px}
 .seo-rp-aibar{flex-wrap:wrap;gap:8px;margin:0 0 6px}
 .seo-rp-aiwho{max-width:280px;min-width:0}
+.seo-rp-prod{margin:6px 0 8px;padding:10px 12px;border:1px solid var(--border,#e5e7eb);border-left-width:4px;border-radius:10px;background:#fff;font-size:13px}
+.seo-rp-prod p{margin:4px 0;line-height:1.5}
+.seo-rp-prod ul{margin:4px 0 0;padding-left:18px;line-height:1.5;color:var(--text-muted,#4b5563)}
+.seo-rp-prodh{display:flex;align-items:center;gap:8px}
+.seo-rp-prodh span{font-size:12px;font-weight:600;color:var(--text-muted,#6b7280)}
+.seo-rp-prodh b{padding:1px 10px;border-radius:999px;font-size:12px}
+.seo-rp-prod.is-good{border-left-color:#16a34a}.seo-rp-prod.is-good b{background:#dcfce7;color:#166534}
+.seo-rp-prod.is-ok{border-left-color:#0ea5e9}.seo-rp-prod.is-ok b{background:#e0f2fe;color:#075985}
+.seo-rp-prod.is-low{border-left-color:#d97706}.seo-rp-prod.is-low b{background:#fef3c7;color:#92400e}
+.seo-rp-prod.is-na{border-left-color:#94a3b8}.seo-rp-prod.is-na b{background:#f1f5f9;color:#475569}
 @media (max-width:640px){.seo-rp-aiwho{max-width:none;flex:1 1 100%}.seo-rp-aibar .seo-btn{flex:1 1 auto}}
 .seo-rp-aiprog{display:flex;align-items:center;gap:8px;margin-top:8px;font-size:13px;color:#4338ca}
 .seo-rp-spin{display:inline-block;width:12px;height:12px;border:2px solid currentColor;border-right-color:transparent;border-radius:50%;animation:seoRpSpin .8s linear infinite}
