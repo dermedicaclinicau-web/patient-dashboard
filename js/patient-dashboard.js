@@ -50,6 +50,8 @@ import { openPasteNotes } from "./paste-notes.js";
 import { loadTagLib, tagChipsHtml, openTagPicker } from "./patient-tags.js";
 import { openSspBuilder } from "./ssp-edit.js";
 import { mountPatientInterests } from "./patient-interests.js";
+import { photosSectionHtml, mountPatientPhotos, openPhoto, resultText } from "./patient-photos.js";
+import { photosForPatient, canSeePhotos } from "./patient-photos-api.js";
 /* ===================== Config ===================== */
 
 const DOC_ACTIONS = [
@@ -132,6 +134,7 @@ const PA_BADGES = {
   cons: { short: "Cons Record", full: "Consent record" },
   rx: { short: "Rx", full: "Prescription" },
   summary: { short: "Summary", full: "Summary" },
+  photo: { short: "Photos", full: "Photo" },
 };
 // "No Tx Record" warning on injectables visits from this date (YYYY-MM-DD). Visits before the portal had
 // treatment records aren't checked. Set in Firestore: ui_settings/records → txCheckFrom ("" turns the warning off).
@@ -239,6 +242,8 @@ export async function mountPatientDashboard(container, patientId, { staff, onBac
   let planView = null;         // the Treatment Plan overview
   let planSources = null;      // consultations already in the master plan ([] = no plan yet, null = not known)
   let recordsView = null;      // Treatment Records + Consent Records
+  let photosView = null;       // Photos (before and after)
+  let pastPhotos = new Map();  // photo id -> photo, for the Photos badges in Past appointments
   let interestsView = null;    // Treatment Interested In (quotes from billing sheets, and added by hand)
   let reminderCount = 0;       // for the chips on the collapsed Pre-Consultation header
   let allergies = null;        // { known, items } from Clinical History; null until read
@@ -347,6 +352,14 @@ export async function mountPatientDashboard(container, patientId, { staff, onBac
     if (tpEdit) { showSoapPanel(tpEdit.dataset.rid); return; }   // the notes, with the plan card
     const mpApply = t.closest("[data-action='mp-apply']");
     if (mpApply) { applyFromRecord(transcriptRecords.find((r) => r.id === mpApply.dataset.rid)); return; }
+    const phBtn = t.closest("[data-pa-photo]");
+    if (phBtn) {
+      const menu = phBtn.closest(".pa-bdg-menu");
+      if (menu) menu.open = false;
+      const p = pastPhotos.get(phBtn.dataset.paPhoto);
+      if (p) openPhoto(p, { onChange: () => { loadPastForms(); if (photosView) photosView.reload(); } });
+      return;
+    }
     const sumBtn = t.closest("[data-pa-summary]");
     if (sumBtn) {
       const menu = sumBtn.closest(".pa-bdg-menu");
@@ -472,6 +485,8 @@ export async function mountPatientDashboard(container, patientId, { staff, onBac
     ${clinicalHistorySectionHtml()}
 
     ${treatmentPlansSectionHtml()}
+
+    ${photosSectionHtml()}
     
     ${skincareSectionHtml()}
     
@@ -654,6 +669,7 @@ export async function mountPatientDashboard(container, patientId, { staff, onBac
     tasksView = mountPatientTasks(root, patient);
     mountBillingRx(root, patient);
     interestsView = mountPatientInterests(root, patient, staff);
+    photosView = mountPatientPhotos(root, patient, { onChange: () => loadPastForms() });
   };
   whenIdle(mountRest);
   // A form saved for this patient in another tab: refresh what it affects
@@ -769,6 +785,7 @@ export async function mountPatientDashboard(container, patientId, { staff, onBac
       tasksView ? tasksView.reload() : null,
       recordsView ? recordsView.reload() : null,
       interestsView ? interestsView.reload() : null,
+      photosView ? photosView.reload() : null,
     ]);
     if (btn.isConnected) {
       btn.disabled = false;
@@ -840,10 +857,11 @@ export async function mountPatientDashboard(container, patientId, { staff, onBac
   }
 
   async function loadPastForms() {
-    const [recs, subs, scripts] = await Promise.allSettled([
+    const [recs, subs, scripts, photos] = await Promise.allSettled([
       fetchPatientRecords(patient),                                      // Treatment + Consent Records (old and portal)
       listSubmissionsForPatient([patient.id, ...patientIds(patient)]),   // other portal forms (Rx, Summary)
       fetchBillingAndRx(patient),                                        // Prescription + Injectable Prescription Records
+      canSeePhotos().then((ok) => (ok ? photosForPatient([patient.id, ...patientIds(patient)]) : [])),   // before-and-after photos
     ]);
     if (!root.isConnected) return;
 
@@ -887,6 +905,16 @@ export async function mountPatientDashboard(container, patientId, { staff, onBac
       });
     } else {
       console.warn("Record badges: prescriptions failed:", scripts.reason);
+    }
+    // Photos: a badge on the treatment day
+    pastPhotos = new Map();
+    if (photos.status === "fulfilled") {
+      photos.value.forEach((p) => {
+        pastPhotos.set(p.id, p);
+        list.push({ dateKey: p.apptDate, kind: "photo", photoId: p.id, label: `${p.treatment} · ${resultText(p)}` });
+      });
+    } else {
+      console.warn("Record badges: photos failed:", photos.reason);
     }
     await loadTxCheckFrom(); // already read by now (it started with the page); this just makes sure
     if (!root.isConnected) return;
@@ -1670,6 +1698,9 @@ function paAgo(d) {
 // A badge (or a line in its menu): summaries open the notes panel, records open their form or file
 function paRecHtml(r, cls, text) {
   const title = escapeHtml(r.label || "");
+  if (r.photoId) {
+    return `<button type="button" class="${cls}" data-pa-photo="${escapeHtml(r.photoId)}" title="${title}">${text}</button>`;
+  }
   if (r.summaryId) {
     return `<button type="button" class="${cls}" data-pa-summary="${escapeHtml(r.summaryId)}" title="${title}">${text}</button>`;
   }

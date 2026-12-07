@@ -1,0 +1,564 @@
+// Patient photos (before and after): the details window (who, which treatment, when), the photo window,
+// a set of photos, and the Photos gallery on the patient's page.
+import { fetchDayAppointments } from "./appointments.js";
+import { getPatient, patientIds } from "./patients.js";
+import { searchPatients, warmPatients } from "./patient-list.js";
+import { bankFolders } from "./image-bank-api.js";
+import {
+  photoThumb, photoFull, photoUpdate, photoTrash, photoUpload, photoError, photosForPatient, canSeePhotos,
+} from "./patient-photos-api.js";
+import { showToast, toDateKey, parseDateKey, formatMobile, formatDobLong } from "./utils.js";
+
+const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) =>
+  ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+const ic = (p, cls = "") => `<svg${cls ? ` class="${cls}"` : ""} viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${p}</svg>`;
+const CAM = ic('<path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"/><circle cx="12" cy="13" r="4"/>');
+const CHEV = ic('<polyline points="6 9 12 15 18 9"/>', "sum-chev");
+const plural = (n, w) => `${n} ${w}${n === 1 ? "" : "s"}`;
+
+/* ---------- How long ---------- */
+
+const daysBetween = (a, b) => {
+  const x = parseDateKey(a);
+  const y = parseDateKey(b);
+  return x && y ? Math.round((y - x) / 864e5) : null;
+};
+// "3 Mar 2027"
+export function dayText(k) {
+  const d = parseDateKey(k);
+  return d ? d.toLocaleDateString("en-AU", { day: "numeric", month: "short", year: "numeric" }) : "";
+}
+// 5 → "5 days", 21 → "3 weeks", 75 → "2 months", 800 → "2 years"
+export function spanText(days) {
+  const n = Math.abs(days);
+  const u = (v, w) => `${v} ${w}${v === 1 ? "" : "s"}`;
+  if (n < 14) return u(n, "day");
+  if (n < 70) return u(Math.round(n / 7), "week");
+  if (n < 730) return u(Math.round(n / 30.44), "month");
+  return u(Math.round(n / 365.25), "year");
+}
+// "6 weeks after treatment", "Day of treatment"
+export function resultText(p) {
+  const d = daysBetween(p.apptDate, p.takenDate);
+  if (d === null) return "";
+  if (d === 0) return "Day of treatment";
+  return `${spanText(d)} ${d > 0 ? "after" : "before"} treatment`;
+}
+// "4 months ago"
+export function agoText(k) {
+  const d = daysBetween(k, toDateKey());
+  if (d === null) return "";
+  return d <= 0 ? "today" : `${spanText(d)} ago`;
+}
+// The short line on an Image Bank tile: "Tx 3 Mar 2027 · 6 weeks after"
+export function photoWhen(p) {
+  const d = daysBetween(p.apptDate, p.takenDate);
+  return `Tx ${dayText(p.apptDate)}${d ? ` · ${spanText(d)} ${d > 0 ? "after" : "before"}` : ""}`;
+}
+
+/* ---------- Thumbnails ---------- */
+
+function tileHtml(p) {
+  return `<button type="button" class="ph-tile" data-ph-open="${esc(p.id)}" title="${esc(`${p.treatment} · ${resultText(p)}`)}">
+    <span class="ph-img" data-ph-th="${esc(p.id)}">${CAM}</span>
+    <span class="ph-t"><b>${esc(p.treatment)}</b><small>${esc(resultText(p))}</small></span>
+    ${p.marketingOk ? '<em class="ph-mkt">Marketing OK</em>' : ""}</button>`;
+}
+// Loads the small pictures as they come on screen (a closed section loads nothing)
+function watchThumbs(scope, list) {
+  const els = scope.querySelectorAll("[data-ph-th]:not(.is-loaded)");
+  const go = (el) => {
+    const p = list.find((x) => x.id === el.dataset.phTh);
+    if (!p) return;
+    el.classList.add("is-loaded");
+    photoThumb(p).then((u) => { if (el.isConnected) el.innerHTML = `<img src="${esc(u)}" alt="" />`; }).catch(() => { /* keep the icon */ });
+  };
+  if (!("IntersectionObserver" in window)) { els.forEach(go); return; }
+  const io = new IntersectionObserver((es) => es.forEach((e) => {
+    if (!e.isIntersecting) return;
+    io.unobserve(e.target);
+    go(e.target);
+  }), { rootMargin: "200px" });
+  els.forEach((el) => io.observe(el));
+}
+
+/* ---------- Who, which treatment, when ---------- */
+
+// file: a new photo (shown as a preview). photo: one being changed. last: the answers for the previous photo in this upload.
+// patient: { id, name, pttId } to start with (the patient's page). folders: [{ id, label }] to choose from (the patient's page).
+// Resolves with { patient: { id, name, pttId }, apptDate, takenDate, treatment, marketingOk, folderId (only with folders) },
+// or null if cancelled.
+export function photoDetailsDialog({ file = null, photo = null, last = null, count = "", patient = null, folders = null, folderId = "" } = {}) {
+  return new Promise((resolve) => {
+    const today = toDateKey();
+    const was = photo || last || {};
+    let pick = photo ? { id: photo.patientId, name: photo.patientName, pttId: photo.pttId }
+      : last && last.patient ? { ...last.patient } : patient ? { ...patient } : null;
+    let day = [];        // that day's bookings: [{ pid, name, time, staff, services }]
+    let found = [];      // search results
+    let seq = 0;
+    let timer = 0;
+    let out = null;
+    let preview = "";
+    const fl = Array.isArray(folders) ? folders : null;
+    const curFolder = (last && last.folderId) || folderId || (fl && fl[0] ? fl[0].id : "");
+    const dlg = document.createElement("dialog");
+    dlg.className = "lh-dialog pp-dlg";
+    dlg.innerHTML = `
+      <form class="lh-form" novalidate>
+        <div class="lh-dialog-head"><h3>${photo ? "Photo details" : "Who is this photo for?"}</h3>${count ? `<p>${esc(count)}</p>` : ""}</div>
+        <div class="pp-grid">
+          <div class="pp-prev" data-role="pic"><div class="skeleton" style="height:180px;width:100%"></div></div>
+          <div class="pp-fields">
+            <label class="lh-field"><span class="lh-label">Treatment date (the appointment)</span>
+              <input type="date" name="apptDate" max="${today}" value="${esc(was.apptDate || today)}" /></label>
+            <div class="lh-field"><span class="lh-label">Patient</span>
+              <div class="pp-chosen" data-role="chosen"></div>
+              <div data-role="day"></div>
+              <details class="pp-other" data-role="other"><summary>Not on that day's list? Search all patients</summary>
+                <input class="fe-input pp-q" type="search" data-role="q" placeholder="Search by name or mobile" autocomplete="off" />
+                <div data-role="res"></div></details>
+            </div>
+            <label class="lh-field"><span class="lh-label">Treatment</span>
+              <input name="treatment" list="pp-tx" maxlength="120" value="${esc(was.treatment || "")}" placeholder="Type, or choose from the list" />
+              <datalist id="pp-tx"></datalist></label>
+            <label class="lh-field"><span class="lh-label">Photo taken</span>
+              <input type="date" name="takenDate" max="${today}" value="${esc(was.takenDate || today)}" />
+              <small class="muted">For a before-and-after, the day the after photo was taken.</small></label>
+            <p class="pp-result" data-role="result"></p>
+            <label class="pp-mkt"><input type="checkbox" name="mkt"${photo && photo.marketingOk ? " checked" : ""} />
+              <span>The patient has agreed in writing to this photo being used in marketing</span></label>
+            ${fl && fl.length > 1 ? `<label class="lh-field"><span class="lh-label">Image Bank folder</span>
+              <select class="fb-select" name="folder">${fl.map((x) =>
+                `<option value="${esc(x.id)}"${x.id === curFolder ? " selected" : ""}>${esc(x.label)}</option>`).join("")}</select></label>` : ""}
+          </div>
+        </div>
+        <p class="lh-error" role="alert" hidden></p>
+        <div class="lh-actions">
+          <button type="button" class="lh-btn is-quiet" data-act="cancel">${count ? "Stop adding" : "Cancel"}</button>
+          <button type="submit" class="lh-btn is-primary">${photo ? "Save" : "Add photo"}</button>
+        </div>
+      </form>`;
+    document.body.appendChild(dlg);
+    const form = dlg.querySelector("form");
+    const f = form.elements;
+    const err = dlg.querySelector(".lh-error");
+    const okBtn = dlg.querySelector('[type="submit"]');
+    const fail = (t) => { err.textContent = t; err.hidden = false; };
+    const isPick = (x) => !!pick && [pick.apptPid, pick.id, pick.pttId].filter(Boolean).includes(x.pid);
+
+    function drawChosen() {
+      dlg.querySelector('[data-role="chosen"]').innerHTML = pick
+        ? `<span class="pp-chip">${esc(pick.name)}${pick.pttId ? ` <small>${esc(pick.pttId)}</small>` : ""}</span>`
+        : '<span class="muted">Choose from that day\'s bookings, or search below.</span>';
+    }
+    function drawDay() {
+      const box = dlg.querySelector('[data-role="day"]');
+      if (!day.length) { box.innerHTML = '<p class="muted pp-none">No bookings with a patient on that day.</p>'; return; }
+      box.innerHTML = `<div class="pp-list" role="radiogroup" aria-label="Patients booked that day">${day.map((x) => {
+        const on = isPick(x);
+        return `<button type="button" role="radio" aria-checked="${on}" class="pp-pt${on ? " is-on" : ""}" data-pt="${esc(x.pid)}">
+          <b>${esc(x.name)}</b><small>${esc([x.time, x.services.join(", "), x.staff].filter(Boolean).join(" · "))}</small></button>`;
+      }).join("")}</div>`;
+    }
+    function fillTx() {
+      const mine = (day.find(isPick) || {}).services || [];
+      const all = [...new Set([...mine, ...day.flatMap((x) => x.services)])];
+      dlg.querySelector("#pp-tx").innerHTML = all.map((s) => `<option value="${esc(s)}"></option>`).join("");
+      if (!f.treatment.value.trim() && mine.length === 1) f.treatment.value = mine[0];
+    }
+    function showResult() {
+      const r = resultText({ apptDate: f.apptDate.value, takenDate: f.takenDate.value || today });
+      dlg.querySelector('[data-role="result"]').textContent = r ? `Photo from ${r.charAt(0).toLowerCase()}${r.slice(1)}.` : "";
+    }
+    async function loadDay() {
+      const k = f.apptDate.value;
+      const box = dlg.querySelector('[data-role="day"]');
+      day = [];
+      if (!parseDateKey(k)) { box.innerHTML = ""; return; }
+      box.innerHTML = '<p class="muted pp-none">Loading that day\'s bookings…</p>';
+      try {
+        const data = await fetchDayAppointments(k);
+        if (f.apptDate.value !== k || !dlg.isConnected) return;
+        const by = new Map();
+        [...(data.appointments || [])].sort((a, b) => (a.sortMinutes || 0) - (b.sortMinutes || 0)).forEach((a) => {
+          const pid = String(a.patientId || "").trim();
+          if (!pid) return;
+          const x = by.get(pid) || { pid, name: a.patientName || "Patient", time: a.time || "", staff: a.staff || "", services: [] };
+          (a.services || []).forEach((s) => { if (s && !x.services.includes(s)) x.services.push(s); });
+          by.set(pid, x);
+        });
+        day = [...by.values()];
+        drawDay();
+        fillTx();
+      } catch (ex) {
+        console.warn("Day's bookings not loaded:", ex);
+        if (dlg.isConnected) box.innerHTML = '<p class="muted pp-none">That day\'s bookings couldn\'t be loaded. Search for the patient instead.</p>';
+      }
+    }
+    function drawResults(msg) {
+      const box = dlg.querySelector('[data-role="res"]');
+      box.innerHTML = msg ? `<p class="muted pp-none">${esc(msg)}</p>` : `<div class="pp-list">${found.map((p, i) => `
+        <button type="button" class="pp-pt" data-found="${i}"><b>${esc(p.name)}</b>
+          <small>${esc([formatDobLong(p.dobKey), p.mobile && formatMobile(p.mobile), p.pttId].filter(Boolean).join(" · "))}</small></button>`).join("")}</div>`;
+    }
+
+    f.apptDate.addEventListener("change", () => { showResult(); loadDay(); });
+    f.takenDate.addEventListener("input", showResult);
+    dlg.querySelector('[data-role="other"]').addEventListener("toggle", (e) => {
+      if (!e.target.open) return;
+      warmPatients();   // the list loads while they start typing
+      dlg.querySelector('[data-role="q"]').focus();
+    });
+    dlg.addEventListener("input", (e) => {
+      if (e.target.dataset.role !== "q") return;
+      clearTimeout(timer);
+      const v = e.target.value;
+      if (v.trim().length < 2) { found = []; drawResults(""); return; }
+      timer = setTimeout(async () => {
+        const my = ++seq;
+        drawResults("Searching…");
+        try {
+          const r = await searchPatients(v, 8);
+          if (my !== seq || !dlg.isConnected) return;
+          found = r;
+          drawResults(r.length ? "" : "No patients match. Check the spelling.");
+        } catch (ex) {
+          if (my !== seq) return;
+          console.warn("Patient search failed:", ex);
+          drawResults("Couldn't search. Try again.");
+        }
+      }, 250);
+    });
+    dlg.addEventListener("keydown", (e) => {
+      if (e.key === "Enter" && e.target.dataset && e.target.dataset.role === "q") e.preventDefault();   // Enter doesn't save the form
+    });
+    dlg.addEventListener("click", (e) => {
+      const pt = e.target.closest("[data-pt]");
+      if (pt) {
+        const x = day.find((d) => d.pid === pt.dataset.pt);
+        if (!x) return;
+        pick = { apptPid: x.pid, id: "", name: x.name, pttId: "" };
+        err.hidden = true;
+        drawChosen();
+        drawDay();
+        fillTx();
+        return;
+      }
+      const fd = e.target.closest("[data-found]");
+      if (fd) {
+        const p = found[Number(fd.dataset.found)];
+        if (!p) return;
+        pick = { id: p.id, name: p.name, pttId: p.pttId || "" };
+        err.hidden = true;
+        found = [];
+        dlg.querySelector('[data-role="q"]').value = "";
+        drawResults("");
+        dlg.querySelector('[data-role="other"]').open = false;
+        drawChosen();
+        drawDay();
+        fillTx();
+        return;
+      }
+      if (e.target.closest('[data-act="cancel"]')) dlg.close();
+    });
+    form.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      err.hidden = true;
+      const apptDate = f.apptDate.value;
+      const takenDate = f.takenDate.value || today;
+      const treatment = f.treatment.value.replace(/\s+/g, " ").trim();
+      if (!parseDateKey(apptDate)) { fail("Choose the treatment date."); return; }
+      if (apptDate > today || takenDate > today) { fail("Dates can't be in the future."); return; }
+      if (!pick) { fail("Choose the patient."); return; }
+      if (!treatment) { fail("Enter the treatment."); return; }
+      let pt = pick.id ? { id: pick.id, name: pick.name, pttId: pick.pttId || "" } : null;
+      if (!pt) {
+        // A booking's patient: find their patient record
+        okBtn.disabled = true;
+        try {
+          const p = await getPatient(pick.apptPid);
+          if (p) pt = { id: p.id, name: p.name || pick.name, pttId: p.pttId || "" };
+        } catch (ex) { console.warn("Patient lookup failed:", ex); }
+        okBtn.disabled = false;
+        if (!pt) { fail("That patient isn't in the patient list. Search for them under “Not on that day's list?”."); return; }
+      }
+      out = { patient: pt, apptDate, takenDate, treatment: treatment.slice(0, 120), marketingOk: f.mkt.checked };
+      if (fl) out.folderId = fl.length > 1 ? f.folder.value : curFolder;
+      dlg.close();
+    });
+
+    const picEl = dlg.querySelector('[data-role="pic"]');
+    if (file) {
+      preview = URL.createObjectURL(file);
+      picEl.innerHTML = `<img src="${preview}" alt="" />`;
+    } else if (photo) {
+      photoThumb(photo).then((u) => { if (dlg.isConnected) picEl.innerHTML = `<img src="${esc(u)}" alt="" />`; })
+        .catch(() => { if (dlg.isConnected) picEl.innerHTML = ""; });
+    }
+    dlg.addEventListener("close", () => { clearTimeout(timer); if (preview) URL.revokeObjectURL(preview); dlg.remove(); resolve(out); });
+    dlg.showModal();
+    drawChosen();
+    showResult();
+    loadDay();
+  });
+}
+
+/* ---------- One photo ---------- */
+
+// The photo, its details, and Edit, Open patient and Delete. onChange: after any change.
+export function openPhoto(p, { onChange = () => {} } = {}) {
+  const dlg = document.createElement("dialog");
+  dlg.className = "lh-dialog ib-preview pp-view";
+  const stamp = (t) => (t ? new Date(t).toLocaleString("en-AU", { day: "numeric", month: "short", year: "numeric", hour: "numeric", minute: "2-digit" }) : "");
+  function draw() {
+    dlg.innerHTML = `
+      <div class="ib-prev-head"><strong>${esc(p.patientName)} · ${esc(p.treatment)}</strong>
+        <div class="ib-prev-acts">
+          <a class="lh-btn" href="#/patient/${encodeURIComponent(p.patientId)}" target="_blank" rel="noopener">Open patient</a>
+          <button type="button" class="lh-btn" data-act="edit">Edit details</button>
+          <button type="button" class="lh-btn is-quiet" data-act="close">Close</button>
+        </div></div>
+      <div class="pp-view-body">
+        <div class="ib-prev-body" data-role="pic"><div class="skeleton" style="height:320px;width:100%;border-radius:10px"></div></div>
+        <dl class="ib-info-dl pp-dl">
+          <dt>Patient</dt><dd>${esc(p.patientName)}${p.pttId ? ` <small class="muted">${esc(p.pttId)}</small>` : ""}</dd>
+          <dt>Treatment</dt><dd>${esc(p.treatment)}</dd>
+          <dt>Treatment date</dt><dd>${esc(dayText(p.apptDate))} <small class="muted">${esc(agoText(p.apptDate))}</small></dd>
+          <dt>Photo taken</dt><dd>${esc(dayText(p.takenDate))} <small class="muted">${esc(resultText(p))}</small></dd>
+          <dt>Marketing</dt><dd>${p.marketingOk
+            ? `Patient agreed${p.marketingBy ? ` (recorded by ${esc(p.marketingBy)}${p.marketingAt ? `, ${esc(stamp(p.marketingAt))}` : ""})` : ""}`
+            : "Not agreed: clinical record only"}</dd>
+          <dt>Added</dt><dd>${esc([stamp(p.created), p.createdBy && `by ${p.createdBy}`].filter(Boolean).join(" "))}</dd>
+          ${p.log.length > 1 ? `<dt>Changes</dt><dd>${p.log.slice(1).slice(-5).reverse().map((l) =>
+            `<div class="pp-log">${esc(l.what)} <small class="muted">${esc([stamp(l.at), l.by].filter(Boolean).join(" · "))}</small></div>`).join("")}</dd>` : ""}
+        </dl>
+      </div>
+      <div class="pp-view-foot"><button type="button" class="ff-btn is-danger" data-act="delete">Delete photo</button></div>`;
+    photoFull(p)
+      .then((src) => { const el = dlg.querySelector('[data-role="pic"]'); if (el) el.innerHTML = `<img src="${esc(src)}" alt="" />`; })
+      .catch((ex) => { const el = dlg.querySelector('[data-role="pic"]'); if (el) el.innerHTML = `<p class="ib-empty is-error">${esc(photoError(ex))}</p>`; });
+  }
+  dlg.addEventListener("click", async (e) => {
+    if (e.target === dlg) { dlg.close(); return; }
+    if (e.target.closest("a[href]")) return;
+    const b = e.target.closest("[data-act]");
+    if (!b) return;
+    if (b.dataset.act === "close") { dlg.close(); return; }
+    if (b.dataset.act === "edit") {
+      const r = await photoDetailsDialog({ photo: p });
+      if (!r) return;
+      try {
+        await photoUpdate(p, {
+          patientId: r.patient.id, patientName: r.patient.name, pttId: r.patient.pttId,
+          apptDate: r.apptDate, takenDate: r.takenDate, treatment: r.treatment, marketingOk: r.marketingOk,
+        }, "Details changed");
+        if (dlg.isConnected) draw();
+        showToast("Photo details saved");
+        onChange();
+      } catch (ex) { showToast(photoError(ex)); }
+      return;
+    }
+    if (b.dataset.act === "delete") {
+      const why = await reasonDialog(`Delete this photo of ${p.patientName}?`);
+      if (!why) return;
+      try {
+        await photoTrash(p, why);
+        showToast("Photo deleted");
+        dlg.close();
+        onChange();
+      } catch (ex) { showToast(photoError(ex)); }
+    }
+  });
+  dlg.addEventListener("close", () => dlg.remove());
+  document.body.appendChild(dlg);
+  draw();
+  dlg.showModal();
+}
+
+// Several photos (e.g. from the calendar): a grid; tap one to open it. One photo opens straight away.
+export function openPhotoSet(list, { title = "Photos", onChange = () => {} } = {}) {
+  if (!list || !list.length) return;
+  if (list.length === 1) { openPhoto(list[0], { onChange }); return; }
+  const dlg = document.createElement("dialog");
+  dlg.className = "lh-dialog ib-preview ph-set";
+  dlg.innerHTML = `
+    <div class="ib-prev-head"><strong>${esc(title)}</strong>
+      <div class="ib-prev-acts"><button type="button" class="lh-btn is-quiet" data-act="close">Close</button></div></div>
+    <div class="ph-grid">${list.map(tileHtml).join("")}</div>`;
+  dlg.addEventListener("click", (e) => {
+    if (e.target === dlg || e.target.closest('[data-act="close"]')) { dlg.close(); return; }
+    const o = e.target.closest("[data-ph-open]");
+    if (!o) return;
+    const p = list.find((x) => x.id === o.dataset.phOpen);
+    if (p) openPhoto(p, { onChange: () => { dlg.close(); onChange(); } });
+  });
+  dlg.addEventListener("close", () => dlg.remove());
+  document.body.appendChild(dlg);
+  dlg.showModal();
+  watchThumbs(dlg, list);
+}
+
+// Why a photo is being deleted (kept in its log)
+function reasonDialog(title) {
+  return new Promise((resolve) => {
+    let out = null;
+    const dlg = document.createElement("dialog");
+    dlg.className = "lh-dialog fe-confirm";
+    dlg.innerHTML = `
+      <form class="lh-form" novalidate>
+        <div class="lh-dialog-head"><h3>${esc(title)}</h3>
+          <p>It's hidden from everyone, not removed. Who deleted it, when and why are kept.</p></div>
+        <label class="lh-field"><span class="lh-label">Reason</span>
+          <input maxlength="300" placeholder="e.g. Wrong patient, or a duplicate" /></label>
+        <p class="lh-error" role="alert" hidden></p>
+        <div class="lh-actions">
+          <button type="button" class="lh-btn is-quiet" data-act="cancel">Cancel</button>
+          <button type="submit" class="lh-btn is-primary">Delete photo</button>
+        </div>
+      </form>`;
+    const input = dlg.querySelector("input");
+    const err = dlg.querySelector(".lh-error");
+    dlg.querySelector('[data-act="cancel"]').addEventListener("click", () => dlg.close());
+    dlg.querySelector("form").addEventListener("submit", (e) => {
+      e.preventDefault();
+      const v = input.value.trim();
+      if (v.length < 3) { err.textContent = "Give a short reason."; err.hidden = false; return; }
+      out = v;
+      dlg.close();
+    });
+    dlg.addEventListener("close", () => { dlg.remove(); resolve(out); });
+    document.body.appendChild(dlg);
+    dlg.showModal();
+    input.focus();
+  });
+}
+
+/* ---------- The patient's page: Photos ---------- */
+
+// Patient photos folders, with where they sit in the Image Bank: [{ id, label }]
+export async function photoFolders() {
+  const tree = await bankFolders();
+  const byId = new Map(tree.map((f) => [f.id, f]));
+  const label = (f) => {
+    const names = [];
+    for (let x = f, g = 0; x && g++ < 30; x = byId.get(x.parentId)) names.unshift(x.name);
+    return names.join(" › ");
+  };
+  return tree.filter((f) => f.photos).map((f) => ({ id: f.id, label: label(f) }));
+}
+
+function pickFiles(cb) {
+  const inp = document.createElement("input");
+  inp.type = "file";
+  inp.accept = "image/jpeg,image/png,image/webp";
+  inp.multiple = true;
+  inp.hidden = true;
+  inp.addEventListener("change", () => { const files = [...inp.files]; inp.remove(); if (files.length) cb(files); });
+  inp.addEventListener("cancel", () => inp.remove());
+  document.body.appendChild(inp);
+  inp.click();
+}
+
+export function photosSectionHtml() {
+  return `
+    <details class="section-card ph-card" data-key="photos">
+      <summary>
+        <span class="pc-head">${CHEV}<span class="ph-head-ic">${CAM}</span><span class="pc-title">Photos</span><span class="hint ph-count">…</span></span>
+        <button type="button" class="ph-add" data-ph="add">+ Add photos</button>
+      </summary>
+      <div class="section-body ph-body"><div class="skeleton sm"></div></div>
+    </details>`;
+}
+
+// The gallery: grouped by treatment date, newest first, with a chip for each treatment. Staff without
+// clinical access don't see the section at all. onChange: after a photo is added, changed or deleted.
+export function mountPatientPhotos(root, patient, { onChange = () => {} } = {}) {
+  const card = root.querySelector('details[data-key="photos"]');
+  if (!card) return { reload: () => {} };
+  const body = card.querySelector(".ph-body");
+  const hint = card.querySelector(".ph-count");
+  const me = { id: patient.id, name: patient.name, pttId: patient.pttId || "" };
+  let list = [];
+  let tx = "";   // the treatment chip that's on ("" = all)
+  let tok = 0;
+  const changed = () => { load(true); onChange(); };
+
+  async function load(force = false) {
+    const t = ++tok;
+    if (!(await canSeePhotos())) { card.remove(); return; }
+    try {
+      const l = await photosForPatient([patient.id, ...patientIds(patient)], { force });
+      if (t !== tok || !card.isConnected) return;
+      list = l;
+      draw();
+    } catch (err) {
+      if (t !== tok || !card.isConnected) return;
+      console.error("Patient photos failed:", err);
+      hint.textContent = "—";
+      body.innerHTML = `<p class="empty-note error">${esc(photoError(err))}</p>`;
+    }
+  }
+
+  function draw() {
+    hint.textContent = list.length ? plural(list.length, "photo") : "None yet";
+    card.classList.toggle("is-empty", !list.length);
+    if (!list.length) {
+      body.innerHTML = '<p class="empty-note">No photos for this patient yet. Use <b>+ Add photos</b>, or add them in a patient photos folder in the Image Bank.</p>';
+      return;
+    }
+    const counts = new Map();
+    list.forEach((p) => counts.set(p.treatment, (counts.get(p.treatment) || 0) + 1));
+    if (tx && !counts.has(tx)) tx = "";
+    const chips = counts.size > 1 ? `<div class="ph-chips">
+      <button type="button" class="ph-chip${tx ? "" : " is-on"}" data-tx="">All <em>${list.length}</em></button>
+      ${[...counts].sort((a, b) => b[1] - a[1]).map(([t, n]) =>
+        `<button type="button" class="ph-chip${t === tx ? " is-on" : ""}" data-tx="${esc(t)}">${esc(t)} <em>${n}</em></button>`).join("")}</div>` : "";
+    const shown = tx ? list.filter((p) => p.treatment === tx) : list;
+    const groups = new Map();
+    shown.forEach((p) => { if (!groups.has(p.apptDate)) groups.set(p.apptDate, []); groups.get(p.apptDate).push(p); });
+    body.innerHTML = chips + [...groups.entries()].sort((a, b) => b[0].localeCompare(a[0])).map(([k, ps]) => `
+      <div class="ph-group">
+        <p class="ph-date"><b>${esc(dayText(k))}</b> · ${esc([...new Set(ps.map((p) => p.treatment))].join(", "))}
+          <span class="muted">· ${esc(agoText(k))}</span></p>
+        <div class="ph-grid">${ps.map(tileHtml).join("")}</div>
+      </div>`).join("");
+    watchThumbs(body, list);
+  }
+
+  async function addPhotos() {
+    let folders;
+    try { folders = await photoFolders(); } catch (err) { showToast(photoError(err)); return; }
+    if (!folders.length) {
+      showToast("First make a patient photos folder in the Image Bank: ⋯ on a folder → Make it a patient photos folder.");
+      return;
+    }
+    pickFiles(async (files) => {
+      let last = null;
+      let n = 0;
+      for (let i = 0; i < files.length; i++) {
+        const d = await photoDetailsDialog({ file: files[i], last, patient: me, folders,
+          count: files.length > 1 ? `Photo ${i + 1} of ${files.length}` : "" });
+        if (!d) break;
+        last = d;
+        showToast("Saving the photo…");
+        try { await photoUpload({ file: files[i], ...d }); n++; }
+        catch (err) { console.error("Patient photo upload failed:", err); showToast(photoError(err)); }
+      }
+      if (n) { showToast(n === 1 ? "Photo added" : `${n} photos added`); card.open = true; changed(); }
+    });
+  }
+
+  card.addEventListener("click", (e) => {
+    if (e.target.closest('[data-ph="add"]')) { e.preventDefault(); addPhotos(); return; }
+    const c = e.target.closest("[data-tx]");
+    if (c) { tx = c.dataset.tx; draw(); return; }
+    const o = e.target.closest("[data-ph-open]");
+    if (o) {
+      const p = list.find((x) => x.id === o.dataset.phOpen);
+      if (p) openPhoto(p, { onChange: changed });
+    }
+  });
+  load();
+  return { reload: () => load(true) };
+}

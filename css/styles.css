@@ -17290,3 +17290,47 @@ a.ib-usepop-i:hover,a.ib-usepop-i:focus-visible{background:#f0fdfa;outline:none}
 @media (max-width: 760px) {
   .pp-grid, .pp-view-body { grid-template-columns: 1fr; }
 }
+
+/* ===== Patient page → Photos ===== */
+.ph-head-ic { display: inline-grid; place-items: center; width: 30px; height: 30px; border-radius: 9px; background: #e0f2fe; color: #0369a1; }
+.ph-head-ic svg { width: 17px; height: 17px; }
+.ph-add { margin-left: auto; border: 1px solid #bae6fd; background: #f0f9ff; color: #0369a1; border-radius: 999px;
+  padding: 5px 12px; font: inherit; font-size: .84rem; font-weight: 600; cursor: pointer; }
+.ph-add:hover { background: #e0f2fe; }
+.ph-body { display: flex; flex-direction: column; gap: 16px; }
+.ph-chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.ph-chip { border: 1px solid #e2e8f0; background: #fff; border-radius: 999px; padding: 4px 11px; font: inherit; font-size: .84rem; cursor: pointer; color: #334155; }
+.ph-chip em { font-style: normal; color: #64748b; margin-left: 3px; }
+.ph-chip.is-on { background: #0369a1; border-color: #0369a1; color: #fff; }
+.ph-chip.is-on em { color: #e0f2fe; }
+.ph-date { margin: 0 0 8px; font-size: .88rem; color: #334155; }
+.ph-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: 12px; }
+.ph-tile { position: relative; display: flex; flex-direction: column; text-align: left; border: 1px solid #e2e8f0; border-radius: 12px;
+  background: #fff; padding: 0; overflow: hidden; cursor: pointer; font: inherit; color: inherit; }
+.ph-tile:hover { border-color: #93c5fd; box-shadow: 0 4px 14px rgba(15, 23, 42, .08); }
+.ph-img { aspect-ratio: 16 / 10; background: #f1f5f9; display: grid; place-items: center; color: #94a3b8; }
+.ph-img img { width: 100%; height: 100%; object-fit: contain; display: block; }
+.ph-img svg { width: 28px; height: 28px; }
+.ph-t { display: flex; flex-direction: column; gap: 1px; padding: 8px 10px; }
+.ph-t b { font-weight: 600; font-size: .88rem; }
+.ph-t small { color: #64748b; font-size: .8rem; }
+.ph-mkt { position: absolute; top: 8px; left: 8px; font-style: normal; font-size: .68rem; font-weight: 600; padding: 2px 7px;
+  border-radius: 999px; background: #16a34a; color: #fff; }
+.ph-set { width: min(940px, 96vw); }
+.ph-set .ph-grid { padding: 14px 18px 18px; }
+
+/* Past appointments and the calendar */
+.pa-bdg.is-photo { background: #e0f2fe; color: #0369a1; }
+.cb.cb-photo { background: #e0f2fe; color: #0369a1; cursor: pointer; }
+
+/* Consultation notes: photos from this visit */
+.sp-photos { margin: 0 0 12px; padding: 10px 12px; border: 1px solid #bae6fd; background: #f0f9ff; border-radius: 12px; }
+.sp-photos-h { display: flex; align-items: center; gap: 6px; margin: 0 0 8px; font-size: .86rem; font-weight: 600; color: #0369a1; }
+.sp-photos-h svg { width: 16px; height: 16px; }
+.sp-photos-h em { font-style: normal; font-weight: 400; color: #64748b; }
+.sp-photos-row { display: flex; gap: 8px; overflow-x: auto; padding-bottom: 2px; }
+.sp-ph { flex: none; width: 150px; display: flex; flex-direction: column; gap: 4px; padding: 0; border: 1px solid #e2e8f0; border-radius: 10px;
+  background: #fff; overflow: hidden; cursor: pointer; font: inherit; text-align: left; }
+.sp-ph-img { aspect-ratio: 16 / 10; background: #f1f5f9; display: block; }
+.sp-ph-img img { width: 100%; height: 100%; object-fit: contain; display: block; }
+.sp-ph small { padding: 0 8px 6px; font-size: .76rem; color: #334155; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

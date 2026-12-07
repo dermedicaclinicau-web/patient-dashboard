@@ -831,7 +831,7 @@ function createBank(host, { mode = "manage", canEdit = false, onPick = null } = 
     if (!name) return;
     try {
       const r = await bankMkdir(state.folderId, name);
-      if (!state.searching) { state.folders.push(r.folder); state.folders.sort(byName); render(); }
+      if (!state.searching) { state.folders.push({ ...r.folder, inPhotos: state.photos }); state.folders.sort(byName); render(); }
       showToast(`Folder “${r.folder.name}” created`);
     } catch (err) { showToast(bankError(err)); }
   }

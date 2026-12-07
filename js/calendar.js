@@ -15,6 +15,8 @@ import { openConcierge, loadConciergeDay } from "./concierge-panel.js";
 import { removeManualAppt } from "./manual-appts.js";
 import { openBillingSheets } from "./billing-sheets.js";
 import { openApptEdit, changeClass, changeTagsHtml } from "./appt-edit.js";
+import { photosOnDate, canSeePhotos } from "./patient-photos-api.js";
+import { openPhotoSet } from "./patient-photos.js";
 
 // Column order, left to right. Each entry matches any staff name that CONTAINS it as whole words
 // (capitals, dots and spaces don't matter): "Teh" matches "Dr Joanna Teh" and "Dr. Teh".
@@ -37,6 +39,7 @@ export function mountCalendar(container, param) {
   const badgeCache = new Map(); // dateKey -> badgesFor(), for this visit only
   const soonCache = new Map();  // dateKey -> Map(patient ID -> their visits), for the "! Too soon" badges
   const ccCache = new Map();    // dateKey -> the Concierge's day (or null), for the "! Check Concierge" badges
+  const photoCache = new Map(); // dateKey -> that day's patient photos, for the "Photos" badges
   let seq = 0;
 
   container.innerHTML = `
@@ -93,7 +96,7 @@ export function mountCalendar(container, param) {
 
   async function load(force = false) {
     const mySeq = ++seq;
-    if (force) { badgeCache.delete(dateKey); soonCache.delete(dateKey); ccCache.delete(dateKey); }
+    if (force) { badgeCache.delete(dateKey); soonCache.delete(dateKey); ccCache.delete(dateKey); photoCache.delete(dateKey); }
     renderHeader();
 
     if (!force && cache.has(dateKey)) {
@@ -211,6 +214,7 @@ export function mountCalendar(container, param) {
     if (mySeq === seq && board.isConnected) {
       paintSoon(appts, key, mySeq);
       paintConcierge(appts, key, mySeq);
+      paintPhotos(appts, key, mySeq);
     }
   }
 
@@ -297,6 +301,33 @@ export function mountCalendar(container, param) {
         data-pid="${escapeHtml(x.pid)}" title="${escapeHtml(tip)}">! Check Concierge</button>`);
     });
   }
+  // "Photos": before-and-after photos with this day as their treatment date (staff with clinical access only)
+  const photosOf = (key, pid) => {
+    const k = String(pid || "").trim().toLowerCase();
+    return k ? (photoCache.get(key) || []).filter((p) => [p.patientId, p.pttId].some((x) => String(x || "").toLowerCase() === k)) : [];
+  };
+  async function paintPhotos(appts, key, mySeq) {
+    let list = photoCache.get(key);
+    if (list === undefined) {
+      try { list = (await canSeePhotos()) ? await photosOnDate(key) : []; }
+      catch (err) { console.warn("Calendar photos not read:", err); list = []; }
+      photoCache.set(key, list);
+    }
+    if (mySeq !== seq || !board.isConnected) return;
+    board.querySelectorAll(".cb-photo").forEach((n) => n.remove());   // a photo deleted or moved: its badge goes too
+    if (!list.length) return;
+    board.querySelectorAll(".appt[data-i]").forEach((card) => {
+      const slot = card.querySelector(".appt-badges");
+      if (!slot) return;
+      const a = appts[Number(card.dataset.i)];
+      const mine = a ? photosOf(key, a.patientId) : [];
+      if (!mine.length) return;
+      const tip = mine.map((p) => p.treatment).filter((v, i, arr) => arr.indexOf(v) === i).join(", ");
+      slot.insertAdjacentHTML("beforeend", `<button type="button" class="cb cb-photo" data-action="photos"
+        data-pid="${escapeHtml(String(a.patientId))}" title="${escapeHtml(`Photos: ${tip}. Tap to see them.`)}">Photos${mine.length > 1 ? ` ×${mine.length}` : ""}</button>`);
+    });
+  }
+
   // Refresh pressed in the Concierge: this day's badges are read again
   const onConcierge = (e) => {
     if (!board.isConnected) { window.removeEventListener("concierge:changed", onConcierge); return; }
@@ -396,6 +427,18 @@ export function mountCalendar(container, param) {
     if (btn.dataset.action === "relogin") logout();
     if (btn.dataset.action === "eod") openEndOfDay();
     if (btn.dataset.action === "mappt-add") openBooking({ staff: btn.dataset.staff || "" });
+    if (btn.dataset.action === "photos") {
+      e.preventDefault();   // the card is a link to the patient: only open the photos
+      e.stopPropagation();
+      const list = photosOf(dateKey, btn.dataset.pid);
+      if (list.length) {
+        openPhotoSet(list, {
+          title: `${list[0].patientName} · photos`,
+          onChange: () => { photoCache.delete(dateKey); paintPhotos(shown, dateKey, seq); },
+        });
+      }
+      return;
+    }
     if (btn.dataset.action === "concierge") {
       e.preventDefault();   // the card is a link to the patient: only open the Concierge
       e.stopPropagation();

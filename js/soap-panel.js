@@ -24,6 +24,8 @@ import { visitsFrom, lastVisitOf, afterMatch, fromAnchor, dayLabel, dateKeyOf, a
 import { getPlanSettings } from "./plan-api.js";
 import { monthLabel } from "./master-plan-api.js";
 import { serviceKey } from "./inventory-api.js";
+import { photosForPatient, canSeePhotos, photoThumb } from "./patient-photos-api.js";
+import { openPhoto, resultText } from "./patient-photos.js";
 
 const svg = (p) =>
   `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${p}</svg>`;
@@ -301,6 +303,7 @@ async function load(id) {
     render();
     loadPersonalNotes();
     loadPriorCategories();
+    loadVisitPhotos();
   } catch (err) {
     if (!current || current.id !== id) return;
     console.error("Loading notes failed:", err);
@@ -436,6 +439,7 @@ function render() {
       ${d["Transcript Edited At"] ? `<p class="sp-banner info">Transcript edited ${escapeHtml(stamp(new Date(d["Transcript Edited At"])))}${
         d["Transcript Edited By"] ? ` by ${escapeHtml(d["Transcript Edited By"])}` : ""}. The first version is kept.</p>` : ""}
       ${rulesHtml(d)}
+      ${visitPhotosHtml()}
 
       <details class="sp-raw">
         <summary>${ICONS.chev}${ICONS.lines}<span>${pasted ? "Pasted text" : "Raw transcript"}</span>${
@@ -482,6 +486,7 @@ function render() {
     </div>`;
 
   setupCards();
+  drawVisitThumbs();
   if (!panel.hidden) requestAnimationFrame(autosizeAll);
   // Own tab: its title says whose notes, and whether they're reviewed
   if (mode === "page" && !document.body.classList.contains("is-consult")) {
@@ -584,6 +589,12 @@ async function onClick(e) {
     if (field) { startPlanEdit(field); return; }
     const pe = e.target.closest("[data-pe]");
     if (pe) { planAction(pe); return; }
+  }
+  const vph = e.target.closest("[data-vph]");
+  if (vph && current && current.visitPhotos) {
+    const p = current.visitPhotos.find((x) => x.id === vph.dataset.vph);
+    if (p) openPhoto(p, { onChange: () => loadVisitPhotos() });
+    return;
   }
   const soon = e.target.closest("[data-soon]");
   if (soon) { showToast(`${soon.dataset.soon}: coming soon`); return; }
@@ -721,6 +732,51 @@ async function save(status, btn) {
     buttons.forEach((b) => { b.disabled = false; });
     btn.textContent = label;
   }
+}
+
+/* ===================== Photos from this visit ===================== */
+// Before-and-after photos for this patient with this day as the treatment date or the photo date.
+// Staff with clinical access only; nothing shows for anyone else.
+
+async function loadVisitPhotos() {
+  if (!current || !current.data) return;
+  const id = current.id;
+  const d = current.data;
+  const when = parseRecordDate(d["Record Date and Time"]);
+  const ids = [d["Patient Doc ID"], d["Patient ID"]].map((s) => String(s || "").trim()).filter(Boolean);
+  if (!when || !ids.length) return;
+  try {
+    if (!(await canSeePhotos())) return;
+    const key = toDateKey(when);
+    const list = (await photosForPatient(ids)).filter((p) => p.apptDate === key || p.takenDate === key);
+    if (!current || current.id !== id) return;
+    current.visitPhotos = list;
+    const el = panel.querySelector('[data-role="vphotos"]');
+    if (el) { el.outerHTML = visitPhotosHtml(); drawVisitThumbs(); }
+  } catch (err) {
+    console.warn("Visit photos not loaded:", err);
+  }
+}
+
+function visitPhotosHtml() {
+  const list = (current && current.visitPhotos) || [];
+  if (!list.length) return '<div class="sp-photos" data-role="vphotos" hidden></div>';
+  const cam = svg('<path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"/><circle cx="12" cy="13" r="4"/>');
+  return `<div class="sp-photos" data-role="vphotos">
+    <p class="sp-photos-h">${cam}<span>Photos from this visit</span><em>${list.length}</em></p>
+    <div class="sp-photos-row">${list.map((p) => `
+      <button type="button" class="sp-ph" data-vph="${escapeHtml(p.id)}" title="${escapeHtml(`${p.treatment} · ${resultText(p)}`)}">
+        <span class="sp-ph-img" data-vth="${escapeHtml(p.id)}"></span><small>${escapeHtml(p.treatment)}</small></button>`).join("")}</div>
+  </div>`;
+}
+
+function drawVisitThumbs() {
+  const list = (current && current.visitPhotos) || [];
+  if (!panel || !list.length) return;
+  panel.querySelectorAll("[data-vth]").forEach((el) => {
+    const p = list.find((x) => x.id === el.dataset.vth);
+    if (p) photoThumb(p).then((u) => { if (el.isConnected) el.innerHTML = `<img src="${escapeHtml(u)}" alt="" />`; }).catch(() => { /* blank */ });
+  });
 }
 
 /* ===================== Personal notes ===================== */
