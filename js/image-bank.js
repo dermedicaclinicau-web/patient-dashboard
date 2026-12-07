@@ -5,6 +5,7 @@ import {
   bankList, cachedList, rememberList, bankSearch, bankMkdir, bankRename, bankTrash,
   bankUpload, bankImage, bankError, thumbFor, bankStats, migrateFromDrive,
   bankMove, bankSetTags, bankAllTags, bankFolders, bankCanEdit, normTags, bankReplace, bankAskAi,
+  bankStack, bankGroup, bankUngroup, bankSetCover,
 } from "./image-bank-api.js";
 import { listFormTemplates } from "./form-templates.js";
 import { confirmDialog } from "./dialog.js";
@@ -28,6 +29,7 @@ const I = {
   check: ic('<polyline points="20 6 9 17 4 12"/>'),
   x: ic('<line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/>'),
   spark: ic('<path d="M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9z"/><path d="M19 15l.8 2.2L22 18l-2.2.8L19 21l-.8-2.2L16 18l2.2-.8z"/>'),
+  stack: ic('<rect x="8" y="8" width="13" height="13" rx="2"/><path d="M4 16V6a2 2 0 0 1 2-2h10"/>'),
 };
 const byName = (a, b) => String(a.name).localeCompare(String(b.name), "en-AU", { numeric: true });
 const plural = (n, w) => `${n} ${w}${n === 1 ? "" : "s"}`;
@@ -47,6 +49,9 @@ const AI_IDEAS = {
     ["notext", "Don't add text", "Don't add any text or labels"],
   ],
 };
+
+// Ask AI step 3: the button wording for each way of keeping the picture
+const KEEP_LABEL = { version: "Save as a version", new: "Save as a separate picture", replace: "Replace the original" };
 
 // A copy of a picture for the AI: longest side 1536 px. Photos stay JPEG; anything else becomes PNG (keeps transparency).
 const forAi = (src) => new Promise((resolve, reject) => {
@@ -245,6 +250,98 @@ function tagDialog({ title, have, total, all }) {
   });
 }
 
+// Group pictures as versions of one picture. items: the pictures to choose from; ticked: ids already ticked;
+// front: the one shown in the folder. Resolves with { front, ids } (ids includes front) or null if cancelled.
+function groupDialog({ items, ticked, front }) {
+  return new Promise((resolve) => {
+    let out = null;
+    const on = new Set(ticked);
+    let fr = front;
+    const rank = (x) => (x.id === fr ? 0 : on.has(x.id) ? 1 : 2);
+    const list = [...items].sort((a, b) => rank(a) - rank(b) || byName(a, b));
+    const dlg = document.createElement("dialog");
+    dlg.className = "lh-dialog ib-dlg ib-grp-dlg";
+    dlg.innerHTML = `
+      <form class="lh-form" novalidate>
+        <div class="lh-dialog-head"><h3>Group as versions</h3></div>
+        <p class="muted ib-tg-help">Tick the pictures that are versions of the same thing. The folder then shows one picture
+          with a version count, and clicking it shows every version. Choose which one shows on the <b>front</b>.</p>
+        ${list.length > 8 ? `<label class="ib-search ib-mv-find">${I.search}<input type="search" placeholder="Find a picture" aria-label="Find a picture" /></label>` : ""}
+        <div class="ib-grp-list">${list.map((x) => {
+          const note = [x.stackN ? `${x.stackN + 1} versions already` : "", x.away ? "In another folder: it moves here" : ""].filter(Boolean).join(" · ");
+          return `<div class="ib-grp-row" data-name="${esc(x.name.toLowerCase())}">
+            <label class="ib-grp-pick"><input type="checkbox" data-g="${esc(x.id)}"${on.has(x.id) ? " checked" : ""} />
+              <span class="ib-grp-th" data-gth="${esc(x.id)}">${I.image}</span>
+              <span class="ib-grp-t"><b>${esc(x.name)}</b>${note ? `<small>${note}</small>` : ""}</span></label>
+            <button type="button" class="ib-grp-front" data-front="${esc(x.id)}">Front</button></div>`;
+        }).join("")}</div>
+        <p class="ib-grp-sum" data-role="sum"></p>
+        <div class="lh-actions">
+          <button type="button" class="lh-btn is-quiet" data-act="cancel">Cancel</button>
+          <button type="submit" class="lh-btn is-primary">Group</button>
+        </div>
+      </form>`;
+    const box = dlg.querySelector(".ib-grp-list");
+    const ok = dlg.querySelector('[type="submit"]');
+    function update() {
+      if (!on.has(fr)) fr = [...on][0] || "";
+      box.querySelectorAll("[data-g]").forEach((c) => { c.checked = on.has(c.dataset.g); });
+      box.querySelectorAll("[data-front]").forEach((b) => {
+        const is = b.dataset.front === fr;
+        b.setAttribute("aria-pressed", String(is));
+        b.textContent = is ? "On the front" : "Front";
+      });
+      const f = list.find((x) => x.id === fr);
+      dlg.querySelector('[data-role="sum"]').innerHTML = on.size < 2 ? "Tick at least 2 pictures."
+        : `${plural(on.size, "picture")} ticked. <b>${esc(f ? f.name : "")}</b> shows on the front.`;
+      ok.disabled = on.size < 2;
+    }
+    box.addEventListener("change", (e) => {
+      const c = e.target.closest("[data-g]");
+      if (!c) return;
+      if (c.checked) on.add(c.dataset.g); else on.delete(c.dataset.g);
+      update();
+    });
+    box.addEventListener("click", (e) => {
+      const b = e.target.closest("[data-front]");
+      if (!b) return;
+      fr = b.dataset.front;
+      on.add(fr);
+      update();
+    });
+    const find = dlg.querySelector(".ib-mv-find input");
+    if (find) {
+      find.addEventListener("input", () => {
+        const q = find.value.trim().toLowerCase();
+        box.querySelectorAll(".ib-grp-row").forEach((r) => { r.hidden = !!q && !r.dataset.name.includes(q); });
+      });
+    }
+    // Thumbnails, only for rows on screen
+    const loadTh = (el) => {
+      const x = list.find((i) => i.id === el.dataset.gth);
+      if (x) thumbFor(x).then((u) => { if (el.isConnected) el.innerHTML = `<img src="${esc(u)}" alt="" />`; }).catch(() => { /* keep the icon */ });
+    };
+    const io = "IntersectionObserver" in window ? new IntersectionObserver((es) => es.forEach((e) => {
+      if (!e.isIntersecting) return;
+      io.unobserve(e.target);
+      loadTh(e.target);
+    }), { root: box, rootMargin: "120px" }) : null;
+    box.querySelectorAll("[data-gth]").forEach((el) => (io ? io.observe(el) : loadTh(el)));
+    dlg.querySelector('[data-act="cancel"]').addEventListener("click", () => dlg.close());
+    dlg.querySelector("form").addEventListener("submit", (e) => {
+      e.preventDefault();
+      if (on.size < 2 || !fr) return;
+      out = { front: fr, ids: [...on] };
+      dlg.close();
+    });
+    dlg.addEventListener("close", () => { if (io) io.disconnect(); dlg.remove(); resolve(out); });
+    document.body.appendChild(dlg);
+    update();
+    dlg.showModal();
+    (find || ok).focus();
+  });
+}
+
 /* ===================== The bank itself ===================== */
 
 // mode "manage": click an image to view it. mode "pick": click an image to choose it (onPick).
@@ -306,11 +403,15 @@ function createBank(host, { mode = "manage", canEdit = false, onPick = null } = 
   const imageTile = (m) => {
     const on = state.sel.has(m.id);
     const tg = tagsOf(m);
+    const n = (m.stackN || 0) + 1;   // versions in its group
     return `
-    <div class="ib-tile is-image${on ? " is-sel" : ""}" data-tile="image" data-id="${esc(m.id)}"${dragOk ? ' draggable="true"' : ""}>
-      <button type="button" class="ib-hit" data-img="${esc(m.id)}" title="${esc(m.name)}${tg.length ? " · " + esc(tg.join(", ")) : ""}">
-        <span class="ib-thumb${m.localThumb ? " is-loaded" : ""}" data-thumb="${esc(m.id)}">${
-          m.localThumb ? `<img src="${esc(m.localThumb)}" alt="" draggable="false" />` : I.image}</span>
+    <div class="ib-tile is-image${on ? " is-sel" : ""}${n > 1 ? " is-stack" : ""}" data-tile="image" data-id="${esc(m.id)}"${dragOk ? ' draggable="true"' : ""}>
+      <button type="button" class="ib-hit" data-img="${esc(m.id)}" title="${esc(m.name)}${n > 1 ? ` · ${n} versions` : ""}${tg.length ? " · " + esc(tg.join(", ")) : ""}">
+        <span class="ib-thumbwrap">
+          <span class="ib-thumb${m.localThumb ? " is-loaded" : ""}" data-thumb="${esc(m.id)}">${
+            m.localThumb ? `<img src="${esc(m.localThumb)}" alt="" draggable="false" />` : I.image}</span>
+          ${n > 1 ? `<span class="ib-stackn">${I.stack}${n}</span>` : ""}
+        </span>
         <span class="ib-name">${esc(m.name)}</span>
       </button>
       ${tg.length ? `<div class="ib-tags">${tg.slice(0, 3).map((t) => `<span class="ib-tag">${esc(t)}</span>`).join("")}${
@@ -320,6 +421,7 @@ function createBank(host, { mode = "manage", canEdit = false, onPick = null } = 
       ${menuBtn("image", m)}
     </div>`;
   };
+
 
   function renderCrumbs() {
     if (state.searching) {
@@ -354,6 +456,7 @@ function createBank(host, { mode = "manage", canEdit = false, onPick = null } = 
     selBar.innerHTML = `<strong>${plural(n, "picture")} selected</strong>
       <button type="button" class="ff-btn" data-sact="move">${I.move}<span>Move to…</span></button>
       <button type="button" class="ff-btn" data-sact="tags">${I.tag}<span>Tags…</span></button>
+      ${n >= 2 ? `<button type="button" class="ff-btn" data-sact="group">${I.stack}<span>Group as versions</span></button>` : ""}
       <button type="button" class="ff-btn is-danger" data-sact="trash">${I.trash}<span>Delete</span></button>
       <span class="ib-sp"></span>
       ${allOn ? "" : '<button type="button" class="lh-btn is-quiet" data-sact="all">Select all</button>'}
@@ -428,7 +531,7 @@ function createBank(host, { mode = "manage", canEdit = false, onPick = null } = 
   });
   const sig = (r) => JSON.stringify([
     r.folders.map((f) => f.id + f.name),
-    r.images.map((m) => m.id + m.name + m.updated + tagsOf(m).join(",")),
+    r.images.map((m) => m.id + m.name + m.updated + tagsOf(m).join(",") + "|" + (m.stackN || 0)),
     r.next,
   ]);
 
@@ -510,7 +613,7 @@ function createBank(host, { mode = "manage", canEdit = false, onPick = null } = 
     if (menuEl && menuEl.dataset.for === id) { closeMenu(); return; }
     closeMenu();
     const items = [["rename", I.pencil, "Rename"], ["move", I.move, "Move to…"]];
-    if (kind === "image") items.push(["tags", I.tag, "Tags…"], ["ai", I.spark, "Ask AI…"]);
+    if (kind === "image") items.push(["tags", I.tag, "Tags…"], ["group", I.stack, "Group with…"], ["ai", I.spark, "Ask AI…"]);
     items.push(["trash", I.trash, "Delete", " is-danger"]);
     const m = document.createElement("div");
     m.className = "ib-menu";
@@ -531,6 +634,7 @@ function createBank(host, { mode = "manage", canEdit = false, onPick = null } = 
       else if (a === "move") chooseMove(kind, [id]);
       else if (a === "tags") editTags([id]);
       else if (a === "ai") askAi(id);
+      else if (a === "group") groupWith([id]);
       else if (a === "trash") trash(kind, [id]);
     });
     m.addEventListener("keydown", (e) => {
@@ -642,13 +746,149 @@ function createBank(host, { mode = "manage", canEdit = false, onPick = null } = 
     } catch (err) { showToast(bankError(err)); }
   }
 
+  /* ---------- Grouped pictures (versions) ---------- */
+  const refreshView = () => (state.searching ? runSearch(state.q) : open(state.folderId));
+
+  // ⋯ → Group with…, or Group as versions with several ticked
+  async function groupWith(ids) {
+    const picked = itemsOf("image", ids);
+    if (!picked.length) return;
+    const front = picked[0];
+    let items;
+    try { items = [...(await bankList(front.folderId || "")).images]; } catch (err) { showToast(bankError(err)); return; }
+    const have = new Set(items.map((x) => x.id));
+    picked.forEach((x) => { if (!have.has(x.id)) items.push({ ...x, away: true }); });
+    const res = await groupDialog({ items, ticked: picked.map((x) => x.id), front: front.id });
+    if (!res) return;
+    try {
+      const r = await bankGroup(res.front, res.ids);
+      state.sel.clear();
+      showToast(`Grouped ${plural(r.count, "picture")}. Click it to see every version.`);
+      refreshView();
+    } catch (err) { showToast(bankError(err)); }
+  }
+
+  // A grouped picture: every version, one at a time
+  function stackView(lead) {
+    const pickMode = picking && !!onPick;
+    let list = [lead];
+    let cur = 0;
+    let changed = false;
+    let tok = 0;
+    const thumbs = new Map();
+    const dlg = document.createElement("dialog");
+    dlg.className = "lh-dialog ib-preview ib-stack";
+    dlg.innerHTML = `
+      <div class="ib-prev-head"><div class="ib-stack-t"><strong data-role="name"></strong><small data-role="count"></small></div>
+        <button type="button" class="lh-btn is-quiet" data-sv="close">Close</button></div>
+      <div class="ib-stack-body" data-role="big"></div>
+      <div class="ib-stack-strip" data-role="strip" aria-label="Versions"></div>
+      <div class="ib-stack-acts" data-role="acts"></div>`;
+    const $s = (s) => dlg.querySelector(s);
+
+    function drawBig() {
+      const x = list[cur];
+      const t = ++tok;
+      $s('[data-role="name"]').textContent = x.name;
+      $s('[data-role="count"]').textContent = `Version ${cur + 1} of ${list.length}${cur === 0 ? " · on the front" : ""}`;
+      $s('[data-role="big"]').innerHTML = '<div class="skeleton" style="height:320px;width:100%;border-radius:10px"></div>';
+      bankImage(x.id)
+        .then((src) => { if (t === tok && dlg.isConnected) $s('[data-role="big"]').innerHTML = `<img src="${esc(src)}" alt="${esc(x.name)}" />`; })
+        .catch((err) => { if (t === tok && dlg.isConnected) $s('[data-role="big"]').innerHTML = `<p class="ib-empty is-error">${esc(bankError(err))}</p>`; });
+    }
+    function drawStrip() {
+      $s('[data-role="strip"]').innerHTML = list.map((x, i) => `<button type="button" class="ib-sv${i === cur ? " is-on" : ""}"
+          data-sv-i="${i}" aria-pressed="${i === cur}" title="${esc(x.name)}">
+          <span class="ib-sv-img" data-svth="${esc(x.id)}">${thumbs.get(x.id) ? `<img src="${esc(thumbs.get(x.id))}" alt="" />` : I.image}</span>
+          <b>${esc(x.name)}</b>${i === 0 ? "<em>Front</em>" : ""}</button>`).join("");
+      list.forEach((x) => {
+        if (thumbs.has(x.id)) return;
+        thumbFor(x).then((u) => {
+          thumbs.set(x.id, u);
+          const el = dlg.querySelector(`[data-svth="${CSS.escape(x.id)}"]`);
+          if (el) el.innerHTML = `<img src="${esc(u)}" alt="" />`;
+        }).catch(() => { /* keep the icon */ });
+      });
+    }
+    function drawActs() {
+      $s('[data-role="acts"]').innerHTML = pickMode
+        ? `<button type="button" class="ff-btn is-primary" data-sv="use">${I.check}<span>Use this picture</span></button>`
+        : !canEdit ? "" : `
+          <button type="button" class="ff-btn" data-sv="front"${cur === 0 ? " disabled" : ""}>${I.stack}<span>Show this one on the front</span></button>
+          <button type="button" class="ff-btn" data-sv="ai">${I.spark}<span>Ask AI…</span></button>
+          <button type="button" class="ff-btn" data-sv="out">${I.move}<span>Take out of the group</span></button>
+          <span class="ib-sp"></span>
+          <button type="button" class="ff-btn is-danger" data-sv="del">${I.trash}<span>Delete this version</span></button>`;
+    }
+    const draw = () => { drawBig(); drawStrip(); drawActs(); };
+
+    async function reload(leadId) {
+      changed = true;
+      list = await bankStack(leadId);
+      cur = 0;
+      if (list.length < 2) { dlg.close(); return; }
+      draw();
+    }
+
+    async function act(a) {
+      const x = list[cur];
+      if (a === "close") { dlg.close(); return; }
+      if (a === "use") { onPick({ id: x.id, name: x.name }); dlg.close(); return; }
+      if (a === "ai") { dlg.close(); askAi(x.id, x); return; }
+      try {
+        if (a === "front") {
+          await bankSetCover(x.id);
+          showToast("This version now shows on the front");
+          await reload(x.id);
+        } else if (a === "out") {
+          const stay = cur === 0 ? list[1] : list[0];
+          await bankUngroup(x.id);
+          showToast("Taken out of the group. It now shows as its own picture.");
+          await reload(stay.id);
+        } else if (a === "del") {
+          const ok = await confirmDialog({
+            title: `Delete “${x.name}”?`,
+            message: "Only this version is deleted. Forms and emails already using it keep showing it.",
+            confirmLabel: "Delete", tone: "danger",
+          });
+          if (!ok) return;
+          const stay = cur === 0 ? list[1] : list[0];
+          if (cur === 0) await bankSetCover(stay.id);   // the next version goes on the front first
+          await bankTrash(x.id, "image");
+          showToast("Version deleted");
+          await reload(stay.id);
+        }
+      } catch (err) { showToast(bankError(err)); }
+    }
+
+    dlg.addEventListener("click", (e) => {
+      const v = e.target.closest("[data-sv-i]");
+      if (v) { cur = Number(v.dataset.svI); draw(); return; }
+      const b = e.target.closest("[data-sv]");
+      if (b && !b.disabled) act(b.dataset.sv);
+    });
+    dlg.addEventListener("keydown", (e) => {
+      if (list.length < 2 || (e.key !== "ArrowRight" && e.key !== "ArrowLeft")) return;
+      e.preventDefault();
+      cur = (cur + (e.key === "ArrowRight" ? 1 : -1) + list.length) % list.length;
+      draw();
+    });
+    dlg.addEventListener("close", () => { dlg.remove(); if (changed) refreshView(); });
+    document.body.appendChild(dlg);
+    draw();
+    dlg.showModal();
+    bankStack(lead.id)
+      .then((l) => { if (dlg.isConnected) { list = l; cur = 0; draw(); } })
+      .catch((err) => showToast(bankError(err)));
+  }
+
   /* ---------- Ask AI: change a picture by describing it, in three steps ---------- */
-  function askAi(id) {
-    const m = findItem("image", id);
+  function askAi(id, item = null) {
+    const m = item || findItem("image", id);   // item: a version from the versions viewer
     if (!m) return;
     const base = m.name.replace(/\.[A-Za-z0-9]{2,5}$/, "");
     const spin = '<span class="ib-ai-spin" aria-hidden="true"></span>';
-    const STEPS = [["Describe", "Say what to change"], ["Check", "Look at the AI's picture"], ["Keep it", "As a new picture, or replace"]];
+    const STEPS = [["Describe", "Say what to change"], ["Check", "Look at the AI's picture"], ["Keep it", "As a version, new picture, or replace"]];
     const THINK_GEN = ["Reading your request…", "Looking closely at the picture…", "Making the changes…", "Adding the finishing touches…", "Nearly there…"];
     const THINK_SAVE = ["Getting the picture ready…", "Uploading to the Image Bank…", "Nearly done…"];
     const results = [];        // { src, mime, data, text }
@@ -775,7 +1015,7 @@ function createBank(host, { mode = "manage", canEdit = false, onPick = null } = 
         text = !keepAs ? "<b>Step 3:</b> choose how to keep the new picture."
           : keepAs === "replace" && used === null ? "Checking which forms use the original…"
           : keepAs === "replace" && used.length && !understood ? "Tick the box to confirm, then press <b>Replace the original</b>."
-          : `All set. Press <b>${keepAs === "new" ? "Save as a new picture" : "Replace the original"}</b>.`;
+          : `All set. Press <b>${KEEP_LABEL[keepAs]}</b>.`;
       } else if (results.length && cur < 0) {
         text = "You're looking at the original. <b>Tap a version</b> in Versions to keep it, or describe a change to make a new version from the original.";
       } else if (results.length) {
@@ -864,10 +1104,12 @@ function createBank(host, { mode = "manage", canEdit = false, onPick = null } = 
         class="ib-ai-opt${keepAs === k ? " is-on" : ""}${!keepAs && phase === "choose" ? " is-next" : ""}${extra}" data-keep="${k}"${dis}>
         <span class="ib-ai-radio" aria-hidden="true"></span><span><strong>${title}</strong><small>${sub}</small></span></button>`;
       let detail = "";
-      if (keepAs === "new") {
-        detail = `<label class="lh-field"><span class="lh-label">Name for the new picture</span>
+      if (keepAs === "version" || keepAs === "new") {
+        detail = `<label class="lh-field"><span class="lh-label">${keepAs === "version" ? "Name for this version" : "Name for the new picture"}</span>
             <input type="text" data-role="newname" maxlength="110" value="${esc(newName)}"${dis} /></label>
-          <p class="muted ib-ai-small">Saved in the same folder${tagsOf(m).length ? ", with the same tags" : ""}.</p>`;
+          <p class="muted ib-ai-small">${keepAs === "version"
+            ? `Grouped with “${esc(m.name)}”${tagsOf(m).length ? ", with the same tags" : ""}. The folder still shows one picture: click it to see every version.`
+            : `Saved in the same folder as its own picture${tagsOf(m).length ? ", with the same tags" : ""}.`}</p>`;
       } else if (keepAs === "replace") {
         const names = used ? used.slice(0, 3).map((t) => t.name).join(", ") + (used.length > 3 ? ` and ${used.length - 3} more` : "") : "";
         detail = `<div class="ib-ai-warnbox">
@@ -879,23 +1121,24 @@ function createBank(host, { mode = "manage", canEdit = false, onPick = null } = 
               I understand completed forms will show the new picture</label>` : ""}
           </div>`;
       }
-      const ready = keepAs === "new" || (keepAs === "replace" && used !== null && (!used.length || understood));
-      const label = keepAs === "replace" ? "Replace the original" : "Save as a new picture";
+      const ready = keepAs === "version" || keepAs === "new" || (keepAs === "replace" && used !== null && (!used.length || understood));
       return `<span class="ib-ai-q"><span class="ib-ai-sn">3</span>How should Version ${cur + 1} be kept?</span>
         <div class="ib-ai-choose" role="radiogroup" aria-label="How to keep the new picture">
-          ${opt("new", "Save as a new picture", "Recommended. The original stays as it is, so nothing that uses it changes.")}
+          ${opt("version", "Save as a version", "Recommended. Grouped with the original: the folder shows one picture, click it to see both.")}
+          ${opt("new", "Save as a separate picture", "Shows as its own picture in the folder. The original stays as it is.")}
           ${opt("replace", "Replace the original", "Forms and emails that use it will show the new picture.", " is-warn")}
         </div>
         ${detail ? `<div class="ib-ai-detail">${detail}</div>` : ""}
         <p class="ib-ai-small muted">${keepAs
           ? "After saving, this window closes and the picture shows in the Image Bank straight away."
-          : "Not sure? Choose <b>Save as a new picture</b>. Nothing else changes, and you can delete it later."}</p>
+          : "Not sure? Choose <b>Save as a version</b>. Nothing that uses the original changes, and you can take it out of the group later."}</p>
         <div class="ib-ai-keepacts">
           <button type="button" class="lh-btn is-quiet" data-ai="back"${dis}>← Back to the picture</button>
           ${keepAs ? `<button type="button" class="ff-btn ${keepAs === "replace" ? "ib-ai-danger" : "is-primary"}${ready && phase === "choose" ? " is-next" : ""}"
-            data-ai="save"${ready && phase === "choose" ? "" : " disabled"}>${phase === "saving" ? `${spin}Saving…` : label}</button>` : ""}
+            data-ai="save"${ready && phase === "choose" ? "" : " disabled"}>${phase === "saving" ? `${spin}Saving…` : KEEP_LABEL[keepAs]}</button>` : ""}
         </div>`;
     }
+
 
     function drawUse() {
       const use = $d('[data-role="use"]');
@@ -992,16 +1235,21 @@ function createBank(host, { mode = "manage", canEdit = false, onPick = null } = 
           render();
           showToast("Picture replaced");
         } else {
+          const asVer = keepAs === "version";
+          const leadId = m.stackOf || m.id;   // a version saved from inside a group joins that group
           const file = await dataUrlFile(r.src, newName.trim() || `${base} (AI)`);
-          const out = await bankUpload(m.folderId || "", file, { tags: tagsOf(m) });
+          const out = await bankUpload(m.folderId || "", file, { tags: tagsOf(m), stackOf: asVer ? leadId : "" });
           out.image.localThumb = URL.createObjectURL(file);
-          if (!state.searching && state.folderId === (m.folderId || "")) {
+          if (asVer) {
+            const lead = state.images.find((x) => x.id === leadId);   // its tile's version count goes up by one
+            if (lead) { lead.stackN = (lead.stackN || 0) + 1; render(); }
+          } else if (!state.searching && state.folderId === (m.folderId || "")) {
             state.images.push(out.image);
             state.images.sort(byName);
             render();
           }
           if (tagsOf(m).length) refreshTags();
-          showToast(`Saved as “${out.image.name}”`);
+          showToast(asVer ? `Saved as a version of “${m.name}”. Click the picture to see both.` : `Saved as “${out.image.name}”`);
         }
         saved = true;
         stopThink();
@@ -1071,7 +1319,7 @@ function createBank(host, { mode = "manage", canEdit = false, onPick = null } = 
           formsUsing([m]).then((u) => { used = u; if (dlg.isConnected) draw(); });
         }
         draw();
-        if (keepAs === "new") { const inp = $d('[data-role="newname"]'); if (inp) { inp.focus(); inp.select(); } }
+        if (keepAs !== "replace") { const inp = $d('[data-role="newname"]'); if (inp) { inp.focus(); inp.select(); } }
         return;
       }
       const b = t.closest("[data-ai]");
@@ -1126,8 +1374,14 @@ function createBank(host, { mode = "manage", canEdit = false, onPick = null } = 
   }
 
   async function trash(kind, ids) {
-    const items = itemsOf(kind, ids);
+    let items = itemsOf(kind, ids);
     if (!items.length) return;
+    const tiles = items.length;
+    if (kind === "image" && items.some((x) => x.stackN)) {
+      // A grouped picture: every version goes with it
+      try { items = (await Promise.all(items.map((x) => (x.stackN ? bankStack(x.id) : [x])))).flat(); }
+      catch (err) { showToast(bankError(err)); return; }
+    }
     const one = items.length === 1;
     let message = kind === "folder"
       ? `Everything inside ${one ? `“${items[0].name}”` : "these folders"} is removed from the Image Bank too. Forms and emails already using these pictures keep showing them.`
@@ -1139,6 +1393,7 @@ function createBank(host, { mode = "manage", canEdit = false, onPick = null } = 
         message = `${one ? "It's" : "Some are"} used in ${plural(used.length, "form")}: ${names}. ${message}`;
       }
     }
+    if (items.length > tiles) message = `Every version in the group is deleted (${plural(items.length, "picture")}). ${message}`;
     const title = one ? `Delete “${items[0].name}”?` : `Delete ${plural(items.length, kind === "folder" ? "folder" : "picture")}?`;
     const ok = await confirmDialog({ title, message, confirmLabel: "Delete", tone: "danger" });
     if (!ok) return;
@@ -1280,12 +1535,13 @@ function createBank(host, { mode = "manage", canEdit = false, onPick = null } = 
     if (imgBtn) {
       const m = state.images.find((x) => x.id === imgBtn.dataset.img);
       if (!m) return;
-      if (picking && onPick) { onPick({ id: m.id, name: m.name }); return; }
       if (selectable && state.sel.size) {   // while selecting, a click ticks or unticks
         if (state.sel.has(m.id)) state.sel.delete(m.id); else state.sel.add(m.id);
         render();
         return;
       }
+      if (m.stackN) { stackView(m); return; }   // a grouped picture: see every version
+      if (picking && onPick) { onPick({ id: m.id, name: m.name }); return; }
       preview(m);
       return;
     }
@@ -1297,6 +1553,7 @@ function createBank(host, { mode = "manage", canEdit = false, onPick = null } = 
       const a = sa.dataset.sact;
       if (a === "move") chooseMove("image", ids);
       else if (a === "tags") editTags(ids);
+      else if (a === "group") groupWith(ids);
       else if (a === "trash") trash("image", ids);
       else if (a === "all") { state.images.forEach((m) => state.sel.add(m.id)); render(); }
       else if (a === "none") { state.sel.clear(); render(); }

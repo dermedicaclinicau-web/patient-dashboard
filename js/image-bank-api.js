@@ -38,6 +38,7 @@ function toImage(d) {
     fullPath: x.fullPath || "", thumbPath: x.thumbPath || "", driveId: x.driveId || "",
     trashed: x.trashed === true, updated: ms(x.updatedAt) || ms(x.createdAt) || 1,
     tags: Array.isArray(x.tags) ? x.tags.filter((t) => typeof t === "string" && t) : [],
+    stackOf: typeof x.stackOf === "string" ? x.stackOf : "",
   };
 }
 function toFolder(d) {
@@ -85,15 +86,42 @@ function pathTo(id, a) {
 }
 const pubFolder = (f) => ({ kind: "folder", id: f.id, name: f.name });
 
+/* ---------- Grouped pictures (versions): each version has stackOf = the id of the picture on the front ---------- */
+
+// The picture on the front of a picture's group (itself if it isn't grouped, or its front picture is gone)
+function leadIdOf(id, a) {
+  const m = a.images.get(id);
+  if (!m || !m.stackOf) return id;
+  const l = a.images.get(m.stackOf);
+  return l && !l.trashed && !l.stackOf && (l.folderId || "") === (m.folderId || "") ? l.id : id;
+}
+// Front picture id -> its other versions
+function stackMap(a) {
+  const map = new Map();
+  for (const m of a.images.values()) {
+    if (m.trashed || !m.stackOf) continue;
+    const lead = leadIdOf(m.id, a);
+    if (lead === m.id) continue;
+    if (!map.has(lead)) map.set(lead, []);
+    map.get(lead).push(m);
+  }
+  return map;
+}
+// A copy for the page, with how many other versions it has
+const withStack = (m, sm) => ({ ...m, stackN: (sm.get(m.id) || []).length });
+
 function listingFor(folderId, a) {
   if (folderId && !folderAlive(folderId, a)) throw fail("NOT_FOUND");
   const folder = folderId ? a.folders.get(folderId) : TOP;
+  const sm = stackMap(a);
   return {
     ok: true,
     folder: { id: folderId, name: folder.name },
     path: pathTo(folderId, a),
     folders: [...a.folders.values()].filter((f) => !f.trashed && f.parentId === folderId).sort(byName).map(pubFolder),
-    images: [...a.images.values()].filter((m) => !m.trashed && m.folderId === folderId).sort(byName),
+    // Grouped pictures: only the one on the front shows
+    images: [...a.images.values()].filter((m) => !m.trashed && m.folderId === folderId && leadIdOf(m.id, a) === m.id)
+      .sort(byName).map((m) => withStack(m, sm)),
     next: null,
   };
 }
@@ -116,7 +144,7 @@ export async function bankList(folderId = "") {
   return r;
 }
 
-// Names and tags. tag: only pictures with that tag (any folder).
+// Names and tags. tag: only pictures with that tag (any folder). A match on any version shows its group.
 export async function bankSearch(q, tag = "") {
   const s = String(q || "").trim().toLowerCase();
   const tg = String(tag || "").trim().toLowerCase();
@@ -124,15 +152,23 @@ export async function bankSearch(q, tag = "") {
   if (s.length < 2 && !tg) return { ok: true, folders: [], images: [] };
   const hasTag = (m) => !tg || m.tags.some((t) => t.toLowerCase() === tg);
   const textOk = (m) => s.length < 2 || m.name.toLowerCase().includes(s) || m.tags.some((t) => t.toLowerCase().includes(s));
+  const sm = stackMap(a);
+  const seen = new Set();
+  const images = [];
+  for (const m of a.images.values()) {
+    if (m.trashed || !folderAlive(m.folderId, a) || !hasTag(m) || !textOk(m)) continue;
+    const lead = leadIdOf(m.id, a);
+    if (seen.has(lead)) continue;
+    seen.add(lead);
+    images.push(withStack(a.images.get(lead), sm));
+  }
   return {
     ok: true,
     folders: tg || s.length < 2 ? [] : [...a.folders.values()]
       .filter((f) => folderAlive(f.id, a) && f.name.toLowerCase().includes(s)).sort(byName).map(pubFolder),
-    images: [...a.images.values()]
-      .filter((m) => !m.trashed && folderAlive(m.folderId, a) && hasTag(m) && textOk(m)).sort(byName),
+    images: images.sort(byName),
   };
 }
-
 export async function bankStats() {
   const a = await loadAll(true);
   const imgs = [...a.images.values()].filter((m) => !m.trashed);
@@ -261,8 +297,13 @@ export async function bankMove(ids, kind, toId = "") {
   const a = await loadAll();
   if (toId && !folderAlive(toId, a)) throw fail("NOT_FOUND");
   const map = kind === "folder" ? a.folders : a.images;
-  const items = [...new Set(ids)].map((id) => map.get(id)).filter(Boolean);
+  let items = [...new Set(ids)].map((id) => map.get(id)).filter(Boolean);
   if (!items.length) throw fail("NOT_FOUND");
+  if (kind === "image") {
+    // A grouped picture moves with all its versions
+    const sm = stackMap(a);
+    items = [...new Set(items.flatMap((x) => [x, ...(sm.get(x.id) || [])]))];
+  }
   if (kind === "folder") {
     // Not into itself, or into a folder inside it
     for (let id = toId, g = 0; id && g++ < 40; id = (a.folders.get(id) || {}).parentId || "") {
@@ -284,6 +325,86 @@ export async function bankMove(ids, kind, toId = "") {
   todo.forEach((x) => { x[field] = toId; });
   listCache.clear();
   return { ok: true, moved: todo.length, toName };
+}
+
+// Saves group changes ({ item, data }) in batches of 400
+async function saveStack(changes) {
+  changes = changes.filter((c) => c.item);
+  if (!changes.length) return;
+  const me = await who();
+  for (let i = 0; i < changes.length; i += 400) {
+    const b = writeBatch(db);
+    changes.slice(i, i + 400).forEach((c) => b.update(doc(db, IMAGES, c.item.id), {
+      ...c.data, updatedAt: serverTimestamp(), updatedBy: me.name, updatedByUid: me.uid,
+    }));
+    await b.commit();
+  }
+  changes.forEach((c) => Object.assign(c.item, c.data));
+  listCache.clear();
+}
+
+// Every version in a picture's group: the front picture first, then the rest by name
+export async function bankStack(id) {
+  const a = await loadAll();
+  const lead = leadIdOf(id, a);
+  const l = a.images.get(lead);
+  if (!l || l.trashed) throw fail("NOT_FOUND");
+  return [l, ...(stackMap(a).get(lead) || []).sort(byName)].map((m) => ({ ...m }));
+}
+
+// Groups pictures as versions of frontId. Pictures already in a group bring their whole group.
+// Every version moves into the front picture's folder.
+export async function bankGroup(frontId, ids) {
+  const a = await loadAll();
+  const front = a.images.get(frontId);
+  if (!front || front.trashed) throw fail("NOT_FOUND");
+  const sm = stackMap(a);
+  const all = new Set();
+  [frontId, ...ids].forEach((id) => {
+    if (!a.images.has(id)) return;
+    const lead = leadIdOf(id, a);
+    [id, lead, ...(sm.get(lead) || []).map((x) => x.id)].forEach((x) => all.add(x));
+  });
+  const changes = [];
+  all.forEach((id) => {
+    const x = a.images.get(id);
+    if (!x || x.trashed) return;
+    const data = id === frontId ? { stackOf: "" } : { stackOf: frontId, folderId: front.folderId || "" };
+    if (Object.keys(data).some((k) => (x[k] || "") !== data[k])) changes.push({ item: x, data });
+  });
+  await saveStack(changes);
+  return { ok: true, count: all.size };
+}
+
+// Takes a picture out of its group. If it was on the front, the next version (by name) takes its place.
+export async function bankUngroup(id) {
+  const a = await loadAll();
+  const lead = leadIdOf(id, a);
+  const rest = (stackMap(a).get(lead) || []).sort(byName);
+  if (!rest.length) return { ok: true };
+  const changes = [];
+  if (id === lead) {
+    const [next, ...others] = rest;
+    changes.push({ item: next, data: { stackOf: "" } });
+    others.forEach((x) => changes.push({ item: x, data: { stackOf: next.id } }));
+  } else {
+    changes.push({ item: a.images.get(id), data: { stackOf: "" } });
+  }
+  await saveStack(changes);
+  return { ok: true };
+}
+
+// Puts a version on the front of its group
+export async function bankSetCover(id) {
+  const a = await loadAll();
+  const lead = leadIdOf(id, a);
+  if (lead === id) return { ok: true };
+  const changes = [{ item: a.images.get(id), data: { stackOf: "" } }];
+  [a.images.get(lead), ...(stackMap(a).get(lead) || [])].forEach((x) => {
+    if (x && x.id !== id) changes.push({ item: x, data: { stackOf: id } });
+  });
+  await saveStack(changes);
+  return { ok: true };
 }
 
 // New tags for pictures: [{ id, tags }]. Only the ones that changed are saved.
@@ -532,7 +653,7 @@ async function prepareImage(file) {
   return { blob, mime, name: base + EXT[mime], width, height, thumb: await makeThumb(img) };
 }
 
-export async function bankUpload(parentId, file, { driveId = "", tags = [] } = {}) {
+export async function bankUpload(parentId, file, { driveId = "", tags = [], stackOf = "" } = {}) {
   const p = await prepareImage(file);
   const me = await who();
   const tagList = normTags(tags);
@@ -544,13 +665,14 @@ export async function bankUpload(parentId, file, { driveId = "", tags = [] } = {
   await uploadBytes(sref(storage, thumbPath), p.thumb, { ...meta, contentType: p.thumb.type || "image/png" });
   await setDoc(ref, {
     name: p.name, folderId: parentId || "", size: p.blob.size, mime: p.mime, width: p.width, height: p.height,
-    fullPath, thumbPath, driveId, trashed: false, ...(tagList.length ? { tags: tagList } : {}),
+    fullPath, thumbPath, driveId, trashed: false, ...(tagList.length ? { tags: tagList } : {}), ...(stackOf ? { stackOf } : {}),
     createdAt: serverTimestamp(), createdBy: me.name, createdByUid: me.uid,
     updatedAt: serverTimestamp(), updatedBy: me.name, updatedByUid: me.uid,
   });
   const image = {
     kind: "image", id: ref.id, name: p.name, folderId: parentId || "", mime: p.mime, size: p.blob.size,
     width: p.width, height: p.height, fullPath, thumbPath, driveId, trashed: false, updated: Date.now(), tags: tagList,
+    stackOf: stackOf || "",
   };
   if (all) all.images.set(ref.id, image);
   listCache.clear();

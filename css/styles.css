@@ -17060,3 +17060,57 @@ body:not(.scan-app) .dkx-doc { top: calc(var(--topbar-h) + var(--recbar-h, 0px) 
   .ib-ai-use-row,.ib-ai-acts,.ib-ai-keepacts{position:sticky;bottom:-12px;z-index:2;padding:10px 0;background:#fff;
     box-shadow:0 -8px 12px -10px rgba(15,23,42,.35)}
 }
+
+
+/* ===== Image Bank: grouped versions ===== */
+.ib-thumbwrap{position:relative;display:block}
+.ib-stackn{position:absolute;right:6px;bottom:6px;display:inline-flex;align-items:center;gap:4px;padding:2px 8px;border-radius:999px;
+  background:rgba(15,23,42,.78);color:#fff;font-size:11.5px;font-weight:600;line-height:18px;pointer-events:none}
+.ib-stackn svg{width:13px;height:13px}
+.ib-tile.is-stack{box-shadow:5px 5px 0 -1px #fff,5px 5px 0 0 #cbd5e1,10px 10px 0 -1px #fff,10px 10px 0 0 #e2e8f0}
+.ib-tile.is-stack:hover{box-shadow:5px 5px 0 -1px #fff,5px 5px 0 0 #94a3b8,10px 10px 0 -1px #fff,10px 10px 0 0 #cbd5e1,0 4px 14px rgba(15,23,42,.08)}
+
+/* Group as versions */
+.ib-grp-dlg{width:min(580px,calc(100vw - 32px))}
+.ib-grp-list{display:flex;flex-direction:column;gap:4px;max-height:min(52vh,420px);overflow:auto;padding:4px;border:1px solid #e5e7eb;border-radius:10px}
+.ib-grp-row{display:flex;align-items:center;gap:8px;padding:4px 8px 4px 4px;border:1px solid transparent;border-radius:10px}
+.ib-grp-row:hover{background:#f8fafc}
+.ib-grp-row:has(input:checked){border-color:#99f6e4;background:#f0fdfa}
+.ib-grp-row[hidden]{display:none}
+.ib-grp-pick{flex:1;min-width:0;display:flex;align-items:center;gap:10px;padding:4px;cursor:pointer}
+.ib-grp-pick input{width:18px;height:18px;flex:none;margin:0;accent-color:#0f766e}
+.ib-grp-th{flex:none;display:grid;place-items:center;width:48px;height:48px;overflow:hidden;border-radius:8px;background:#f1f5f9;color:#94a3b8}
+.ib-grp-th img{width:100%;height:100%;object-fit:cover}
+.ib-grp-th svg{width:20px;height:20px}
+.ib-grp-t{flex:1;min-width:0;display:flex;flex-direction:column}
+.ib-grp-t b{overflow:hidden;font-size:14px;font-weight:600;text-overflow:ellipsis;white-space:nowrap}
+.ib-grp-t small{font-size:12px;color:#64748b}
+.ib-grp-front{flex:none;padding:4px 10px;border:1px solid #cbd5e1;border-radius:999px;background:#fff;font:inherit;font-size:12px;color:#475569;cursor:pointer}
+.ib-grp-front:hover{border-color:#0f766e;color:#0f766e}
+.ib-grp-front[aria-pressed="true"]{border-color:#0f766e;background:#0f766e;color:#fff;font-weight:600}
+.ib-grp-sum{margin:8px 0 0;font-size:13px;color:#475569}
+
+/* The versions viewer */
+.ib-stack{width:min(960px,calc(100vw - 2rem))}
+.ib-stack-t{min-width:0;display:flex;flex-direction:column}
+.ib-stack-t strong{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.ib-stack-t small{font-size:12.5px;color:#64748b}
+.ib-stack-body{display:grid;place-items:center;min-height:300px;padding:1.1rem;background:var(--surface-2)}
+.ib-stack-body img{max-width:100%;max-height:58vh;border-radius:8px;background:#fff}
+.ib-stack-strip{display:flex;gap:8px;padding:10px 14px;overflow-x:auto;border-top:1px solid var(--border)}
+.ib-sv{flex:none;display:flex;flex-direction:column;gap:4px;width:96px;padding:4px;border:2px solid #e5e7eb;border-radius:10px;background:#fff;
+  font:inherit;text-align:left;cursor:pointer}
+.ib-sv:hover{border-color:#99f6e4}
+.ib-sv.is-on{border-color:#0f766e;box-shadow:0 0 0 3px rgba(15,118,110,.15)}
+.ib-sv-img{display:grid;place-items:center;aspect-ratio:1/1;overflow:hidden;border-radius:7px;
+  background:#f8fafc repeating-conic-gradient(#eef2f6 0 25%,transparent 0 50%) 0 0/12px 12px}
+.ib-sv-img img{width:100%;height:100%;object-fit:contain}
+.ib-sv-img svg{width:24px;height:24px;color:#94a3b8}
+.ib-sv b{overflow:hidden;font-size:12px;font-weight:600;color:#0f172a;text-overflow:ellipsis;white-space:nowrap}
+.ib-sv em{font-size:10.5px;font-style:normal;font-weight:700;color:#0f766e}
+.ib-stack-acts{display:flex;flex-wrap:wrap;align-items:center;gap:8px;padding:10px 14px 14px;border-top:1px solid var(--border)}
+.ib-stack-acts:empty{display:none}
+.ib-stack-acts .ff-btn svg{width:16px;height:16px}
+
+/* Ask AI step 3: three ways to keep it */
+.ib-ai-choose{grid-template-columns:repeat(auto-fit,minmax(200px,1fr))}
