@@ -350,8 +350,18 @@ export function openMaskEditor(p) {
     let img = null;
     let origC = null;
     let origSrc = "";
-    let W = 0;
+    let W = 0;               // the finished picture (after any crop)
     let H = 0;
+    let IW = 0;              // the photo as taken
+    let IH = 0;
+    let crop = md.crop && md.crop.w > 0 && md.crop.h > 0 ? { ...md.crop } : null;   // fractions of one photo (each half of a before-and-after)
+    let cropping = false;    // the crop box is showing
+    let cropWas = null;      // the crop before Crop… was pressed (for Cancel)
+    let shape = "free";
+    let ratio = null;        // the crop shape: width ÷ height, or null (free)
+    let covC = null;         // the photo with the eyes covered, as taken
+    let outC = null;         // the finished picture without Before, After and the logo
+    const fresh = () => { outC = null; covC = null; };
     let canvas = null;
     let ctx = null;
     let s = 1;
@@ -466,7 +476,9 @@ export function openMaskEditor(p) {
       if (errMsg && !working && !saving) { tone = "bad"; text = esc(errMsg); }
       else if (working) { tone = "wait"; text = "The AI is working on it. This usually takes 10 to 30 seconds."; }
       else if (saving) { tone = "wait"; text = "Saving… please keep this window open."; }
-      else if (phase === "fin") {
+      else if (phase === "fin" && cropping) {
+        text = "<b>Crop:</b> drag the box to move it, or a corner to resize it. Press <b>Done</b> when it's right.";
+      } else if (phase === "fin") {
         text = "<b>Step 3:</b> check the eyes are covered, and that Before, After and the logo are where you want them (drag them to move them). Then tick <b>I've checked the whole photo</b> and press <b>Save privacy copy</b>.";
       } else if (results.length && cur < 0) {
         text = "You're looking at the original. <b>Tap a version</b> to use it, or describe a change to make a new one.";
@@ -579,7 +591,7 @@ export function openMaskEditor(p) {
         if (!dlg.isConnected) return;
         if (r && r.image) {
           const ai = await loadImg(`data:${r.image.mime};base64,${r.image.data}`);
-          const made = strict ? keepChanged(from, ai, W, H) : { canvas: sizedCanvas(ai, W, H), changed: null };
+          const made = strict ? keepChanged(from, ai, IW, IH) : { canvas: sizedCanvas(ai, IW, IH), changed: null };
           const steps = (parent >= 0 ? results[parent].steps : []).concat(prompt);
           results.push({ canvas: made.canvas, src: previewSrc(made.canvas), prompt, steps, parent, changed: made.changed, strict });
           cur = results.length - 1;
@@ -646,11 +658,195 @@ export function openMaskEditor(p) {
       }
       return logoWhite;
     }
+    /* --- crop: one photo, or both halves of a before-and-after cropped the same way --- */
+    // One photo's area in the photo as taken. dx, dy: where the second half starts.
+    function cell() {
+      if (layout === "side") return { cw: IW / 2, ch: IH, dx: IW / 2, dy: 0 };
+      if (layout === "stacked") return { cw: IW, ch: IH / 2, dx: 0, dy: IH / 2 };
+      return { cw: IW, ch: IH, dx: 0, dy: 0 };
+    }
+    function pieces() {
+      const c = cell();
+      const pw = Math.max(1, Math.round(crop.w * c.cw));
+      const ph = Math.max(1, Math.round(crop.h * c.ch));
+      return { c, pw, ph, gap: layout === "single" ? 0 : Math.max(2, Math.round(Math.max(pw, ph) * 0.006)) };
+    }
+    // The finished picture's size
+    function sizeOut() {
+      if (!crop) { W = IW; H = IH; return; }
+      const { pw, ph, gap } = pieces();
+      W = layout === "side" ? pw * 2 + gap : pw;
+      H = layout === "stacked" ? ph * 2 + gap : ph;
+    }
+    // The photo (or AI version) with the eyes covered, as taken
+    function covered() {
+      if (covC) return covC;
+      const b0 = base();
+      const c = document.createElement("canvas");
+      c.width = IW;
+      c.height = IH;
+      const g = c.getContext("2d");
+      g.drawImage(b0, 0, 0, IW, IH);
+      if (eyesOn && boxes) boxes.forEach((b) => drawBox(g, b0, { ...b, k: kind }, IW, IH));
+      covC = c;
+      return c;
+    }
+    // The finished picture without Before, After and the logo: cropped, with a thin white line between the halves
+    function out() {
+      if (outC) return outC;
+      const cv = covered();
+      if (!crop) { outC = cv; return cv; }
+      const { c, pw, ph, gap } = pieces();
+      const o = document.createElement("canvas");
+      o.width = W;
+      o.height = H;
+      const g = o.getContext("2d");
+      g.fillStyle = "#fff";
+      g.fillRect(0, 0, W, H);
+      const sx = crop.x * c.cw;
+      const sy = crop.y * c.ch;
+      const sw = crop.w * c.cw;
+      const sh = crop.h * c.ch;
+      g.drawImage(cv, sx, sy, sw, sh, 0, 0, pw, ph);
+      if (layout === "side") g.drawImage(cv, sx + c.dx, sy, sw, sh, pw + gap, 0, pw, ph);
+      if (layout === "stacked") g.drawImage(cv, sx, sy + c.dy, sw, sh, 0, ph + gap, pw, ph);
+      outC = o;
+      return o;
+    }
+    // The crop box (and its copy on the other half): dark outside, corners to drag
+    function cropRects() {
+      const c = cell();
+      const r = crop || { x: 0, y: 0, w: 1, h: 1 };
+      const a = { x: r.x * c.cw, y: r.y * c.ch, w: r.w * c.cw, h: r.h * c.ch };
+      return layout === "single" ? [a] : [a, { ...a, x: a.x + c.dx, y: a.y + c.dy }];
+    }
+    function drawCropBox() {
+      const rs = cropRects();
+      ctx.save();
+      ctx.fillStyle = "rgba(15, 23, 42, .6)";
+      ctx.beginPath();
+      ctx.rect(0, 0, IW, IH);
+      rs.forEach((r) => ctx.rect(r.x, r.y, r.w, r.h));
+      ctx.fill("evenodd");
+      rs.forEach((r) => {
+        ctx.strokeStyle = "#fff";
+        ctx.lineWidth = 2 / s;
+        ctx.strokeRect(r.x, r.y, r.w, r.h);
+        ctx.save();
+        ctx.globalAlpha = 0.45;
+        ctx.lineWidth = 1 / s;
+        ctx.beginPath();
+        [1, 2].forEach((i) => {
+          ctx.moveTo(r.x + (r.w * i) / 3, r.y); ctx.lineTo(r.x + (r.w * i) / 3, r.y + r.h);
+          ctx.moveTo(r.x, r.y + (r.h * i) / 3); ctx.lineTo(r.x + r.w, r.y + (r.h * i) / 3);
+        });
+        ctx.stroke();
+        ctx.restore();
+        const hs = 14 / s;
+        ctx.fillStyle = "#fff";
+        [[r.x, r.y], [r.x + r.w, r.y], [r.x, r.y + r.h], [r.x + r.w, r.y + r.h]]
+          .forEach(([x, y]) => ctx.fillRect(x - hs / 2, y - hs / 2, hs, hs));
+      });
+      ctx.restore();
+    }
+    function cropDown(e, q) {
+      const c = cell();
+      const second = (layout === "side" && q.x >= c.dx) || (layout === "stacked" && q.y >= c.dy);
+      const dx = second ? c.dx : 0;
+      const dy = second ? c.dy : 0;
+      const p = { x: q.x - dx, y: q.y - dy };
+      const r = crop || { x: 0, y: 0, w: 1, h: 1 };
+      const b = { x: r.x * c.cw, y: r.y * c.ch, w: r.w * c.cw, h: r.h * c.ch };
+      const t = 18 / s;
+      const corners = [[b.x, b.y], [b.x + b.w, b.y], [b.x, b.y + b.h], [b.x + b.w, b.y + b.h]];
+      const k = corners.findIndex(([x, y]) => Math.abs(p.x - x) <= t && Math.abs(p.y - y) <= t);
+      e.preventDefault();
+      canvas.setPointerCapture(e.pointerId);
+      if (k >= 0) {
+        const [ax, ay] = corners[3 - k];   // the opposite corner stays put
+        drag = { kind: "crop", mode: "size", id: e.pointerId, dx, dy, ax, ay };
+      } else if (p.x >= b.x && p.x <= b.x + b.w && p.y >= b.y && p.y <= b.y + b.h) {
+        drag = { kind: "crop", mode: "move", id: e.pointerId, dx, dy, ox: p.x - b.x, oy: p.y - b.y, bw: b.w, bh: b.h };
+      } else {
+        drag = { kind: "crop", mode: "size", id: e.pointerId, dx, dy, ax: clamp(p.x, 0, c.cw), ay: clamp(p.y, 0, c.ch) };   // a new box
+      }
+    }
+    function cropMove(e, q) {
+      if (!drag || drag.kind !== "crop") { canvas.style.cursor = "crosshair"; return; }
+      if (e.pointerId !== drag.id) return;
+      const c = cell();
+      const px = q.x - drag.dx;
+      const py = q.y - drag.dy;
+      let b;
+      if (drag.mode === "move") {
+        b = { x: clamp(px - drag.ox, 0, c.cw - drag.bw), y: clamp(py - drag.oy, 0, c.ch - drag.bh), w: drag.bw, h: drag.bh };
+      } else {
+        const x = clamp(px, 0, c.cw);
+        const y = clamp(py, 0, c.ch);
+        let w = Math.abs(x - drag.ax);
+        let h = Math.abs(y - drag.ay);
+        if (ratio) {   // keep the chosen shape, inside the photo
+          if (w / Math.max(h, 1) > ratio) h = w / ratio; else w = h * ratio;
+          const maxW = x >= drag.ax ? c.cw - drag.ax : drag.ax;
+          const maxH = y >= drag.ay ? c.ch - drag.ay : drag.ay;
+          const f = Math.min(1, maxW / Math.max(w, 1), maxH / Math.max(h, 1));
+          w *= f;
+          h *= f;
+        }
+        w = Math.min(c.cw, Math.max(w, 24 / s));
+        h = Math.min(c.ch, Math.max(h, 24 / s));
+        b = { x: clamp(x >= drag.ax ? drag.ax : drag.ax - w, 0, c.cw - w), y: clamp(y >= drag.ay ? drag.ay : drag.ay - h, 0, c.ch - h), w, h };
+      }
+      crop = { x: b.x / c.cw, y: b.y / c.ch, w: Math.min(1, b.w / c.cw), h: Math.min(1, b.h / c.ch) };
+      dirty = true;
+      redraw();
+    }
+    // A shape: the biggest box of that shape around the same middle, about the same size as now
+    function setShape(k) {
+      const c = cell();
+      shape = k;
+      ratio = { free: null, photo: c.cw / c.ch, square: 1, portrait: 4 / 5, landscape: 4 / 3 }[k] || null;
+      if (ratio) {
+        const r = crop || { x: 0, y: 0, w: 1, h: 1 };
+        const w0 = Math.min(c.cw, c.ch * ratio);
+        const h0 = w0 / ratio;
+        const f = clamp(Math.sqrt((r.w * c.cw * r.h * c.ch) / (w0 * h0)), 0.2, 1);
+        const w = w0 * f;
+        const h = h0 * f;
+        const x = clamp((r.x + r.w / 2) * c.cw - w / 2, 0, c.cw - w);
+        const y = clamp((r.y + r.h / 2) * c.ch - h / 2, 0, c.ch - h);
+        crop = { x: x / c.cw, y: y / c.ch, w: w / c.cw, h: h / c.ch };
+        dirty = true;
+      }
+      drawSide();
+      redraw();
+    }
+    function startCrop() {
+      cropWas = crop ? { ...crop } : null;
+      if (!crop) crop = { x: 0.05, y: 0.05, w: 0.9, h: 0.9 };
+      cropping = true;
+      drag = null;
+      drawSide();
+      drawNext();
+      syncSave();
+      requestAnimationFrame(fit);
+    }
+    function endCrop(keep) {
+      if (!keep) crop = cropWas;
+      else if (crop && crop.w > 0.995 && crop.h > 0.995) crop = null;
+      if (keep && JSON.stringify(crop) !== JSON.stringify(cropWas)) { labels.a = null; labels.b = null; dirty = true; }
+      cropping = false;
+      drag = null;
+      outC = null;
+      sizeOut();
+      drawFin();
+      requestAnimationFrame(fit);
+    }
+
     // Everything that goes into the privacy copy
     function paint(g) {
-      const b0 = base();
-      g.drawImage(b0, 0, 0, W, H);
-      if (eyesOn && boxes) boxes.forEach((b) => drawBox(g, b0, { ...b, k: kind }, W, H));
+      if (cropping) { g.drawImage(covered(), 0, 0, IW, IH); return; }   // the crop box is drawn over it
+      g.drawImage(out(), 0, 0, W, H);
       if (labelsOn()) {
         ["b", "a"].forEach((k) => {
           const r = lblRect(k);
@@ -667,8 +863,9 @@ export function openMaskEditor(p) {
     }
     function redraw() {
       if (!ctx || !img || phase !== "fin") return;
-      ctx.clearRect(0, 0, W, H);
+      ctx.clearRect(0, 0, cropping ? IW : W, cropping ? IH : H);
       paint(ctx);
+      if (cropping) { drawCropBox(); return; }
       if (drag) {
         const r = drag.kind === "logo" ? logoRect() : lblRect(drag.key);
         ctx.save();
@@ -683,12 +880,14 @@ export function openMaskEditor(p) {
       if (!img || !canvas || phase !== "fin") return;
       const stage = $('[data-role="stage"]');
       if (!stage.clientWidth) return;
-      s = Math.min(1, Math.max(200, stage.clientWidth - 16) / W, Math.max(200, stage.clientHeight - 16) / H);
+      const vw = cropping ? IW : W;   // while cropping, the whole photo shows
+      const vh = cropping ? IH : H;
+      s = Math.min(1, Math.max(200, stage.clientWidth - 16) / vw, Math.max(200, stage.clientHeight - 16) / vh);
       const dpr = window.devicePixelRatio || 1;
-      canvas.width = Math.round(W * s * dpr);
-      canvas.height = Math.round(H * s * dpr);
-      canvas.style.width = `${Math.round(W * s)}px`;
-      canvas.style.height = `${Math.round(H * s)}px`;
+      canvas.width = Math.round(vw * s * dpr);
+      canvas.height = Math.round(vh * s * dpr);
+      canvas.style.width = `${Math.round(vw * s)}px`;
+      canvas.style.height = `${Math.round(vh * s)}px`;
       ctx.setTransform(s * dpr, 0, 0, s * dpr, 0, 0);
       redraw();
     }
@@ -699,7 +898,7 @@ export function openMaskEditor(p) {
       const aiSum = `<div class="pm-sec"><p class="pm-h"><span class="pm-n">${SPARK}</span>AI changes</p>
         <p class="pm-tip">${r ? `${esc(r.steps.join(" · "))}${r.strict ? "" : " (the AI's whole picture)"}` : "None: the photo as it was taken."}
           <button type="button" class="pm-link" data-pc="back">Change</button></p></div>`;
-      const eyes = `<div class="pm-sec"><p class="pm-h"><span class="pm-n">1</span>Cover the eyes</p>
+      const eyes = `<div class="pm-sec"><p class="pm-h"><span class="pm-n">2</span>Cover the eyes</p>
         <label class="pm-sw"><input type="checkbox" data-sc="eyes"${eyesOn ? " checked" : ""} /><span>Cover the eyes</span></label>
         ${eyesOn ? `<div class="pm-row"><small>How</small>${chip("data-kind", "bar", kind === "bar", "Black bar")}${chip("data-kind", "pixel", kind === "pixel", "Pixelate")}
           <button type="button" class="pm-link" data-pc="refind"${eyesBusy ? " disabled" : ""}>Look again</button></div>
@@ -737,14 +936,29 @@ export function openMaskEditor(p) {
           <p class="pm-tip">Drag the logo on the photo to move it.${logo.x != null
             ? ' <button type="button" class="pm-link" data-pc="logohome">Back to the corner</button>' : ""}</p>
         </div>` : ""}`;
-      return `${aiSum}${eyes}
-        <div class="pm-sec"><p class="pm-h"><span class="pm-n">2</span>Before and After</p>${lbl}</div>
-        <div class="pm-sec"><p class="pm-h"><span class="pm-n">3</span>Logo</p>${lg}</div>`;
+      const SHAPES = [["free", "Free"], ["photo", "As taken"], ["square", "Square"], ["portrait", "Portrait 4:5"], ["landscape", "Landscape 4:3"]];
+      const two = layout !== "single";
+      const cr = cropping
+        ? `<div class="pm-sec is-crop"><p class="pm-h"><span class="pm-n">1</span>Crop</p>
+          <div class="pm-row pm-wrap"><small>Shape</small>${SHAPES.map(([k, l]) => chip("data-shape", k, shape === k, l)).join("")}</div>
+          <p class="pm-tip">${two ? "Crop the Before half: the After half is cropped the same way, so they stay matched. " : ""}Drag the box to move it,
+            drag a corner to resize it, or drag across the photo to draw a new box.</p>
+          <div class="pm-row"><button type="button" class="ff-btn is-primary" data-pc="cropdone">Done</button>
+            <button type="button" class="lh-btn is-quiet" data-pc="cropcancel">Cancel</button></div></div>`
+        : `<div class="pm-sec"><p class="pm-h"><span class="pm-n">1</span>Crop</p>
+          <p class="pm-tip">${crop ? `Cropped to ${W} × ${H} px.`
+            : `Trim the edges, e.g. to leave out a bracelet at the wrist or the room behind.${two ? " Both halves are cropped the same way." : ""}`}</p>
+          <div class="pm-row"><button type="button" class="ff-btn" data-pc="crop">${crop ? "Change crop" : "Crop…"}</button>
+            ${crop ? '<button type="button" class="lh-btn is-quiet" data-pc="cropoff">Remove crop</button>' : ""}</div></div>`;
+      if (cropping) return aiSum + cr;
+      return `${aiSum}${cr}${eyes}
+        <div class="pm-sec"><p class="pm-h"><span class="pm-n">3</span>Before and After</p>${lbl}</div>
+        <div class="pm-sec"><p class="pm-h"><span class="pm-n">4</span>Logo</p>${lg}</div>`;
     }
     const drawSide = () => { $('[data-role="side"]').innerHTML = sideHtml(); };
     function syncSave() {
-      const something = cur >= 0 || (eyesOn && boxes && boxes.length) || labelsOn() || (logo.on && logoImg);
-      $('[data-pc="save"]').disabled = saving || !img || !something || (logo.on && !logoImg) || !okBox.checked;
+      const something = cur >= 0 || crop || (eyesOn && boxes && boxes.length) || labelsOn() || (logo.on && logoImg);
+      $('[data-pc="save"]').disabled = saving || cropping || !img || !something || (logo.on && !logoImg) || !okBox.checked;
     }
     function drawFin() { drawSteps(); drawNext(); drawSide(); redraw(); syncSave(); }
 
@@ -752,6 +966,8 @@ export function openMaskEditor(p) {
     function goFinish() {
       phase = "fin";
       errMsg = "";
+      fresh();      // the version may have changed
+      sizeOut();
       $('[data-role="aibox"]').hidden = true;
       $('[data-role="finbox"]').hidden = false;
       drawFin();
@@ -763,6 +979,7 @@ export function openMaskEditor(p) {
     function goBack() {
       phase = "ai";
       errMsg = "";
+      if (cropping) { cropping = false; crop = cropWas; drag = null; }
       $('[data-role="finbox"]').hidden = true;
       $('[data-role="aibox"]').hidden = false;
       drawAi();
@@ -776,7 +993,8 @@ export function openMaskEditor(p) {
         const lm = await landmarker();
         const faces = (lm.detect(base()) || {}).faceLandmarks || [];
         if (!dlg.isConnected) return;
-        boxes = faces.map((f) => eyeBar(f, W, H, kind));
+        boxes = faces.map((f) => eyeBar(f, IW, IH, kind));
+        fresh();
         eyesFor = cur;
         eyeMsg = faces.length ? `${faces.length === 1 ? "1 face" : `${faces.length} faces`} found, eyes covered.`
           : "No face found in this photo, so there's nothing to cover.";
@@ -837,6 +1055,7 @@ export function openMaskEditor(p) {
     function down(e) {
       if (saving || !img || e.button > 0) return;
       const q = at(e);
+      if (cropping) { cropDown(e, q); return; }
       const ov = overlayAt(q);
       if (!ov) return;
       e.preventDefault();
@@ -847,6 +1066,7 @@ export function openMaskEditor(p) {
     function move(e) {
       if (!img) return;
       const q = at(e);
+      if (cropping) { cropMove(e, q); return; }
       if (!drag) { canvas.style.cursor = overlayAt(q) ? "move" : "default"; return; }
       if (e.pointerId !== drag.id) return;
       const r = drag.kind === "logo" ? logoRect() : lblRect(drag.key);
@@ -858,9 +1078,10 @@ export function openMaskEditor(p) {
     }
     function up(e) {
       if (!drag || e.pointerId !== drag.id) return;
+      const wasCrop = drag.kind === "crop";
       drag = null;
       drawSide();
-      redraw();
+      if (!wasCrop) redraw();
     }
 
     /* --- saving --- */
@@ -886,6 +1107,7 @@ export function openMaskEditor(p) {
           boxes: eyesOn && boxes ? boxes.map((b) => tidy({ ...b, k: kind })) : [],
           eyes: eyesOn,
           kind,
+          crop: crop ? { x: +crop.x.toFixed(4), y: +crop.y.toFixed(4), w: +crop.w.toFixed(4), h: +crop.h.toFixed(4) } : null,
           labels: {
             on: labelsOn(), before: labels.before.trim().slice(0, 30), after: labels.after.trim().slice(0, 30),
             size: +labels.size.toFixed(3), look: labels.look, place: labels.place, b: pos(labels.b), a: pos(labels.a),
@@ -980,14 +1202,19 @@ export function openMaskEditor(p) {
       }
       // Step 3
       const kd = t.closest("[data-kind]");
-      if (kd) { kind = kd.dataset.kind; changed(); return; }
+      if (kd) { kind = kd.dataset.kind; fresh(); changed(); return; }
+      const shp = t.closest("[data-shape]");
+      if (shp) { setShape(shp.dataset.shape); return; }
       const ly = t.closest("[data-lay]");
       if (ly) {
         layout = ly.dataset.lay;
         labels.a = null;
         labels.b = null;
         if (layout !== "single") labels.on = true;
+        outC = null;   // a crop follows the halves
+        sizeOut();
         changed();
+        requestAnimationFrame(fit);
         return;
       }
       const pl = t.closest("[data-place]");
@@ -1012,6 +1239,19 @@ export function openMaskEditor(p) {
       else if (a === "again" && results[cur]) { const r = results[cur]; run(r.prompt, r.parent); }
       else if (a === "more") { askOpen = true; drawAi(); ta.focus(); }
       else if (a === "refind") findEyes();
+      else if (a === "crop") startCrop();
+      else if (a === "cropdone") endCrop(true);
+      else if (a === "cropcancel") endCrop(false);
+      else if (a === "cropoff") {
+        crop = null;
+        outC = null;
+        labels.a = null;
+        labels.b = null;
+        dirty = true;
+        sizeOut();
+        drawFin();
+        requestAnimationFrame(fit);
+      }
       else if (a === "pick") pickLogo();
       else if (a === "afttime") { labels.after = aft; changed(); }
       else if (a === "lblhome") { labels.a = null; labels.b = null; changed(); }
@@ -1034,7 +1274,7 @@ export function openMaskEditor(p) {
       const d = e.target.dataset || {};
       if (d.role === "strict") { strict = e.target.checked; return; }
       if (d.role === "ok") { syncSave(); return; }
-      if (d.sc === "eyes") { eyesOn = e.target.checked; changed(); if (eyesOn && boxes === null) findEyes(); }
+      if (d.sc === "eyes") { eyesOn = e.target.checked; fresh(); changed(); if (eyesOn && boxes === null) findEyes(); }
       else if (d.sc === "lblon") { labels.on = e.target.checked; changed(); }
       else if (d.sc === "white") { logo.white = e.target.checked; logoWhite = null; changed(false); }
     });
@@ -1061,9 +1301,11 @@ export function openMaskEditor(p) {
         const im = await loadImg(src);
         if (!dlg.isConnected) return;
         img = im;
-        W = im.naturalWidth || 1;
-        H = im.naturalHeight || 1;
-        origC = sizedCanvas(im, W, H);
+        IW = im.naturalWidth || 1;
+        IH = im.naturalHeight || 1;
+        W = IW;
+        H = IH;
+        origC = sizedCanvas(im, IW, IH);
         origSrc = src;
         $('[data-role="orig"]').innerHTML = `<img src="${esc(src)}" alt="The photo as it was taken" />`;
         const stage = $('[data-role="stage"]');
@@ -1080,7 +1322,7 @@ export function openMaskEditor(p) {
           try {
             const aiIm = await loadImg(await photoFile(md.ai.base));
             if (!dlg.isConnected) return;
-            const c = sizedCanvas(aiIm, W, H);
+            const c = sizedCanvas(aiIm, IW, IH);
             const steps = Array.isArray(md.ai.steps) && md.ai.steps.length ? md.ai.steps : [md.ai.what || "AI changes"];
             results.push({ canvas: c, src: previewSrc(c), prompt: steps[steps.length - 1], steps, parent: -1,
               changed: null, strict: md.ai.strict !== false, saved: md.ai.base });

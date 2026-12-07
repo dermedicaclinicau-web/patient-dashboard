@@ -17550,3 +17550,7 @@ button.ph-tile:hover { border-color: #93c5fd; box-shadow: 0 4px 14px rgba(15, 23
 .pm-studio [data-role="finbox"] .pm-stage { min-height: 0; height: 100%; overflow: hidden; }
 .pm-studio [data-role="finbox"] .pm-side { max-height: none; height: 100%; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding-right: 6px; }
 .pm-studio [data-role="finbox"] .pm-foot { flex: none; margin-top: 12px; }
+
+/* Privacy copy studio: crop */
+.pm-row.pm-wrap { flex-wrap: wrap; }
+.pm-sec.is-crop { padding: 10px 12px; border-radius: 10px; background: #f0f9ff; }
