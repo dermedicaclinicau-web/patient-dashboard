@@ -119,7 +119,8 @@ async function readCol(name, fallback = null) {
 const USE_SOURCES = [
   { kind: "form", label: "Forms", one: "form",
     read: () => readCol("form_templates", () => where("status", "==", "live")),
-    name: (d) => d.name || "Untitled form", status: (d) => d.status || "", fields: (d) => d.fields },
+    name: (d) => d.name || "Untitled form", status: (d) => d.status || "", fields: (d) => d.fields,
+    href: () => "#/forms", list: true },   // list: goes to the Form Builder list, not the form itself
   { kind: "block", label: "Form blocks", one: "form block",
     read: async () => ({ docs: (await getDocs(query(collection(db, "form_blocks"), where("status", "==", "active"))))
       .docs.map((d) => ({ id: d.id, data: d.data() || {} })), partial: false }),
@@ -185,13 +186,21 @@ export async function bankUsage(items, { force = false } = {}) {
       const name = src.name(d.data);
       places.push({
         kind: src.kind, label: src.label, one: src.one, id: d.id, name, title: `${name} (${src.one})`,
-        status: src.status ? src.status(d.data) : "", spot, href: src.href ? src.href(d.id) : "",
+        status: src.status ? src.status(d.data) : "", spot, href: src.href ? src.href(d.id) : "", list: !!src.list,
       });
     });
   });
   const order = USE_SOURCES.map((s) => s.kind);
   places.sort((a, b) => order.indexOf(a.kind) - order.indexOf(b.kind) || a.name.localeCompare(b.name, "en-AU"));
   return { places, skipped, partial };
+}
+
+// Everywhere a picture is used, counting every version in its group
+export async function bankGroupUsage(id, opts = {}) {
+  const a = await loadAll();
+  const lead = leadIdOf(id, a);
+  const items = [a.images.get(lead), ...(stackMap(a).get(lead) || [])].filter(Boolean);
+  return bankUsage(items.length ? items : [{ id }], opts);
 }
 
 // For the grid: every picture's uses in one go.

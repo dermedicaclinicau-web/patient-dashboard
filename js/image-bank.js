@@ -5,7 +5,7 @@ import {
   bankList, cachedList, rememberList, bankSearch, bankMkdir, bankRename, bankTrash,
   bankUpload, bankImage, bankError, thumbFor, bankStats, migrateFromDrive,
   bankMove, bankSetTags, bankAllTags, bankFolders, bankCanEdit, normTags, bankReplace, bankAskAi,
-  bankStack, bankGroup, bankUngroup, bankSetCover, bankUsage, bankFolderPath, bankUsageMap,
+  bankStack, bankGroup, bankUngroup, bankSetCover, bankUsage, bankFolderPath, bankUsageMap, bankGroupUsage,
 } from "./image-bank-api.js";
 import { listFormTemplates } from "./form-templates.js";
 import { confirmDialog } from "./dialog.js";
@@ -446,8 +446,8 @@ function createBank(host, { mode = "manage", canEdit = false, onPick = null } = 
           ${n > 1 ? `<span class="ib-stackn">${I.stack}${n}</span>` : ""}
         </span>
         <span class="ib-name">${esc(m.name)}</span>
-        <span class="ib-usewrap" data-use="${esc(m.id)}">${useHtml(m)}</span>
       </button>
+      <div class="ib-usewrap" data-use="${esc(m.id)}">${useHtml(m)}</div>
       ${tg.length ? `<div class="ib-tags">${tg.slice(0, 3).map((t) => `<span class="ib-tag">${esc(t)}</span>`).join("")}${
         tg.length > 3 ? `<span class="ib-tag is-more">+${tg.length - 3}</span>` : ""}</div>` : ""}
       ${selectable ? `<label class="ib-check" title="Select"><input type="checkbox" data-sel="${esc(m.id)}"${on ? " checked" : ""}
@@ -474,7 +474,9 @@ function createBank(host, { mode = "manage", canEdit = false, onPick = null } = 
     const parts = Object.keys(USE_WORDS).filter((k) => u.kinds[k])
       .map((k) => `${u.kinds[k]} ${USE_WORDS[k][u.kinds[k] === 1 ? 0 : 1]}`);
     const text = parts.slice(0, 2).join(", ") + (parts.length > 2 ? ` +${parts.length - 2}` : "");
-    return `<span class="ib-used" title="Used in ${esc(parts.join(", "))}. Open Details to see where.">${I.link}<span>${esc(text)}</span></span>`;
+    if (picking) return `<span class="ib-used" title="Used in ${esc(parts.join(", "))}">${I.link}<span>${esc(text)}</span></span>`;
+    return `<button type="button" class="ib-used" data-uses="${esc(m.id)}" aria-haspopup="dialog"
+      title="Used in ${esc(parts.join(", "))}. Click to go there.">${I.link}<span>${esc(text)}</span></button>`;
   }
   let useTok = 0;
   function loadUse(force = false) {
@@ -679,7 +681,7 @@ function createBank(host, { mode = "manage", canEdit = false, onPick = null } = 
   /* ---------- The ⋯ menu ---------- */
   let menuEl = null;
   function outside(e) {
-    if (menuEl && !menuEl.contains(e.target) && !(e.target.closest && e.target.closest("[data-menu]"))) closeMenu();
+    if (menuEl && !menuEl.contains(e.target) && !(e.target.closest && e.target.closest("[data-menu], [data-uses]"))) closeMenu();
   }
   function closeMenu() {
     if (!menuEl) return;
@@ -735,6 +737,58 @@ function createBank(host, { mode = "manage", canEdit = false, onPick = null } = 
       window.addEventListener("scroll", closeMenu, true);
     }, 0);
     m.querySelector("button").focus();
+  }
+
+  /* ---------- The "used in" chip: go to where it's used ---------- */
+  async function openUses(btn) {
+    const id = btn.dataset.uses;
+    if (menuEl && menuEl.dataset.for === `use:${id}`) { closeMenu(); return; }
+    closeMenu();
+    const m = state.images.find((x) => x.id === id);
+    if (!m || btn.classList.contains("is-busy")) return;
+    btn.classList.add("is-busy");
+    let places;
+    try { places = (await bankGroupUsage(id)).places; }
+    catch (err) { showToast(bankError(err)); return; }
+    finally { btn.classList.remove("is-busy"); }
+    if (!btn.isConnected) return;
+    if (!places.length) { showToast("It isn't used anywhere now."); loadUse(true); return; }
+    // One place with its own page: straight there
+    if (places.length === 1 && places[0].href && !places[0].list) { location.hash = places[0].href; return; }
+    const STATUS = { live: "Live", draft: "Draft", archived: "Archived" };
+    const pop = document.createElement("div");
+    pop.className = "ib-menu ib-usepop";
+    pop.setAttribute("role", "dialog");
+    pop.setAttribute("aria-label", `Where “${m.name}” is used`);
+    pop.dataset.for = `use:${id}`;
+    pop.innerHTML = `
+      <div class="ib-usepop-h"><b>Used in ${plural(places.length, "place")}</b>${
+        m.stackN ? `<small>Counting all ${m.stackN + 1} versions</small>` : ""}</div>
+      <ul>${places.map((p) => {
+        const inner = `<span class="ib-usepop-t"><b>${esc(p.name)}</b><small>${esc([p.one, p.spot].filter(Boolean).join(" · "))}</small></span>
+          ${p.status ? `<span class="ib-use-st is-${esc(p.status)}">${esc(STATUS[p.status] || p.status)}</span>` : ""}
+          ${p.href ? `<span class="ib-usepop-go">${p.list ? "Form Builder" : "Open"}${I.chev}</span>` : ""}`;
+        return `<li>${p.href ? `<a class="ib-usepop-i" href="${esc(p.href)}">${inner}</a>` : `<div class="ib-usepop-i">${inner}</div>`}</li>`;
+      }).join("")}</ul>
+      <button type="button" class="ib-menu-i" data-uact="info">${I.info}<span>Details…</span></button>`;
+    (host.closest("dialog") || document.body).appendChild(pop);
+    const r = btn.getBoundingClientRect();
+    pop.style.top = `${Math.max(8, Math.min(r.bottom + 6, innerHeight - pop.offsetHeight - 8))}px`;
+    pop.style.left = `${Math.max(8, Math.min(r.left, innerWidth - pop.offsetWidth - 8))}px`;
+    pop.addEventListener("click", (e) => {
+      if (e.target.closest("a[href]")) { setTimeout(closeMenu, 0); return; }   // let the link go first
+      if (e.target.closest('[data-uact="info"]')) { closeMenu(); infoDialog(m); }
+    });
+    pop.addEventListener("keydown", (e) => {
+      if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); closeMenu(); btn.focus(); }
+    });
+    menuEl = pop;
+    setTimeout(() => {
+      document.addEventListener("pointerdown", outside, true);
+      window.addEventListener("resize", closeMenu);
+      window.addEventListener("scroll", closeMenu, true);
+    }, 0);
+    (pop.querySelector("a[href]") || pop.querySelector("button")).focus();
   }
 
   /* ---------- Actions ---------- */
@@ -878,7 +932,7 @@ function createBank(host, { mode = "manage", canEdit = false, onPick = null } = 
           <li><div class="ib-use-main"><b>${esc(p.name)}</b>${p.status
             ? `<span class="ib-use-st is-${esc(p.status)}">${esc(STATUS[p.status] || p.status)}</span>` : ""}
             ${p.spot ? `<small>${esc(p.spot)}</small>` : ""}</div>
-            ${p.href ? `<a class="lh-btn" href="${esc(p.href)}">Open</a>` : ""}</li>`).join("")}</ul></div>`).join("")
+            ${p.href ? `<a class="lh-btn" href="${esc(p.href)}">${p.list ? "Form Builder" : "Open"}</a>` : ""}</li>`).join("")}</ul></div>`).join("")
         : `<p class="ib-use-none">${I.check}<span>Not used by any form, form block, task email, aftercare or marketing email.</span></p>`) + notes;
     }
     const load = (force) => {
@@ -1696,6 +1750,8 @@ function createBank(host, { mode = "manage", canEdit = false, onPick = null } = 
     if (mb) { openMenu(mb); return; }
     const vb = t.closest("[data-view]");
     if (vb) { setView(vb.dataset.view); return; }
+    const ub = t.closest("[data-uses]");
+    if (ub) { openUses(ub); return; }
     if (t.closest(".ib-check")) return;   // the tick box looks after itself (change event)
     const openBtn = t.closest("[data-open]");
     if (openBtn) { open(openBtn.dataset.open); return; }
