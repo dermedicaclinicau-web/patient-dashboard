@@ -33,10 +33,20 @@ const I = {
   info: ic('<circle cx="12" cy="12" r="10"/><line x1="12" y1="16" x2="12" y2="12"/><line x1="12" y1="8" x2="12.01" y2="8"/>'),
   link: ic('<path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/>'),
   unlink: ic('<path d="M18.84 12.25l1.72-1.71a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M5.17 11.75l-1.71 1.71a5 5 0 0 0 7.07 7.07l1.71-1.71"/><line x1="8" y1="2" x2="8" y2="5"/><line x1="2" y1="8" x2="5" y2="8"/><line x1="16" y1="19" x2="16" y2="22"/><line x1="19" y1="16" x2="22" y2="16"/>'),
+  gridLg: ic('<rect x="3" y="3" width="8" height="8" rx="1.5"/><rect x="13" y="3" width="8" height="8" rx="1.5"/><rect x="3" y="13" width="8" height="8" rx="1.5"/><rect x="13" y="13" width="8" height="8" rx="1.5"/>'),
+  gridMd: ic('<rect x="3" y="3" width="5" height="5" rx="1"/><rect x="9.5" y="3" width="5" height="5" rx="1"/><rect x="16" y="3" width="5" height="5" rx="1"/><rect x="3" y="9.5" width="5" height="5" rx="1"/><rect x="9.5" y="9.5" width="5" height="5" rx="1"/><rect x="16" y="9.5" width="5" height="5" rx="1"/><rect x="3" y="16" width="5" height="5" rx="1"/><rect x="9.5" y="16" width="5" height="5" rx="1"/><rect x="16" y="16" width="5" height="5" rx="1"/>'),
+  gridSm: ic('<g stroke-width="2.6"><line x1="4" y1="4" x2="4.01" y2="4"/><line x1="9.3" y1="4" x2="9.31" y2="4"/><line x1="14.7" y1="4" x2="14.71" y2="4"/><line x1="20" y1="4" x2="20.01" y2="4"/><line x1="4" y1="9.3" x2="4.01" y2="9.3"/><line x1="9.3" y1="9.3" x2="9.31" y2="9.3"/><line x1="14.7" y1="9.3" x2="14.71" y2="9.3"/><line x1="20" y1="9.3" x2="20.01" y2="9.3"/><line x1="4" y1="14.7" x2="4.01" y2="14.7"/><line x1="9.3" y1="14.7" x2="9.31" y2="14.7"/><line x1="14.7" y1="14.7" x2="14.71" y2="14.7"/><line x1="20" y1="14.7" x2="20.01" y2="14.7"/><line x1="4" y1="20" x2="4.01" y2="20"/><line x1="9.3" y1="20" x2="9.31" y2="20"/><line x1="14.7" y1="20" x2="14.71" y2="20"/><line x1="20" y1="20" x2="20.01" y2="20"/></g>'),
+  list: ic('<rect x="3" y="4" width="5" height="4" rx="1"/><rect x="3" y="10" width="5" height="4" rx="1"/><rect x="3" y="16" width="5" height="4" rx="1"/><line x1="11" y1="6" x2="21" y2="6"/><line x1="11" y1="12" x2="21" y2="12"/><line x1="11" y1="18" x2="21" y2="18"/>'),
 };
 const byName = (a, b) => String(a.name).localeCompare(String(b.name), "en-AU", { numeric: true });
 const plural = (n, w) => `${n} ${w}${n === 1 ? "" : "s"}`;
 const tagsOf = (m) => (Array.isArray(m.tags) ? m.tags : []);
+// How pictures are shown: [key, icon, label]. Remembered on this computer.
+const VIEWS = [["lg", I.gridLg, "Large pictures"], ["md", I.gridMd, "Medium pictures"], ["sm", I.gridSm, "Small pictures"], ["list", I.list, "List"]];
+const VIEW_KEY = "ib-view";
+const savedView = () => {
+  try { const v = localStorage.getItem(VIEW_KEY); return VIEWS.some(([k]) => k === v) ? v : "md"; } catch { return "md"; }
+};
 // The line under a picture's name: [one, many], in this order
 const USE_WORDS = {
   form: ["form", "forms"], block: ["form block", "form blocks"], task: ["task email", "task emails"],
@@ -361,12 +371,15 @@ function createBank(host, { mode = "manage", canEdit = false, onPick = null } = 
   const state = { folderId: "", path: [], folders: [], images: [], next: null, q: "", tag: "", unused: false, searching: false, sel: new Set(), tags: [], use: null };
   let token = 0;
   let observer = null;
+  let view = savedView();
 
   host.innerHTML = `
-    <div class="ib${picking ? " is-picking" : ""}">
+    <div class="ib is-v-${view}${picking ? " is-picking" : ""}">
       <div class="ib-bar">
         <nav class="ib-crumbs" data-role="crumbs" aria-label="Folder"></nav>
         <div class="ib-actions">
+          <div class="ib-views" role="group" aria-label="How to show pictures">${VIEWS.map(([k, icon, label]) =>
+            `<button type="button" class="ib-view" data-view="${k}" aria-pressed="${k === view}" title="${label}">${icon}<span class="sr-only">${label}</span></button>`).join("")}</div>
           <label class="ib-search">${I.search}
             <input type="search" data-role="q" placeholder="Search names and tags" aria-label="Search images by name or tag" />
           </label>
@@ -396,6 +409,18 @@ function createBank(host, { mode = "manage", canEdit = false, onPick = null } = 
   const qInput = $('[data-role="q"]');
   const tagRow = $('[data-role="tagrow"]');
   const selBar = $('[data-role="selbar"]');
+
+  /* ---------- Large, medium, small or a list ---------- */
+  function setView(v) {
+    if (v === view) return;
+    closeMenu();
+    root.classList.remove(`is-v-${view}`);
+    view = v;
+    root.classList.add(`is-v-${view}`);
+    host.querySelectorAll("[data-view]").forEach((b) => b.setAttribute("aria-pressed", String(b.dataset.view === view)));
+    try { localStorage.setItem(VIEW_KEY, view); } catch { /* not essential */ }
+    watchThumbs();   // more tiles may be on screen now
+  }
 
   /* ---------- Drawing ---------- */
   const menuBtn = (kind, x) => canEdit ? `<button type="button" class="ib-menu-btn" data-menu="${esc(x.id)}" data-kind="${kind}"
@@ -1669,6 +1694,8 @@ function createBank(host, { mode = "manage", canEdit = false, onPick = null } = 
     const t = e.target;
     const mb = t.closest("[data-menu]");
     if (mb) { openMenu(mb); return; }
+    const vb = t.closest("[data-view]");
+    if (vb) { setView(vb.dataset.view); return; }
     if (t.closest(".ib-check")) return;   // the tick box looks after itself (change event)
     const openBtn = t.closest("[data-open]");
     if (openBtn) { open(openBtn.dataset.open); return; }
