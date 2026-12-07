@@ -17542,7 +17542,11 @@ button.ph-tile:hover { border-color: #93c5fd; box-shadow: 0 4px 14px rgba(15, 23
 .pm-warnline { color: #b45309; font-weight: 600; }
 
 /* Privacy copy studio: the two halves sit in the window the same way as Ask AI, so the right-hand panel scrolls */
-.pm-studio > [data-role="aibox"]:not([hidden]),
-.pm-studio > [data-role="finbox"]:not([hidden]) { display: contents; }
+.pm-studio > [data-role="aibox"]:not([hidden]) { display: contents; }
 .pm-studio .ib-ai-side { max-height: calc(100vh - 280px); overflow-y: auto; overscroll-behavior: contain; padding-right: 6px; }
-.pm-studio .pm-side { max-height: calc(100vh - 300px); overflow-y: auto; }
+/* Step 3 fits the window: the photo shrinks to fit, the right-hand panel scrolls, the Save bar stays in view */
+.pm-studio > [data-role="finbox"]:not([hidden]) { display: flex; flex-direction: column; height: calc(100vh - 370px); min-height: 420px; }
+.pm-studio [data-role="finbox"] .pm-main { flex: 1; min-height: 0; grid-template-rows: minmax(0, 1fr); align-items: stretch; }
+.pm-studio [data-role="finbox"] .pm-stage { min-height: 0; height: 100%; overflow: hidden; }
+.pm-studio [data-role="finbox"] .pm-side { max-height: none; height: 100%; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding-right: 6px; }
+.pm-studio [data-role="finbox"] .pm-foot { flex: none; margin-top: 12px; }

@@ -681,7 +681,7 @@ export function openMaskEditor(p) {
       if (!img || !canvas || phase !== "fin") return;
       const stage = $('[data-role="stage"]');
       if (!stage.clientWidth) return;
-      s = Math.min(1, Math.max(200, stage.clientWidth - 16) / W, Math.max(300, innerHeight * 0.66) / H);
+      s = Math.min(1, Math.max(200, stage.clientWidth - 16) / W, Math.max(200, stage.clientHeight - 16) / H);
       const dpr = window.devicePixelRatio || 1;
       canvas.width = Math.round(W * s * dpr);
       canvas.height = Math.round(H * s * dpr);
