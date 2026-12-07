@@ -17236,3 +17236,57 @@ a.ib-usepop-i:hover,a.ib-usepop-i:focus-visible{background:#f0fdfa;outline:none}
 .ib-usepop-go{flex:none;display:inline-flex;align-items:center;gap:2px;font-size:12px;font-weight:600;color:#0f766e;white-space:nowrap}
 .ib-usepop-go svg{width:13px;height:13px}
 .ib-usepop > .ib-menu-i{margin-top:4px;border-top:1px solid #f1f5f9;border-radius:0 0 7px 7px}
+
+/* ===== Image Bank: patient photos folders ===== */
+.ib-photobar { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; padding: 10px 14px; margin: 0 0 12px;
+  border: 1px solid #bfdbfe; background: #eff6ff; border-radius: 12px; font-size: .9rem; color: #1e3a8a; }
+.ib-photobar > svg { width: 18px; height: 18px; flex: none; }
+.ib-photobar > span { flex: 1; min-width: 200px; }
+.ib-tile.is-folder .ib-thumb { position: relative; }
+.ib-fcam { position: absolute; right: 6px; bottom: 6px; width: 22px; height: 22px; border-radius: 50%;
+  background: #2563eb; color: #fff; display: grid; place-items: center; }
+.ib-fcam svg { width: 13px; height: 13px; }
+.ib-tile.is-photo .ib-thumbwrap { position: relative; }
+.ib-mkt { position: absolute; left: 6px; top: 6px; font-size: .68rem; font-weight: 600; padding: 2px 7px;
+  border-radius: 999px; background: #16a34a; color: #fff; }
+.ib-ph { display: flex; flex-direction: column; gap: 1px; padding: 0 8px 8px; font-size: .78rem; line-height: 1.3; min-width: 0; }
+.ib-ph b { font-weight: 600; color: #334155; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ib-ph span { color: #64748b; }
+.ib.is-v-sm .ib-ph { display: none; }
+
+/* The details window */
+.pp-dlg { width: min(880px, 96vw); }
+.pp-grid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.1fr); gap: 18px; align-items: start; }
+.pp-prev { background: #f1f5f9; border-radius: 12px; min-height: 180px; display: grid; place-items: center; overflow: hidden; }
+.pp-prev img { display: block; max-width: 100%; max-height: 60vh; object-fit: contain; }
+.pp-fields { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
+.pp-chosen { margin-bottom: 6px; }
+.pp-chip { display: inline-flex; gap: 6px; align-items: baseline; padding: 4px 10px; border-radius: 999px;
+  background: #dbeafe; color: #1e3a8a; font-weight: 600; font-size: .88rem; }
+.pp-chip small { font-weight: 400; color: #475569; }
+.pp-list { display: flex; flex-direction: column; gap: 4px; max-height: 210px; overflow: auto;
+  border: 1px solid #e2e8f0; border-radius: 10px; padding: 4px; }
+.pp-pt { text-align: left; display: flex; flex-direction: column; gap: 1px; padding: 7px 10px; border-radius: 8px;
+  border: 1px solid transparent; background: none; cursor: pointer; font: inherit; color: inherit; }
+.pp-pt:hover { background: #f8fafc; }
+.pp-pt.is-on { background: #eff6ff; border-color: #93c5fd; }
+.pp-pt small { color: #64748b; font-size: .78rem; }
+.pp-none { margin: 4px 0; font-size: .86rem; }
+.pp-other { margin-top: 6px; font-size: .88rem; }
+.pp-other summary { cursor: pointer; color: #2563eb; }
+.pp-find { display: flex; gap: 6px; margin-top: 6px; }
+.pp-find input { flex: 1; min-width: 0; }
+.pp-result { margin: 0; font-size: .88rem; color: #0f766e; font-weight: 600; }
+.pp-result:empty { display: none; }
+.pp-mkt { display: flex; gap: 8px; align-items: flex-start; font-size: .88rem; padding: 8px 10px;
+  border-radius: 10px; background: #f0fdf4; border: 1px solid #bbf7d0; cursor: pointer; }
+
+/* The photo window */
+.pp-view { width: min(1040px, 96vw); }
+.pp-view-body { display: grid; grid-template-columns: minmax(0, 2fr) minmax(230px, 1fr); gap: 18px; padding: 14px 18px; align-items: start; }
+.pp-dl dd small { margin-left: 4px; }
+.pp-log { font-size: .84rem; }
+.pp-view-foot { display: flex; justify-content: flex-end; padding: 0 18px 16px; }
+@media (max-width: 760px) {
+  .pp-grid, .pp-view-body { grid-template-columns: 1fr; }
+}

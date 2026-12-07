@@ -58,6 +58,20 @@ service firebase.storage {
       allow update, delete: if false;
     }
 
+    // Patient photos (before and after): staff with clinical access only. Never changed or deleted from a browser.
+    match /patient_photos/{photoId}/{file} {
+      function photoStaff() {
+        return isAdmin() || (request.auth.token.perms is list && 'clinical.view' in request.auth.token.perms);
+      }
+      allow get: if isStaff() && photoStaff();
+      allow list: if false;
+      allow create: if isStaff() && photoStaff()
+        && file in ['full', 'thumb']
+        && request.resource.size < 15 * 1024 * 1024
+        && request.resource.contentType.matches('image/(jpeg|png|webp)');
+      allow update, delete: if false;
+    }
+
     match /staff_photos/{folder}/{file} {
       allow read: if isStaff();
       allow create: if isStaff()
@@ -123,7 +137,7 @@ service firebase.storage {
           || (request.auth.token.perms is list
             && request.auth.token.perms.hasAny(['inventory.receive', 'inventory.order', 'inventory.manage'])))
     && request.resource.size < 25 * 1024 * 1024
-    && request.resource.contentType.matches('image/.*|application/pdf');
+    && request.resource.contentType.matches('image/(jpeg|png|webp|heic|heif)|application/pdf');
       allow update, delete: if false;
     }
 
@@ -168,7 +182,7 @@ service firebase.storage {
       }
       allow read: if request.auth != null;
       allow create: if socialStaff() && (
-          (request.resource.contentType.matches('image/.*') && request.resource.size < 10 * 1024 * 1024)
+          (request.resource.contentType.matches('image/(jpeg|png|webp|gif|heic|heif)') && request.resource.size < 10 * 1024 * 1024)
           || (request.resource.contentType.matches('video/(mp4|quicktime|webm|x-m4v|3gpp)')
               && request.resource.size < 1024 * 1024 * 1024));
       allow update, delete: if false;

@@ -5,8 +5,10 @@ import {
   bankList, cachedList, rememberList, bankSearch, bankMkdir, bankRename, bankTrash,
   bankUpload, bankImage, bankError, thumbFor, bankStats, migrateFromDrive,
   bankMove, bankSetTags, bankAllTags, bankFolders, bankCanEdit, normTags, bankReplace, bankAskAi,
-  bankStack, bankGroup, bankUngroup, bankSetCover, bankUsage, bankFolderPath, bankUsageMap, bankGroupUsage,
+  bankStack, bankGroup, bankUngroup, bankSetCover, bankUsage, bankFolderPath, bankUsageMap, bankGroupUsage, bankSetFolderKind,
 } from "./image-bank-api.js";
+import { photosInFolder, photoThumb, photoUpload, photoMove, canSeePhotos, photoError } from "./patient-photos-api.js";
+import { photoDetailsDialog, openPhoto, photoWhen } from "./patient-photos.js";
 import { listFormTemplates } from "./form-templates.js";
 import { confirmDialog } from "./dialog.js";
 import { showToast } from "./utils.js";
@@ -38,6 +40,7 @@ const I = {
   gridSm: ic('<g stroke-width="2.6"><line x1="4" y1="4" x2="4.01" y2="4"/><line x1="9.3" y1="4" x2="9.31" y2="4"/><line x1="14.7" y1="4" x2="14.71" y2="4"/><line x1="20" y1="4" x2="20.01" y2="4"/><line x1="4" y1="9.3" x2="4.01" y2="9.3"/><line x1="9.3" y1="9.3" x2="9.31" y2="9.3"/><line x1="14.7" y1="9.3" x2="14.71" y2="9.3"/><line x1="20" y1="9.3" x2="20.01" y2="9.3"/><line x1="4" y1="14.7" x2="4.01" y2="14.7"/><line x1="9.3" y1="14.7" x2="9.31" y2="14.7"/><line x1="14.7" y1="14.7" x2="14.71" y2="14.7"/><line x1="20" y1="14.7" x2="20.01" y2="14.7"/><line x1="4" y1="20" x2="4.01" y2="20"/><line x1="9.3" y1="20" x2="9.31" y2="20"/><line x1="14.7" y1="20" x2="14.71" y2="20"/><line x1="20" y1="20" x2="20.01" y2="20"/></g>'),
   list: ic('<rect x="3" y="4" width="5" height="4" rx="1"/><rect x="3" y="10" width="5" height="4" rx="1"/><rect x="3" y="16" width="5" height="4" rx="1"/><line x1="11" y1="6" x2="21" y2="6"/><line x1="11" y1="12" x2="21" y2="12"/><line x1="11" y1="18" x2="21" y2="18"/>'),
 };
+I.camera = ic('<path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"/><circle cx="12" cy="13" r="4"/>');
 const byName = (a, b) => String(a.name).localeCompare(String(b.name), "en-AU", { numeric: true });
 const plural = (n, w) => `${n} ${w}${n === 1 ? "" : "s"}`;
 const tagsOf = (m) => (Array.isArray(m.tags) ? m.tags : []);
@@ -368,10 +371,15 @@ function createBank(host, { mode = "manage", canEdit = false, onPick = null } = 
   const picking = mode === "pick";
   const selectable = canEdit && !picking;   // ticking several pictures
   const dragOk = canEdit;
-  const state = { folderId: "", path: [], folders: [], images: [], next: null, q: "", tag: "", unused: false, searching: false, sel: new Set(), tags: [], use: null };
+  const state = { folderId: "", path: [], folders: [], images: [], next: null, q: "", tag: "", unused: false, searching: false, sel: new Set(), tags: [], use: null,
+    photos: false, pics: null, picsErr: null, pq: "" };   // photos: in a patient photos folder. pics: its photos (null = loading)
   let token = 0;
   let observer = null;
   let view = savedView();
+  // Patient photos: only staff with clinical access see (and add) them
+  const clinicalP = canSeePhotos();
+  let clinical = false;
+  clinicalP.then((v) => { clinical = v; });
 
   host.innerHTML = `
     <div class="ib is-v-${view}${picking ? " is-picking" : ""}">
@@ -391,6 +399,7 @@ function createBank(host, { mode = "manage", canEdit = false, onPick = null } = 
         </div>
       </div>
       <div class="ib-tagrow" data-role="tagrow" hidden></div>
+      <div class="ib-photobar" data-role="photobar" hidden></div>
       <div class="ib-selbar" data-role="selbar" hidden></div>
       <div class="ib-uploads" data-role="uploads"></div>
       <div class="ib-area" data-role="area">
@@ -409,6 +418,7 @@ function createBank(host, { mode = "manage", canEdit = false, onPick = null } = 
   const qInput = $('[data-role="q"]');
   const tagRow = $('[data-role="tagrow"]');
   const selBar = $('[data-role="selbar"]');
+  const photoBar = $('[data-role="photobar"]');
 
   /* ---------- Large, medium, small or a list ---------- */
   function setView(v) {
@@ -427,9 +437,10 @@ function createBank(host, { mode = "manage", canEdit = false, onPick = null } = 
     title="Options" aria-label="Options for ${esc(x.name)}" aria-haspopup="menu">${I.dots}</button>` : "";
 
   const folderTile = (f) => `
-    <div class="ib-tile is-folder" data-tile="folder" data-id="${esc(f.id)}"${dragOk ? ` draggable="true" data-drop="${esc(f.id)}"` : ""}>
-      <button type="button" class="ib-hit" data-open="${esc(f.id)}" title="${esc(f.name)}">
-        <span class="ib-thumb">${I.folder}</span><span class="ib-name">${esc(f.name)}</span>
+    <div class="ib-tile is-folder${f.inPhotos ? " is-photos" : ""}" data-tile="folder" data-id="${esc(f.id)}"${
+      dragOk ? ` draggable="true" data-drop="${esc(f.id)}"` : ""}${f.inPhotos ? ' data-pf="1"' : ""}>
+      <button type="button" class="ib-hit" data-open="${esc(f.id)}" title="${esc(f.name)}${f.inPhotos ? " · patient photos" : ""}">
+        <span class="ib-thumb">${I.folder}${f.inPhotos ? `<span class="ib-fcam">${I.camera}</span>` : ""}</span><span class="ib-name">${esc(f.name)}</span>
       </button>${menuBtn("folder", f)}
     </div>`;
 
@@ -506,10 +517,12 @@ function createBank(host, { mode = "manage", canEdit = false, onPick = null } = 
     }
     crumbs.innerHTML = state.path.map((p, i) => i === state.path.length - 1
       ? `<span class="ib-crumb is-here" aria-current="page">${esc(p.name)}</span>`
-      : `<button type="button" class="ib-crumb" data-open="${esc(p.id)}"${dragOk ? ` data-drop="${esc(p.id)}"` : ""}>${esc(p.name)}</button>${I.chev}`).join("");
+      : `<button type="button" class="ib-crumb" data-open="${esc(p.id)}"${dragOk ? ` data-drop="${esc(p.id)}"` : ""}${
+        p.photos ? ' data-pf="1"' : ""}>${esc(p.name)}</button>${I.chev}`).join("");
   }
 
   function renderTags() {
+    if (state.photos && !state.searching) { tagRow.hidden = true; tagRow.innerHTML = ""; return; }   // tags are for Image Bank pictures
     const list = state.tags.slice(0, 30);
     if (state.tag && !list.some((t) => t.tag.toLowerCase() === state.tag.toLowerCase())) list.unshift({ tag: state.tag, n: "" });
     const showUnused = !picking && !!state.use;
@@ -546,19 +559,25 @@ function createBank(host, { mode = "manage", canEdit = false, onPick = null } = 
   function render() {
     closeMenu();
     renderCrumbs();
+    renderTags();
+    renderPhotoBar();
+    qInput.placeholder = state.photos && !state.searching ? "Search patient or treatment" : "Search names and tags";
     const shown = new Set(state.images.map((m) => m.id));
     [...state.sel].forEach((id) => { if (!shown.has(id)) state.sel.delete(id); });
-    if (!state.folders.length && !state.images.length) {
+    const folders = picking ? state.folders.filter((f) => !f.inPhotos) : state.folders;   // the picker never shows patient photos
+    if (state.photos && !state.searching) {
+      grid.innerHTML = folders.map(folderTile).join("") + photosHtml();
+    } else if (!folders.length && !state.images.length) {
       grid.innerHTML = `<div class="ib-empty">${state.searching
         ? state.unused && !state.tag && state.q.length < 2 ? "Every picture is used somewhere. Nothing to tidy up."
           : "No pictures or folders match."
         : canEdit ? "This folder is empty. Upload images, drag pictures in, or create a folder to organise them." : "No images here yet."}</div>`;
     } else {
-      grid.innerHTML = state.folders.map(folderTile).join("") + state.images.map(imageTile).join("");
+      grid.innerHTML = folders.map(folderTile).join("") + state.images.map(imageTile).join("");
     }
-    more.innerHTML = state.next !== null ? '<button type="button" class="ff-btn" data-act="more">Show more images</button>' : "";
+    more.innerHTML = !state.photos && state.next !== null ? '<button type="button" class="ff-btn" data-act="more">Show more images</button>' : "";
     if (!state.searching && state.path.length) {
-      rememberList({ folder: { id: state.folderId }, path: state.path, folders: state.folders, images: state.images, next: state.next });
+      rememberList({ folder: { id: state.folderId, photos: state.photos }, path: state.path, folders: state.folders, images: state.images, next: state.next });
     }
     renderSel();
     watchThumbs();
@@ -579,10 +598,11 @@ function createBank(host, { mode = "manage", canEdit = false, onPick = null } = 
 
   /* ---------- Thumbnails: only for tiles on screen ---------- */
   function loadThumb(span) {
-    const m = state.images.find((x) => x.id === span.dataset.thumb);
+    const pid = span.dataset.pthumb;   // a patient photo (kept in memory only)
+    const m = pid ? (state.pics || []).find((x) => x.id === pid) : state.images.find((x) => x.id === span.dataset.thumb);
     if (!m) return;
     span.classList.add("is-loading");
-    thumbFor(m)
+    (pid ? photoThumb(m) : thumbFor(m))
       .then((url) => {
         if (!url || !span.isConnected) return;
         span.innerHTML = `<img src="${esc(url)}" alt="" draggable="false" />`;
@@ -594,7 +614,7 @@ function createBank(host, { mode = "manage", canEdit = false, onPick = null } = 
 
   function watchThumbs() {
     if (observer) observer.disconnect();
-    const spans = grid.querySelectorAll(".ib-thumb[data-thumb]:not(.is-loaded)");
+    const spans = grid.querySelectorAll(".ib-thumb[data-thumb]:not(.is-loaded), .ib-thumb[data-pthumb]:not(.is-loaded)");
     if (!spans.length) return;
     if (!("IntersectionObserver" in window)) { spans.forEach(loadThumb); return; }
     observer = new IntersectionObserver((entries) => {
@@ -609,10 +629,11 @@ function createBank(host, { mode = "manage", canEdit = false, onPick = null } = 
 
   /* ---------- Loading ---------- */
   const apply = (r) => Object.assign(state, {
-    folderId: r.folder.id, path: r.path, folders: [...r.folders], images: [...r.images], next: r.next,
+    folderId: r.folder.id, path: r.path, folders: [...r.folders], images: [...r.images], next: r.next, photos: !!r.folder.photos,
   });
   const sig = (r) => JSON.stringify([
-    r.folders.map((f) => f.id + f.name),
+    !!r.folder.photos,
+    r.folders.map((f) => f.id + f.name + (f.inPhotos ? "*" : "")),
     r.images.map((m) => m.id + m.name + m.updated + tagsOf(m).join(",") + "|" + (m.stackN || 0)),
     r.next,
   ]);
@@ -624,6 +645,9 @@ function createBank(host, { mode = "manage", canEdit = false, onPick = null } = 
     state.tag = "";
     state.unused = false;
     state.sel.clear();
+    state.pq = "";
+    state.pics = null;
+    state.picsErr = null;
     qInput.value = "";
     renderTags();
     loadUse();   // uses are re-read at most once a minute; deleting or replacing a picture refreshes them
@@ -633,6 +657,7 @@ function createBank(host, { mode = "manage", canEdit = false, onPick = null } = 
       const r = await bankList(folderId);
       if (t !== token) return;
       if (!cached || sig(cached) !== sig(r)) { apply(r); render(); } // only redraw if something changed
+      if (state.photos) loadPics(t);
     } catch (err) {
       if (t !== token) return;
       console.error("Image bank list failed:", err);
@@ -655,6 +680,7 @@ function createBank(host, { mode = "manage", canEdit = false, onPick = null } = 
   }
 
   async function runSearch(q) {
+    if (state.photos && !state.searching) { state.pq = q.toLowerCase(); render(); return; }   // a patient photos folder: filter its photos
     state.q = q;
     if (q.length < 2 && !state.tag && !state.unused) {
       if (state.searching) open(state.folderId);
@@ -699,6 +725,10 @@ function createBank(host, { mode = "manage", canEdit = false, onPick = null } = 
     const items = kind === "image" ? [["info", I.info, "Details…"]] : [];
     items.push(["rename", I.pencil, "Rename"], ["move", I.move, "Move to…"]);
     if (kind === "image") items.push(["tags", I.tag, "Tags…"], ["group", I.stack, "Group with…"], ["ai", I.spark, "Ask AI…"]);
+    const fo = kind === "folder" ? findItem("folder", id) : null;
+    if (fo && (!fo.inPhotos || fo.photos)) {
+      items.push(["photos", I.camera, fo.photos ? "Make it an ordinary folder" : "Make it a patient photos folder"]);
+    }
     items.push(["trash", I.trash, "Delete", " is-danger"]);
     const m = document.createElement("div");
     m.className = "ib-menu";
@@ -721,6 +751,7 @@ function createBank(host, { mode = "manage", canEdit = false, onPick = null } = 
       else if (a === "ai") askAi(id);
       else if (a === "group") groupWith([id]);
       else if (a === "info") infoDialog(findItem("image", id));
+      else if (a === "photos") setPhotosFolder(id);
       else if (a === "trash") trash(kind, [id]);
     });
     m.addEventListener("keydown", (e) => {
@@ -849,6 +880,7 @@ function createBank(host, { mode = "manage", canEdit = false, onPick = null } = 
         }
       });
     }
+    if (kind === "image") tree.forEach((f) => { if (f.photos) blocked.add(f.id); });   // Image Bank pictures can't go into patient photos folders
     const same = kind === "image" && items.every((m) => (m.folderId || "") === (items[0].folderId || ""));
     const current = !state.searching ? state.folderId : same ? items[0].folderId || "" : null;
     const label = items.length === 1 ? `“${items[0].name}”` : plural(items.length, kind === "folder" ? "folder" : "picture");
@@ -881,6 +913,124 @@ function createBank(host, { mode = "manage", canEdit = false, onPick = null } = 
       render();
       refreshTags();
       showToast(!r.changed ? "Nothing changed." : items.length > 1 ? `Tags saved on ${plural(r.changed, "picture")}` : "Tags saved");
+    } catch (err) { showToast(bankError(err)); }
+  }
+
+  /* ---------- Patient photos folders ---------- */
+
+  // A patient photo: who, which treatment, and when
+  const photoTile = (p) => `
+    <div class="ib-tile is-image is-photo" data-tile="photo" data-id="${esc(p.id)}"${dragOk ? ' draggable="true"' : ""}>
+      <button type="button" class="ib-hit" data-photo="${esc(p.id)}" title="${esc(`${p.patientName} · ${p.treatment}`)}">
+        <span class="ib-thumbwrap">
+          <span class="ib-thumb" data-pthumb="${esc(p.id)}">${I.camera}</span>
+          ${p.marketingOk ? '<span class="ib-mkt">Marketing OK</span>' : ""}
+        </span>
+        <span class="ib-name">${esc(p.patientName || "Patient")}</span>
+      </button>
+      <div class="ib-ph"><b>${esc(p.treatment)}</b><span>${esc(photoWhen(p))}</span></div>
+    </div>`;
+
+  function photosHtml() {
+    if (state.pics === null) return Array.from({ length: 4 }, () => '<div class="ib-tile"><div class="skeleton ib-skel"></div></div>').join("");
+    if (!clinical) return '<div class="ib-empty">Patient photos are only shown to staff with clinical access.</div>';
+    if (state.picsErr) {
+      return `<div class="ib-empty is-error">${esc(photoError(state.picsErr))}
+        <button type="button" class="ff-btn" data-act="retry">Try again</button></div>`;
+    }
+    const q = state.pq;
+    const list = q ? state.pics.filter((p) => `${p.patientName} ${p.pttId} ${p.treatment}`.toLowerCase().includes(q)) : state.pics;
+    if (!list.length) {
+      return `<div class="ib-empty">${q ? "No photos match." : "No patient photos here yet. Add one: you'll be asked who it's for, the treatment and the date."}</div>`;
+    }
+    return list.map(photoTile).join("");
+  }
+
+  function renderPhotoBar() {
+    photoBar.hidden = !state.photos || state.searching || picking;
+    if (photoBar.hidden) { photoBar.innerHTML = ""; return; }
+    const n = Array.isArray(state.pics) ? state.pics.length : 0;
+    photoBar.innerHTML = `${I.camera}<span><b>Patient photos.</b> Only staff with clinical access can see these.${n ? ` ${plural(n, "photo")} here.` : ""}</span>
+      ${clinical ? `<label class="ff-btn is-primary">${I.upload}<span>Add patient photos</span>
+        <input type="file" data-role="pfile" accept="image/jpeg,image/png,image/webp" multiple hidden /></label>` : ""}`;
+  }
+
+  // The photos in this folder (staff with clinical access only)
+  async function loadPics(t = token) {
+    const ok = await clinicalP;
+    if (t !== token) return;
+    if (!ok) { state.pics = []; render(); return; }
+    try {
+      const list = await photosInFolder(state.folderId);
+      if (t !== token) return;
+      state.pics = list;
+      state.picsErr = null;
+    } catch (err) {
+      if (t !== token) return;
+      console.error("Patient photos failed:", err);
+      state.pics = [];
+      state.picsErr = err;
+    }
+    render();
+  }
+
+  // Each photo asks who it's for, the treatment and the date. The previous answers are filled in, so a set from one visit is quick.
+  let lastPhoto = null;
+  async function uploadPhotos(fileList) {
+    const files = [...fileList];
+    if (!files.length) return;
+    if (!(await clinicalP)) { showToast("Only staff with clinical access can add patient photos."); return; }
+    const target = state.folderId;
+    for (let i = 0; i < files.length; i++) {
+      const file = files[i];
+      const details = await photoDetailsDialog({ file, last: lastPhoto, count: files.length > 1 ? `Photo ${i + 1} of ${files.length}` : "" });
+      if (!details) {
+        if (i < files.length - 1) showToast(`${plural(files.length - i, "photo")} not added`);
+        break;
+      }
+      lastPhoto = details;
+      const row = uploadRow(file.name);
+      try {
+        const p = await photoUpload({ file, folderId: target, ...details });
+        row.done();
+        if (state.folderId === target && state.photos && Array.isArray(state.pics)) { state.pics.unshift(p); render(); }
+      } catch (err) {
+        console.error("Patient photo upload failed:", err);
+        row.fail(photoError(err));
+      }
+    }
+  }
+
+  async function movePhotos(ids, to) {
+    if (to === state.folderId) return;
+    const list = (state.pics || []).filter((p) => ids.includes(p.id));
+    if (!list.length) return;
+    try {
+      await photoMove(list, to);
+      state.pics = state.pics.filter((p) => !ids.includes(p.id));
+      render();
+      showToast(list.length === 1 ? "Photo moved" : `${list.length} photos moved`);
+    } catch (err) { showToast(photoError(err)); }
+  }
+
+  // ⋯ → Make it a patient photos folder (or an ordinary one again). Who can see what's inside changes, so it's confirmed first.
+  async function setPhotosFolder(id) {
+    const f = findItem("folder", id);
+    if (!f) return;
+    const on = !f.photos;
+    const ok = await confirmDialog({
+      title: on ? `Make “${f.name}” a patient photos folder?` : `Make “${f.name}” an ordinary folder again?`,
+      message: on
+        ? "It, and the folders inside it, will hold patient photos only. Each photo is linked to a patient, a treatment and a date, and only staff with clinical access can see them. Ask AI and the Form Builder picker can't use them."
+        : "This only works once it has no patient photos in it. Move or delete them first.",
+      confirmLabel: on ? "Make it a patient photos folder" : "Make it ordinary",
+      tone: on ? "info" : "warning",
+    });
+    if (!ok) return;
+    try {
+      await bankSetFolderKind(id, on);
+      showToast(on ? `“${f.name}” now holds patient photos` : `“${f.name}” is an ordinary folder again`);
+      refreshView();
     } catch (err) { showToast(bankError(err)); }
   }
 
@@ -1664,6 +1814,7 @@ function createBank(host, { mode = "manage", canEdit = false, onPick = null } = 
   async function uploadFiles(fileList) {
     const files = [...fileList];
     if (!files.length) return;
+    if (state.photos && !state.searching) { uploadPhotos(files); return; }   // a patient photos folder: details for each photo
     const target = state.folderId;
     for (const file of files) {
       const row = uploadRow(file.name);
@@ -1686,7 +1837,9 @@ function createBank(host, { mode = "manage", canEdit = false, onPick = null } = 
   /* ---------- Moving by drag and drop ---------- */
   let drag = null;   // { kind, ids }
   const dropAt = (e) => { const t = e.target.closest && e.target.closest("[data-drop]"); return t && host.contains(t) ? t : null; };
-  const canDrop = (to) => !!drag && !(drag.kind === "folder" && drag.ids.includes(to));
+  // t: the folder tile or name being dropped on. Photos only go into patient photos folders; pictures never do.
+  const canDrop = (t) => !!drag && !(drag.kind === "folder" && drag.ids.includes(t.dataset.drop))
+    && (drag.kind === "photo" ? t.dataset.pf === "1" : drag.kind !== "image" || t.dataset.pf !== "1");
   const clearDrop = () => host.querySelectorAll(".is-drop").forEach((x) => x.classList.remove("is-drop"));
   function endDrag() {
     drag = null;
@@ -1721,7 +1874,7 @@ function createBank(host, { mode = "manage", canEdit = false, onPick = null } = 
     host.addEventListener("dragover", (e) => {
       if (!drag) return;
       const t = dropAt(e);
-      if (!t || !canDrop(t.dataset.drop)) return;
+      if (!t || !canDrop(t)) return;
       e.preventDefault();
       e.dataTransfer.dropEffect = "move";
       if (!t.classList.contains("is-drop")) { clearDrop(); t.classList.add("is-drop"); }
@@ -1733,12 +1886,14 @@ function createBank(host, { mode = "manage", canEdit = false, onPick = null } = 
     host.addEventListener("drop", (e) => {
       if (!drag) return;
       const t = dropAt(e);
+      const ok = !!t && canDrop(t);
       const d = drag;
       endDrag();
-      if (!t || !(d.kind !== "folder" || !d.ids.includes(t.dataset.drop))) return;
+      if (!ok) return;
       e.preventDefault();
       e.stopPropagation();
-      doMove(d.kind, d.ids, t.dataset.drop);
+      if (d.kind === "photo") movePhotos(d.ids, t.dataset.drop);
+      else doMove(d.kind, d.ids, t.dataset.drop);
     });
     host.addEventListener("dragend", endDrag);
   }
@@ -1755,6 +1910,12 @@ function createBank(host, { mode = "manage", canEdit = false, onPick = null } = 
     if (t.closest(".ib-check")) return;   // the tick box looks after itself (change event)
     const openBtn = t.closest("[data-open]");
     if (openBtn) { open(openBtn.dataset.open); return; }
+    const phBtn = t.closest("[data-photo]");
+    if (phBtn) {
+      const p = (state.pics || []).find((x) => x.id === phBtn.dataset.photo);
+      if (p) openPhoto(p, { onChange: () => loadPics() });
+      return;
+    }
     const imgBtn = t.closest("[data-img]");
     if (imgBtn) {
       const m = state.images.find((x) => x.id === imgBtn.dataset.img);
@@ -1793,6 +1954,7 @@ function createBank(host, { mode = "manage", canEdit = false, onPick = null } = 
   });
 
   host.addEventListener("change", (e) => {
+    if (e.target.matches && e.target.matches('[data-role="pfile"]')) { uploadPhotos(e.target.files); e.target.value = ""; return; }
     const cb = e.target.closest && e.target.closest("[data-sel]");
     if (!cb) return;
     if (cb.checked) state.sel.add(cb.dataset.sel); else state.sel.delete(cb.dataset.sel);

@@ -6,6 +6,7 @@ import {
 } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
 import { ref as sref, uploadBytes, getBlob, getDownloadURL } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-storage.js";
 import { callApi } from "./appointments.js";
+import { photosCountIn } from "./patient-photos-api.js";
 
 const IMAGES = "image_bank";
 const FOLDERS = "image_folders";
@@ -45,7 +46,8 @@ function toImage(d) {
 }
 function toFolder(d) {
   const x = d.data() || {};
-  return { kind: "folder", id: d.id, name: x.name || "Folder", parentId: x.parentId || "", driveId: x.driveId || "", trashed: x.trashed === true };
+  return { kind: "folder", id: d.id, name: x.name || "Folder", parentId: x.parentId || "", driveId: x.driveId || "",
+    trashed: x.trashed === true, ...(x.kind === "photos" ? { kind: "photos" } : {}) };
 }
 
 async function loadAll(force = false) {
@@ -87,6 +89,20 @@ function pathTo(id, a) {
   return [TOP, ...out];
 }
 const pubFolder = (f) => ({ kind: "folder", id: f.id, name: f.name });
+
+// In a patient photos folder: the folder itself, or one it sits in, is set as one
+function isPhotos(id, a) {
+  let guard = 0;
+  while (id && guard++ < 30) {
+    const f = a.folders.get(id);
+    if (!f) return false;
+    if (f.kind === "photos") return true;
+    id = f.parentId;
+  }
+  return false;
+}
+// A folder for the page. photos: set as a patient photos folder itself. inPhotos: it, or a folder above it, is one.
+const tileFolder = (f, a) => ({ ...pubFolder(f), photos: f.kind === "photos", inPhotos: isPhotos(f.id, a) });
 
 /* ---------- Grouped pictures (versions): each version has stackOf = the id of the picture on the front ---------- */
 
@@ -268,13 +284,14 @@ function listingFor(folderId, a) {
   if (folderId && !folderAlive(folderId, a)) throw fail("NOT_FOUND");
   const folder = folderId ? a.folders.get(folderId) : TOP;
   const sm = stackMap(a);
+  const photos = isPhotos(folderId, a);   // a patient photos folder: its photos are read separately (clinical access only)
   return {
     ok: true,
-    folder: { id: folderId, name: folder.name },
-    path: pathTo(folderId, a),
-    folders: [...a.folders.values()].filter((f) => !f.trashed && f.parentId === folderId).sort(byName).map(pubFolder),
+    folder: { id: folderId, name: folder.name, photos },
+    path: pathTo(folderId, a).map((p) => ({ ...p, photos: isPhotos(p.id, a) })),
+    folders: [...a.folders.values()].filter((f) => !f.trashed && f.parentId === folderId).sort(byName).map((f) => tileFolder(f, a)),
     // Grouped pictures: only the one on the front shows
-    images: [...a.images.values()].filter((m) => !m.trashed && m.folderId === folderId && leadIdOf(m.id, a) === m.id)
+    images: photos ? [] : [...a.images.values()].filter((m) => !m.trashed && m.folderId === folderId && leadIdOf(m.id, a) === m.id)
       .sort(byName).map((m) => withStack(m, sm)),
     next: null,
   };
@@ -322,7 +339,7 @@ export async function bankSearch(q, tag = "", { unused = false } = {}) {
   return {
     ok: true,
     folders: tg || unused || s.length < 2 ? [] : [...a.folders.values()]
-      .filter((f) => folderAlive(f.id, a) && f.name.toLowerCase().includes(s)).sort(byName).map(pubFolder),
+      .filter((f) => folderAlive(f.id, a) && f.name.toLowerCase().includes(s)).sort(byName).map((f) => tileFolder(f, a)),
     images: images.sort(byName),
   };
 }
@@ -379,7 +396,7 @@ export async function bankFolders() {
   const walk = (pid, depth) => {
     if (depth > 30) return;
     (kids.get(pid) || []).sort(byName).forEach((f) => {
-      out.push({ id: f.id, name: f.name, parentId: f.parentId || "", depth });
+      out.push({ id: f.id, name: f.name, parentId: f.parentId || "", depth, photos: isPhotos(f.id, a) });
       walk(f.id, depth + 1);
     });
   };
@@ -454,6 +471,8 @@ export async function bankMove(ids, kind, toId = "") {
   toId = toId || "";
   const a = await loadAll();
   if (toId && !folderAlive(toId, a)) throw fail("NOT_FOUND");
+  const toPhotos = isPhotos(toId, a);
+  if (kind === "image" && toPhotos) throw fail("PHOTO_FOLDER");   // patient photos folders hold patient photos only
   const map = kind === "folder" ? a.folders : a.images;
   let items = [...new Set(ids)].map((id) => map.get(id)).filter(Boolean);
   if (!items.length) throw fail("NOT_FOUND");
@@ -467,6 +486,8 @@ export async function bankMove(ids, kind, toId = "") {
     for (let id = toId, g = 0; id && g++ < 40; id = (a.folders.get(id) || {}).parentId || "") {
       if (items.some((f) => f.id === id)) throw fail("BAD_MOVE");
     }
+    // A folder can't move into or out of a patient photos folder (one set as a patient photos folder itself can go anywhere)
+    if (items.some((f) => (f.kind === "photos" || toPhotos) !== isPhotos(f.id, a))) throw fail("PHOTO_FOLDER");
   }
   const field = kind === "folder" ? "parentId" : "folderId";
   const toName = toId ? a.folders.get(toId).name : TOP.name;
@@ -483,6 +504,26 @@ export async function bankMove(ids, kind, toId = "") {
   todo.forEach((x) => { x[field] = toId; });
   listCache.clear();
   return { ok: true, moved: todo.length, toName };
+}
+
+// Makes a folder a patient photos folder (on), or an ordinary one again. Only when nothing in it would be hidden:
+// no Image Bank pictures to turn it on, no patient photos to turn it off.
+export async function bankSetFolderKind(id, on) {
+  const a = await loadAll(true);
+  const f = a.folders.get(id);
+  if (!f || f.trashed) throw fail("NOT_FOUND");
+  const inside = new Set([id]);   // the folder and every folder within it
+  for (let grew = true, g = 0; grew && g++ < 40;) {
+    grew = false;
+    a.folders.forEach((x) => { if (!x.trashed && !inside.has(x.id) && inside.has(x.parentId)) { inside.add(x.id); grew = true; } });
+  }
+  if (on && [...a.images.values()].some((m) => !m.trashed && inside.has(m.folderId))) throw fail("FOLDER_HAS_PICTURES");
+  if (!on && (await photosCountIn([...inside]))) throw fail("FOLDER_HAS_PHOTOS");
+  const me = await who();
+  await updateDoc(doc(db, FOLDERS, id), { kind: on ? "photos" : "", updatedAt: serverTimestamp(), updatedBy: me.name, updatedByUid: me.uid });
+  if (on) f.kind = "photos"; else f.kind = "folder";
+  listCache.clear();
+  return { ok: true };
 }
 
 // Saves group changes ({ item, data }) in batches of 400
@@ -812,6 +853,7 @@ async function prepareImage(file) {
 }
 
 export async function bankUpload(parentId, file, { driveId = "", tags = [], stackOf = "" } = {}) {
+  if (parentId && isPhotos(parentId, await loadAll())) throw fail("PHOTO_FOLDER");
   const p = await prepareImage(file);
   const me = await who();
   const tagList = normTags(tags);
@@ -952,6 +994,9 @@ export function bankError(err) {
     case "storage/unauthorized":
       return "Only Admins and staff with Build forms can change the Image Bank. If you should have access, check the Firestore and Storage rules have been published.";
     case "BAD_MOVE": return "A folder can't go inside itself, or inside a folder within it.";
+    case "PHOTO_FOLDER": return "Patient photos folders hold patient photos only, and patient photos stay in them. Choose another folder.";
+    case "FOLDER_HAS_PICTURES": return "This folder has Image Bank pictures in it. Move them to another folder first.";
+    case "FOLDER_HAS_PHOTOS": return "This folder still has patient photos in it. Move or delete them first.";
     case "NOT_FOUND":
     case "storage/object-not-found":
       return "That item couldn't be found. It may have been deleted.";

@@ -1016,12 +1016,63 @@ match /inv_count_drafts/{id} {
     match /image_folders/{folderId} {
       allow read: if isStaff();
       allow create, update: if can('forms.build')
-        && request.resource.data.keys().hasOnly(['name', 'parentId', 'trashed', 'driveId',
+        && request.resource.data.keys().hasOnly(['name', 'parentId', 'trashed', 'driveId', 'kind',
              'createdAt', 'createdBy', 'createdByUid', 'updatedAt', 'updatedBy', 'updatedByUid'])
+        && request.resource.data.get('kind', '') in ['', 'photos']
         && request.resource.data.name is string
         && request.resource.data.name.size() > 0 && request.resource.data.name.size() <= 80
         && request.resource.data.parentId is string
         && request.resource.data.parentId != folderId;
+      allow delete: if false;
+    }
+
+    // ===================== Patient photos =====================
+    // Before and after photos, each linked to a patient, a treatment and an appointment date
+    // (Image Bank → a patient photos folder). Staff with clinical access only.
+    // Never removed: a "deleted" photo is hidden, with who and why in its log.
+    match /patient_photos/{photoId} {
+      function okPhoto(d) {
+        return d.keys().hasOnly(['patientId', 'patientName', 'pttId', 'apptDate', 'takenDate', 'treatment',
+                                 'marketingOk', 'marketingBy', 'marketingAt', 'folderId', 'name', 'mime', 'size',
+                                 'width', 'height', 'fullPath', 'thumbPath', 'trashed', 'deleteReason', 'log',
+                                 'createdAt', 'createdBy', 'createdByUid', 'updatedAt', 'updatedBy', 'updatedByUid'])
+          && d.patientId is string && d.patientId.size() > 0 && d.patientId.size() <= 120
+          && d.patientName is string && d.patientName.size() <= 120
+          && d.pttId is string && d.pttId.size() <= 60
+          && d.apptDate is string && d.apptDate.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$')
+          && d.takenDate is string && d.takenDate.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$')
+          && d.treatment is string && d.treatment.size() > 0 && d.treatment.size() <= 120
+          && d.marketingOk is bool
+          && d.marketingBy is string && d.marketingBy.size() <= 120
+          && d.marketingAt is string && d.marketingAt.size() <= 40
+          && d.folderId is string && d.folderId.size() <= 40
+          && d.name is string && d.name.size() <= 160
+          && d.mime in ['image/jpeg', 'image/png', 'image/webp']
+          && d.size is int && d.size <= 15728640
+          && d.width is int && d.height is int
+          && d.trashed is bool
+          && d.deleteReason is string && d.deleteReason.size() <= 300
+          && (d.trashed == false || d.deleteReason.size() >= 3)
+          && d.log is list && d.log.size() <= 50;
+      }
+      allow read: if can('clinical.view');
+      allow create: if can('clinical.view') && okPhoto(request.resource.data)
+        && request.resource.data.fullPath == 'patient_photos/' + photoId + '/full'
+        && request.resource.data.thumbPath == 'patient_photos/' + photoId + '/thumb'
+        && request.resource.data.trashed == false
+        && request.resource.data.createdByUid == request.auth.uid
+        && request.resource.data.updatedByUid == request.auth.uid
+        && request.resource.data.createdAt == request.time
+        && exists(/databases/$(database)/documents/patient_list/$(request.resource.data.patientId));
+      // Details can be corrected (including the patient). The files and who added it can't change.
+      allow update: if can('clinical.view') && okPhoto(request.resource.data)
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+             'patientId', 'patientName', 'pttId', 'apptDate', 'takenDate', 'treatment',
+             'marketingOk', 'marketingBy', 'marketingAt', 'folderId', 'trashed', 'deleteReason', 'log',
+             'updatedAt', 'updatedBy', 'updatedByUid'])
+        && request.resource.data.updatedByUid == request.auth.uid
+        && request.resource.data.updatedAt == request.time
+        && exists(/databases/$(database)/documents/patient_list/$(request.resource.data.patientId));
       allow delete: if false;
     }
 
