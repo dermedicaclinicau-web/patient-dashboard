@@ -249,7 +249,7 @@ export function photoDetailsDialog({ file = null, photo = null, last = null, cou
             <label class="pp-mkt"><input type="checkbox" name="mkt"${photo && photo.marketingOk ? " checked" : ""} />
               <span>The patient has agreed in writing to this photo being used in marketing</span></label>
             ${file ? `<label class="pp-mkt"><input type="checkbox" name="hide"${hide0 ? " checked" : ""} />
-              <span>Hide the eyes and other identifying features after saving (recommended)</span></label>` : ""}
+              <span>Make the privacy copy after saving: AI changes, eyes covered, Before and After, logo (recommended)</span></label>` : ""}
             ${fl && fl.length > 1 ? `<label class="lh-field"><span class="lh-label">Image Bank folder</span>
               <select class="fb-select" name="folder">${fl.map((x) =>
                 `<option value="${esc(x.id)}"${x.id === curFolder ? " selected" : ""}>${esc(x.label)}</option>`).join("")}</select></label>` : ""}
@@ -497,7 +497,7 @@ export function openPhoto(p, { onChange = () => {} } = {}) {
           <dt>Identity</dt><dd>${hid
             ? `Hidden in the privacy copy${p.maskedBy ? ` (by ${esc(p.maskedBy)}${p.maskedAt ? `, ${esc(stamp(p.maskedAt))}` : ""})` : ""}`
             : "Not hidden"}${hid && p.maskData && p.maskData.ai
-            ? `<br><small class="pp-ai">AI removed: ${esc(p.maskData.ai.what || "marked areas")}</small>` : ""}</dd>
+            ? `<br><small class="pp-ai">AI changes: ${esc(p.maskData.ai.what || "yes")}</small>` : ""}</dd>
           <dt>Added</dt><dd>${esc([stamp(p.created), p.createdBy && `by ${p.createdBy}`].filter(Boolean).join(" "))}</dd>
           ${p.log.length > 1 ? `<dt>Changes</dt><dd>${p.log.slice(1).slice(-5).reverse().map((l) =>
             `<div class="pp-log">${esc(l.what)} <small class="muted">${esc([stamp(l.at), l.by].filter(Boolean).join(" · "))}</small></div>`).join("")}</dd>` : ""}
@@ -526,7 +526,7 @@ export function openPhoto(p, { onChange = () => {} } = {}) {
     if (b.dataset.act === "download") {
       if (p.maskData && p.maskData.ai && !(await confirmDialog({
         title: "This copy was changed with AI",
-        message: `AI removed ${p.maskData.ai.what || "marked areas"} from this privacy copy. Ahpra's rules on edited before and after photos apply to advertising: check it's suitable before using it.`,
+        message: `This privacy copy was changed with AI (${p.maskData.ai.what || "AI changes"}). Ahpra's rules on edited before and after photos apply to advertising: check it's suitable before using it.`,
         confirmLabel: "Download", tone: "warning",
       }))) return;
       try {

@@ -17531,3 +17531,12 @@ button.ph-tile:hover { border-color: #93c5fd; box-shadow: 0 4px 14px rgba(15, 23
 
 .pm-aiwhat { width: 150px; padding: 5px 8px; border: 1px solid #cbd5e1; border-radius: 8px; font: inherit; font-size: .84rem; }
 .pp-ai { color: #b45309; font-weight: 600; }
+
+/* ===== Privacy copy studio (the Ask AI layout) ===== */
+.lh-dialog.pm-studio { width: min(1440px, 97vw); max-width: 97vw; }
+.pm-studio .pm-main { grid-template-columns: minmax(0, 1fr) 340px; }
+.pm-studio .pm-foot { flex-wrap: wrap; gap: 10px; }
+.pm-studio .pm-ok { margin: 0; padding: 8px 12px; }
+.pm-studio .pm-n svg { width: 12px; height: 12px; }
+.pm-studio .ib-ai-keeps .pm-sw { margin-top: 10px; font-size: .84rem; }
+.pm-warnline { color: #b45309; font-weight: 600; }

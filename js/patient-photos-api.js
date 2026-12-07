@@ -200,7 +200,7 @@ export async function photoMove(list, folderId) {
 
 // The privacy copy: the same photo with identifying features covered, and Before, After and the logo if chosen.
 // The original files never change. mask: { boxes, labels, logo } (kept so it can be changed later). blob, thumb: the finished copy.
-export async function photoSaveMask(p, { mask, blob, thumb, layout = "" }) {
+export async function photoSaveMask(p, { mask, blob, thumb, layout = "", aiBase = null }) {
   const me = await who();
   const ts = Date.now();
   const maskedPath = `${COL}/${p.id}/masked-${ts}`;
@@ -208,12 +208,18 @@ export async function photoSaveMask(p, { mask, blob, thumb, layout = "" }) {
   const meta = { cacheControl: "private, no-store" };
   await uploadBytes(sref(storage, maskedPath), blob, { ...meta, contentType: "image/jpeg" }).catch(step("copy"));
   await uploadBytes(sref(storage, maskedThumbPath), thumb, { ...meta, contentType: thumb.type || "image/jpeg" }).catch(step("copy"));
+  // The AI's version (before the eyes, Before and After and the logo go on), so it can be changed later without asking the AI again
+  if (aiBase && mask.ai) {
+    const aiPath = `${COL}/${p.id}/aibase-${ts}`;
+    await uploadBytes(sref(storage, aiPath), aiBase, { ...meta, contentType: "image/jpeg" }).catch(step("copy"));
+    mask.ai.base = aiPath;
+  }
   // The type can be changed in the editor too (e.g. a side-by-side saved as one photo)
   const extra = layout && LAYOUTS.includes(layout) && layout !== p.layout ? { layout } : {};
   await photoUpdate(p, { mask, maskedPath, maskedThumbPath, maskedAt: new Date().toISOString(), maskedBy: me.name, ...extra },
     `${p.maskedPath ? "Privacy copy changed" : "Privacy copy made"}${
       extra.layout ? (extra.layout === "single" ? " (set as one photo)" : " (set as before and after)") : ""}${
-      mask.ai ? ` · AI removed ${clean(mask.ai.what, 60)}` : ""}`);
+      mask.ai ? ` · AI: ${clean(mask.ai.what, 80)}` : ""}`);
   p.maskBoxes = mask.boxes || [];
   p.maskData = mask;
   p.maskLabels = !!(mask.labels && mask.labels.on);
@@ -251,6 +257,7 @@ export const photoThumb = (p) => (p.maskedThumbPath ? pic(p.maskedThumbPath) : P
   .catch(() => pic(p.thumbPath)).catch(() => pic(p.fullPath));
 export const photoFull = (p) => pic(p.fullPath);
 export const photoMasked = (p) => pic(p.maskedPath);
+export const photoFile = (path) => pic(path);
 
 export function photoError(err) {
   const code = String((err && err.code) || "");

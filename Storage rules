@@ -66,7 +66,7 @@ service firebase.storage {
       allow get: if isStaff() && photoStaff();
       allow list: if false;
       allow create: if isStaff() && photoStaff()
-        && (file in ['full', 'thumb'] || file.matches('(masked|mthumb)-[0-9]{10,16}'))
+        && (file in ['full', 'thumb'] || file.matches('(masked|mthumb|aibase)-[0-9]{10,16}'))
         && request.resource.size < 15 * 1024 * 1024
         && request.resource.contentType.matches('image/(jpeg|png|webp)');
       allow update, delete: if false;
