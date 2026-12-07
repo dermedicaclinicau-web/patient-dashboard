@@ -1,5 +1,5 @@
-// The privacy copy of a patient photo: identifying features covered (eyes, tattoos, birthmarks, jewellery,
-// the background), Before and After written on it, and a logo. The eyes are found by an AI model that runs in
+// The privacy copy of a patient photo. Identifying features are covered, never changed or made up: eyes, tattoos,
+// birthmarks, jewellery, the background. Before and After and a logo can be written on it. The AI models run in
 // this browser: the photo is never sent anywhere. The original photo is never changed.
 import { db } from "./firebase-config.js";
 import { doc, getDoc } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
@@ -10,15 +10,20 @@ import { showToast } from "./utils.js";
 
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) =>
   ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
-const EYE = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg>';
+const ic = (p) => `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${p}</svg>`;
+const EYE = ic('<path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/>');
+const GEM = ic('<path d="M6 3h12l4 6-10 12L2 9z"/><path d="M2 9h20"/><path d="M12 21 8 9l4-6 4 6z"/>');
 const MP = "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14";
 const MODEL = "https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/1/face_landmarker.task";
+const SEG_MODEL = "https://storage.googleapis.com/mediapipe-models/image_segmenter/selfie_multiclass_256x256/float32/latest/selfie_multiclass_256x256.tflite";
 // Face mesh points around both eyes and eyebrows (MediaPipe numbering)
 const EYES = [33, 133, 159, 145, 160, 144, 158, 153, 70, 63, 105, 66, 107,
   263, 362, 386, 374, 387, 373, 385, 380, 300, 293, 334, 296, 336];
-const CHECKS = ["Eyes (one bar per face)", "Tattoos, birthmarks and distinctive scars", "Jewellery and piercings",
+const CHECKS = ["Eyes: Find the eyes", "Jewellery and piercings: Hide jewellery, or tap them with the Wand",
+  "Tattoos, birthmarks and distinctive scars: the Wand or the Brush",
   "The background: name badges, screens, mirrors, other people"];
 const LOOKS = { dark: "Dark", light: "Light", plain: "Text only" };
+const FILLS = [["pixel", "Pixelate"], ["blur", "Blur"], ["black", "Black"]];
 const BA_LAYOUT = ["side", "stacked"];
 const STYLE_KEY = "pm-style";   // the last look and logo chosen (this computer only, never patient data)
 const FONT = (px) => `700 ${Math.round(px)}px "Helvetica Neue", Helvetica, Arial, sans-serif`;
@@ -53,7 +58,6 @@ function landmarker() {
 
 // The background finder: labels every part of the photo (loaded the first time it's needed, kept for the visit).
 // Labels: 0 background, 1 hair, 2 body skin, 3 face skin, 4 clothes, 5 other (jewellery, accessories)
-const SEG_MODEL = "https://storage.googleapis.com/mediapipe-models/image_segmenter/selfie_multiclass_256x256/float32/latest/selfie_multiclass_256x256.tflite";
 let segJob = null;
 function segmenter() {
   if (!segJob) {
@@ -153,6 +157,75 @@ function drawBox(ctx, img, b, W, H) {
   ctx.restore();
 }
 
+// What painted areas are hidden with, at full size: pixelated, blurred or black
+function makeFill(img, W, H, fill) {
+  const c = document.createElement("canvas");
+  c.width = W;
+  c.height = H;
+  const g = c.getContext("2d");
+  if (fill === "black") {
+    g.fillStyle = "#000";
+    g.fillRect(0, 0, W, H);
+    return c;
+  }
+  if (fill === "blur") {
+    const t1 = document.createElement("canvas");
+    t1.width = Math.max(1, Math.round(W / 32));
+    t1.height = Math.max(1, Math.round(H / 32));
+    t1.getContext("2d").drawImage(img, 0, 0, t1.width, t1.height);
+    const t2 = document.createElement("canvas");
+    t2.width = Math.max(1, Math.round(W / 6));
+    t2.height = Math.max(1, Math.round(H / 6));
+    const g2 = t2.getContext("2d");
+    g2.imageSmoothingQuality = "high";
+    g2.drawImage(t1, 0, 0, t2.width, t2.height);
+    g.imageSmoothingEnabled = true;
+    g.imageSmoothingQuality = "high";
+    g.drawImage(t2, 0, 0, W, H);
+    return c;
+  }
+  const block = Math.max(10, Math.round(Math.min(W, H) / 45));
+  const t = document.createElement("canvas");
+  t.width = Math.max(1, Math.ceil(W / block));
+  t.height = Math.max(1, Math.ceil(H / block));
+  t.getContext("2d").drawImage(img, 0, 0, t.width, t.height);
+  g.imageSmoothingEnabled = false;
+  g.drawImage(t, 0, 0, t.width * block, t.height * block);
+  return c;
+}
+
+// Everything joined to the tapped spot that's a similar colour (like a magic wand). px: the photo's pixels at w × h.
+// Returns the pixel numbers, or null when it spreads over too much of the photo.
+function wandSelect(px, w, h, sx, sy, tol) {
+  const s0 = sy * w + sx;
+  const r0 = px[s0 * 4];
+  const g0 = px[s0 * 4 + 1];
+  const b0 = px[s0 * 4 + 2];
+  const lim = tol * tol * 3;
+  const seen = new Uint8Array(w * h);
+  const out = [];
+  const stack = [s0];
+  const max = Math.round(w * h * 0.35);
+  seen[s0] = 1;
+  while (stack.length) {
+    const p = stack.pop();
+    const j = p * 4;
+    const dr = px[j] - r0;
+    const dg = px[j + 1] - g0;
+    const db = px[j + 2] - b0;
+    if (dr * dr + dg * dg + db * db > lim) continue;
+    out.push(p);
+    if (out.length > max) return null;
+    const x = p % w;
+    const y = (p - x) / w;
+    if (x > 0 && !seen[p - 1]) { seen[p - 1] = 1; stack.push(p - 1); }
+    if (x < w - 1 && !seen[p + 1]) { seen[p + 1] = 1; stack.push(p + 1); }
+    if (y > 0 && !seen[p - w]) { seen[p - w] = 1; stack.push(p - w); }
+    if (y < h - 1 && !seen[p + w]) { seen[p + w] = 1; stack.push(p + w); }
+  }
+  return out;
+}
+
 function pill(ctx, x, y, w, h, r) {
   ctx.beginPath();
   if (ctx.roundRect) { ctx.roundRect(x, y, w, h, r); return; }
@@ -225,9 +298,25 @@ export function openMaskEditor(p) {
       colour: /^#[0-9a-f]{6}$/i.test(bs.colour || "") ? bs.colour.toLowerCase() : "#ffffff",
       hair: !!bs.hair, clothes: !!bs.clothes, acc: !!bs.acc,
     };
-    let segData = null;   // what each part of the photo is, from the AI (at a working size)
-    let bgLayer = null;   // the new background, with what's kept cut out (full size)
+    const ps = md.paint && typeof md.paint === "object" ? md.paint : {};
+    let paintFill = FILLS.some(([k]) => k === ps.fill) ? ps.fill : "pixel";
+    let tool = "box";        // box (covers), brush, wand, erase
+    let brush = 0.02;        // brush radius, as a fraction of the photo's shorter side
+    let wandTol = 30;
+    let hover = null;
+    let paintC = null;       // painted areas: a see-through picture at a working size (opaque = hidden)
+    let paintG = null;
+    let paintHas = false;
+    let MW = 0;
+    let MH = 0;
+    let mk = 1;              // photo pixels → painted-area pixels
+    let smallPx = null;      // the photo's pixels at the working size (for the Wand)
+    let fillFull = null;
+    let fillKey = "";
+    let segData = null;      // what each part of the photo is, from the AI (at a working size)
+    let bgLayer = null;      // the new background, with what's kept cut out (full size)
     let segBusy = false;
+    let segRun = null;
     let bgErr = "";
     let sel = -1;
     let kind = "bar";
@@ -245,7 +334,7 @@ export function openMaskEditor(p) {
     let logoWhite = null;
     let logoErr = "";
     let logoTok = 0;
-    const undo = [];   // earlier covers, newest last
+    const undo = [];   // earlier covers and painted areas, newest last
     const mctx = document.createElement("canvas").getContext("2d");   // for measuring text
     const had = !!p.maskedPath;
     const dlg = document.createElement("dialog");
@@ -254,24 +343,26 @@ export function openMaskEditor(p) {
       <div class="ib-prev-head"><strong>Privacy copy</strong>
         <div class="ib-prev-acts"><button type="button" class="lh-btn is-quiet" data-pm="cancel">Cancel</button></div></div>
       <div class="pm-tools">
+        <span class="pm-kinds" role="group" aria-label="Tool">
+          <button type="button" class="pm-kind" data-tool="box" title="Drag to draw a cover">Cover</button>
+          <button type="button" class="pm-kind" data-tool="brush" title="Paint over what to hide">Brush</button>
+          <button type="button" class="pm-kind" data-tool="wand" title="Tap something to hide everything of that colour joined to it">Wand</button>
+          <button type="button" class="pm-kind" data-tool="erase" title="Rub out painted areas">Eraser</button></span>
         <button type="button" class="ff-btn" data-pm="eyes">${EYE}<span>Find the eyes</span></button>
-        <span class="pm-kinds" role="group" aria-label="How to cover">
-          <button type="button" class="pm-kind" data-kind="bar">Black bar</button>
-          <button type="button" class="pm-kind" data-kind="pixel">Pixelate</button></span>
-        <button type="button" class="ff-btn" data-pm="del" disabled>Remove selected</button>
-        <button type="button" class="lh-btn is-quiet" data-pm="clear">Remove all covers</button>
+        <button type="button" class="ff-btn" data-pm="jewel">${GEM}<span>Hide jewellery</span></button>
         <button type="button" class="lh-btn is-quiet" data-pm="undo" title="Undo (Ctrl+Z)" disabled>↶ Undo</button>
       </div>
+      <div class="pm-tools pm-tools2" data-role="tool2"></div>
       <p class="pm-status" data-role="status" role="status"></p>
       <div class="pm-main">
         <div class="pm-stage" data-role="stage"><div class="skeleton" style="height:320px;width:100%"></div></div>
         <div class="pm-side">
           <div class="pm-sec"><p class="pm-h"><span class="pm-n">1</span>Cover identifying features</p>
-            <p class="pm-how"><b>Drag on the photo</b> to cover something. Tap a cover to select it: drag it to move it,
-              drag a corner to resize it, and drag the round handle to turn it.</p>
+            <p class="pm-how"><b>Cover</b>: drag a box (tap one to move, resize or turn it). <b>Brush</b>: paint over something.
+              <b>Wand</b>: tap a tattoo or ring to hide everything of that colour joined to it. <b>Eraser</b>: rub out paint.</p>
             <ul class="pm-list">${CHECKS.map((c) => `<li>${esc(c)}</li>`).join("")}</ul></div>
           <div data-role="side"></div>
-          <p class="pm-note">Black bars are safest for eyes. The eyes are found by an AI model that runs on this computer:
+          <p class="pm-note">Everything hidden shows as covered: nothing is painted in or made up. The AI runs on this computer:
             the photo isn't sent anywhere. The original photo stays as it is; this saves a separate privacy copy.</p>
           <label class="pm-ok"><input type="checkbox" data-role="ok" /><span>I've checked the whole photo</span></label>
         </div>
@@ -291,29 +382,147 @@ export function openMaskEditor(p) {
     };
     const labelsOn = () => layout !== "single" && labels.on;
     function sync() {
-      $('[data-pm="del"]').disabled = sel < 0;
-      $('[data-pm="clear"]').disabled = !boxes.length;
-      $('[data-pm="undo"]').disabled = !undo.length || busy;
-      const something = boxes.length || labelsOn() || (logo.on && logoImg) || bgLayer;
-      $('[data-pm="save"]').disabled = busy || segBusy || !img || !something || (logo.on && !logoImg)
-        || (bg.mode !== "off" && !bgLayer) || !okBox.checked;
-      dlg.querySelectorAll("[data-kind]").forEach((b) => {
-        const on = b.dataset.kind === kind;
-        b.classList.toggle("is-on", on);
-        b.setAttribute("aria-pressed", String(on));
+      const set = (q, off) => { const el = $(q); if (el) el.disabled = off; };
+      set('[data-pm="del"]', sel < 0);
+      set('[data-pm="clear"]', !boxes.length);
+      set('[data-pm="clearpaint"]', !paintHas);
+      set('[data-pm="undo"]', !undo.length || busy);
+      const something = boxes.length || paintHas || labelsOn() || (logo.on && logoImg) || bgLayer;
+      set('[data-pm="save"]', busy || segBusy || !img || !something || (logo.on && !logoImg)
+        || (bg.mode !== "off" && !bgLayer) || !okBox.checked);
+      const mark = (sel2, on) => dlg.querySelectorAll(sel2).forEach((b) => {
+        const is = on(b);
+        b.classList.toggle("is-on", is);
+        b.setAttribute("aria-pressed", String(is));
       });
+      mark("[data-kind]", (b) => b.dataset.kind === kind);
+      mark("[data-tool]", (b) => b.dataset.tool === tool);
+      mark("[data-fill]", (b) => b.dataset.fill === paintFill);
     }
+
+    /* --- undo: covers and painted areas --- */
     function snap() {
-      undo.push(JSON.stringify(boxes));
-      if (undo.length > 40) undo.shift();
+      undo.push({ b: JSON.stringify(boxes), m: paintG ? paintG.getImageData(0, 0, MW, MH) : null });
+      if (undo.length > 15) undo.shift();
     }
     function undoOne() {
       if (!undo.length || busy) return;
-      boxes = JSON.parse(undo.pop());
+      const u = undo.pop();
+      boxes = JSON.parse(u.b);
+      if (u.m && paintG) { paintG.putImageData(u.m, 0, 0); checkPaint(); }
       sel = -1;
       dirty = true;
+      drawTools();
       redraw();
       sync();
+    }
+
+    /* --- painted areas: Brush, Wand, Eraser and Hide jewellery --- */
+    function checkPaint() {
+      if (!paintG) { paintHas = false; return; }
+      const d = paintG.getImageData(0, 0, MW, MH).data;
+      paintHas = false;
+      for (let i = 3; i < d.length; i += 4) if (d[i]) { paintHas = true; break; }
+    }
+    function stroke(a, b) {
+      const r = brush * Math.min(W, H) * mk;
+      paintG.save();
+      paintG.globalCompositeOperation = tool === "erase" ? "destination-out" : "source-over";
+      paintG.strokeStyle = "#000";
+      paintG.fillStyle = "#000";
+      paintG.lineWidth = r * 2;
+      paintG.lineCap = "round";
+      paintG.lineJoin = "round";
+      paintG.beginPath();
+      paintG.moveTo(a.x * mk, a.y * mk);
+      paintG.lineTo(b.x * mk, b.y * mk);
+      paintG.stroke();
+      paintG.beginPath();
+      paintG.arc(b.x * mk, b.y * mk, r, 0, Math.PI * 2);
+      paintG.fill();
+      paintG.restore();
+    }
+    // Adds pixels (numbers at the working size) to the painted areas, one pixel wider all round to catch the edges
+    function addToMask(list) {
+      const id = paintG.getImageData(0, 0, MW, MH);
+      const d = id.data;
+      for (const q of list) {
+        const x = q % MW;
+        const y = (q - x) / MW;
+        for (let dy = -1; dy <= 1; dy++) {
+          for (let dx = -1; dx <= 1; dx++) {
+            const xx = x + dx;
+            const yy = y + dy;
+            if (xx < 0 || yy < 0 || xx >= MW || yy >= MH) continue;
+            d[(yy * MW + xx) * 4 + 3] = 255;
+          }
+        }
+      }
+      paintG.putImageData(id, 0, 0);
+      paintHas = true;
+    }
+    function wandAt(q) {
+      if (!smallPx) {
+        const c = document.createElement("canvas");
+        c.width = MW;
+        c.height = MH;
+        const g = c.getContext("2d", { willReadFrequently: true });
+        g.drawImage(img, 0, 0, MW, MH);
+        smallPx = g.getImageData(0, 0, MW, MH).data;
+      }
+      const sx = clamp(Math.floor(q.x * mk), 0, MW - 1);
+      const sy = clamp(Math.floor(q.y * mk), 0, MH - 1);
+      const list = wandSelect(smallPx, MW, MH, sx, sy, wandTol);
+      if (!list) { status("That spreads over too much of the photo. Move How similar to the left, or use the Brush.", "bad"); return; }
+      snap();
+      addToMask(list);
+      dirty = true;
+      drawTools();
+      redraw();
+      sync();
+      status("Hidden. Tap again to add more, or use the Eraser to take some back.", "ok");
+    }
+    async function hideJewellery() {
+      if (!img || busy) return;
+      if (!segData) await runSeg();
+      if (!segData || !dlg.isConnected) return;
+      const { w, h, cats } = segData;
+      const list = [];
+      for (let y = 0; y < MH; y++) {
+        const row = Math.min(h - 1, Math.floor((y * h) / MH)) * w;
+        for (let x = 0; x < MW; x++) {
+          if (cats[row + Math.min(w - 1, Math.floor((x * w) / MW))] === 5) list.push(y * MW + x);
+        }
+      }
+      if (!list.length) {
+        status("No jewellery found. Tap it with the Wand, or paint over it with the Brush.");
+        return;
+      }
+      snap();
+      addToMask(list);
+      dirty = true;
+      drawTools();
+      redraw();
+      sync();
+      status("Jewellery hidden. Check the photo, and use the Brush or Eraser to tidy the edges.", "ok");
+    }
+    function fillFor() {
+      if (!fillFull || fillKey !== paintFill) { fillFull = makeFill(img, W, H, paintFill); fillKey = paintFill; }
+      return fillFull;
+    }
+    // The painted areas, hidden: at full size for saving, at the working size for the preview
+    function paintedLayer(full) {
+      const w = full ? W : MW;
+      const h = full ? H : MH;
+      const t = document.createElement("canvas");
+      t.width = w;
+      t.height = h;
+      const g = t.getContext("2d");
+      g.imageSmoothingEnabled = true;
+      g.drawImage(paintC, 0, 0, w, h);
+      g.globalCompositeOperation = "source-in";
+      g.drawImage(fillFor(), 0, 0, w, h);
+      return t;
     }
 
     /* --- where Before, After and the logo sit --- */
@@ -413,62 +622,50 @@ export function openMaskEditor(p) {
     function buildBg() {
       bgLayer = null;
       if (bg.mode === "off" || !segData || !img) return;
-      const c = document.createElement("canvas");
-      c.width = W;
-      c.height = H;
+      const c = bg.mode === "blur" ? makeFill(img, W, H, "blur") : document.createElement("canvas");
+      if (bg.mode !== "blur") { c.width = W; c.height = H; }
       const g = c.getContext("2d");
+      if (bg.mode !== "blur") { g.fillStyle = bg.colour; g.fillRect(0, 0, W, H); }
       g.imageSmoothingEnabled = true;
-      g.imageSmoothingQuality = "high";
-      if (bg.mode === "blur") {
-        // A strong blur that works in every browser: shrink a lot, then grow back in two steps
-        const t1 = document.createElement("canvas");
-        t1.width = Math.max(1, Math.round(W / 32));
-        t1.height = Math.max(1, Math.round(H / 32));
-        t1.getContext("2d").drawImage(img, 0, 0, t1.width, t1.height);
-        const t2 = document.createElement("canvas");
-        t2.width = Math.max(1, Math.round(W / 6));
-        t2.height = Math.max(1, Math.round(H / 6));
-        const g2 = t2.getContext("2d");
-        g2.imageSmoothingQuality = "high";
-        g2.drawImage(t1, 0, 0, t2.width, t2.height);
-        g.drawImage(t2, 0, 0, W, H);
-      } else {
-        g.fillStyle = bg.colour;
-        g.fillRect(0, 0, W, H);
-      }
       g.globalCompositeOperation = "destination-out";   // what's kept shows through from the photo underneath
       g.drawImage(keepCanvas(), 0, 0, W, H);
       bgLayer = c;
     }
-    async function runSeg() {
-      if (!img || segBusy) return;
-      segBusy = true;
-      bgErr = "";
-      drawSide();
-      sync();
-      status("Finding the background… The first time takes a few seconds.", "wait");
-      try {
-        await findBackground();
-        if (!dlg.isConnected) return;
-        buildBg();
-        status("Background found. Check the edges, and cover anything it missed.", "ok");
-      } catch (err) {
-        console.warn("Background finder failed:", err);
-        segData = null;
-        bgLayer = null;
-        bgErr = "The background finder couldn't load. Check the internet connection, or choose Keep as is.";
-        status(bgErr, "bad");
-      } finally {
-        segBusy = false;
-        if (dlg.isConnected) { drawSide(); redraw(); sync(); }
+    function runSeg() {
+      if (!segRun) {
+        segRun = (async () => {
+          if (!img) return;
+          segBusy = true;
+          bgErr = "";
+          drawSide();
+          sync();
+          status("Looking at the photo… The first time takes a few seconds.", "wait");
+          try {
+            await findBackground();
+            if (!dlg.isConnected) return;
+            buildBg();
+            status(bg.mode !== "off" ? "Background found. Check the edges, and cover anything it missed." : "", bg.mode !== "off" ? "ok" : "");
+          } catch (err) {
+            console.warn("Background finder failed:", err);
+            segData = null;
+            bgLayer = null;
+            bgErr = "The AI couldn't load. Check the internet connection, or use the Brush and Wand.";
+            status(bgErr, "bad");
+          } finally {
+            segBusy = false;
+            if (dlg.isConnected) { drawSide(); redraw(); sync(); }
+          }
+        })().finally(() => { segRun = null; });
       }
+      return segRun;
     }
 
     /* --- drawing --- */
-    // Everything that goes into the privacy copy
-    function paint(g) {
+    // Everything that goes into the privacy copy. full: at full size, for saving.
+    function paint(g, full = false) {
       g.drawImage(img, 0, 0, W, H);
       if (bgLayer) g.drawImage(bgLayer, 0, 0, W, H);
+      if (paintC && paintHas) g.drawImage(paintedLayer(full), 0, 0, W, H);
       boxes.forEach((b) => drawBox(g, img, b, W, H));
       if (labelsOn()) {
         ["b", "a"].forEach((k) => {
@@ -490,7 +687,7 @@ export function openMaskEditor(p) {
       paint(ctx);
       ctx.save();
       ctx.lineWidth = 2 / s;
-      const b = boxes[sel];
+      const b = tool === "box" ? boxes[sel] : null;
       if (b) {
         const w = b.w * W;
         const h = b.h * W;
@@ -517,6 +714,15 @@ export function openMaskEditor(p) {
         ctx.strokeRect(r.cx - r.w / 2, r.cy - r.h / 2, r.w, r.h);
       }
       ctx.restore();
+      if (hover && (tool === "brush" || tool === "erase")) {   // the brush outline
+        ctx.save();
+        ctx.lineWidth = 1.5 / s;
+        ctx.strokeStyle = tool === "erase" ? "#f97316" : "#38bdf8";
+        ctx.beginPath();
+        ctx.arc(hover.x, hover.y, brush * Math.min(W, H), 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.restore();
+      }
     }
     function fit() {
       if (!img || !canvas) return;
@@ -531,7 +737,30 @@ export function openMaskEditor(p) {
       redraw();
     }
 
-    /* --- the side panel: Before and After, and the logo --- */
+    /* --- the second toolbar: what the chosen tool needs --- */
+    function toolsHtml() {
+      const fills = `<span class="pm-kinds" role="group" aria-label="Hide painted areas with">${FILLS.map(([k, l]) =>
+        `<button type="button" class="pm-kind" data-fill="${k}">${l}</button>`).join("")}</span>`;
+      const clearP = '<button type="button" class="lh-btn is-quiet" data-pm="clearpaint">Clear painted areas</button>';
+      if (tool === "box") {
+        return `<small>Covers</small><span class="pm-kinds" role="group" aria-label="How to cover">
+            <button type="button" class="pm-kind" data-kind="bar">Black bar</button>
+            <button type="button" class="pm-kind" data-kind="pixel">Pixelate</button></span>
+          <button type="button" class="ff-btn" data-pm="del">Remove selected</button>
+          <button type="button" class="lh-btn is-quiet" data-pm="clear">Remove all covers</button>`;
+      }
+      if (tool === "wand") {
+        return `<small>Tap what to hide</small>
+          <label class="pm-rng"><small>How similar</small><input type="range" data-pr="tol" min="8" max="80" step="1" value="${wandTol}" /></label>
+          ${fills}${clearP}`;
+      }
+      return `<small>${tool === "erase" ? "Rub out painted areas" : "Paint over what to hide"}</small>
+        <label class="pm-rng"><small>Size</small><input type="range" data-pr="brush" min="0.005" max="0.1" step="0.001" value="${brush}" /></label>
+        ${tool === "brush" ? fills : ""}${clearP}`;
+    }
+    const drawTools = () => { $('[data-role="tool2"]').innerHTML = toolsHtml(); sync(); };
+
+    /* --- the side panel: background, Before and After, and the logo --- */
     function sideHtml() {
       const chip = (attr, val, on, label) =>
         `<button type="button" class="pm-chip${on ? " is-on" : ""}" ${attr}="${val}" aria-pressed="${on}">${label}</button>`;
@@ -552,7 +781,7 @@ export function openMaskEditor(p) {
               chip("data-place", "bottom", labels.place === "bottom", "Bottom")}</div>
             <div class="pm-row"><small>Look</small>${Object.entries(LOOKS).map(([k, l]) => chip("data-look", k, labels.look === k, l)).join("")}</div>
             <label class="pm-row"><small>Size</small><input type="range" data-pr="lblsize" min="0.02" max="0.12" step="0.005" value="${labels.size}" /></label>
-            <p class="pm-tip">Drag Before or After on the photo to move it.${labels.a || labels.b
+            <p class="pm-tip">With the Cover tool on, drag Before or After on the photo to move it.${labels.a || labels.b
               ? ' <button type="button" class="pm-link" data-pc="lblhome">Put them back</button>' : ""}</p>
           </div>` : ""}`);
       const fromBank = logo.on && logo.src === "bank";
@@ -565,7 +794,7 @@ export function openMaskEditor(p) {
           <label class="pm-row"><small>Size</small><input type="range" data-pr="logosize" min="0.05" max="0.5" step="0.01" value="${logo.size}" /></label>
           <label class="pm-row"><small>Strength</small><input type="range" data-pr="logoop" min="0.2" max="1" step="0.05" value="${logo.opacity}" /></label>
           <label class="pm-sw"><input type="checkbox" data-pc="white"${logo.white ? " checked" : ""} /><span>Make it white (for dark photos)</span></label>
-          <p class="pm-tip">Drag the logo on the photo to move it.${logo.x != null
+          <p class="pm-tip">With the Cover tool on, drag the logo on the photo to move it.${logo.x != null
             ? ' <button type="button" class="pm-link" data-pc="logohome">Back to the corner</button>' : ""}</p>
         </div>` : ""}`;
       const COLS = [["#ffffff", "White"], ["#e5e7eb", "Light grey"], ["#1f2937", "Dark"]];
@@ -627,7 +856,7 @@ export function openMaskEditor(p) {
       loadLogo();
     }
 
-    /* --- dragging covers, labels and the logo --- */
+    /* --- the pointer on the photo --- */
     const at = (e) => { const r = canvas.getBoundingClientRect(); return { x: (e.clientX - r.left) / s, y: (e.clientY - r.top) / s }; };
     const local = (b, q) => {
       const dx = q.x - b.x * W;
@@ -662,6 +891,16 @@ export function openMaskEditor(p) {
       const q = at(e);
       const id = e.pointerId;
       canvas.setPointerCapture(id);
+      if (tool === "wand") { wandAt(q); return; }
+      if (tool === "brush" || tool === "erase") {
+        snap();
+        if (tool === "brush") paintHas = true;
+        drag = { kind: "paint", id, last: q };
+        stroke(q, q);
+        dirty = true;
+        redraw();
+        return;
+      }
       const cur = boxes[sel];
       if (cur && onTurn(cur, q)) { drag = { kind: "turn", id, snap: true }; return; }
       if (cur && onCorner(cur, q)) { drag = { kind: "size", id, snap: true }; return; }
@@ -693,13 +932,25 @@ export function openMaskEditor(p) {
     function move(e) {
       if (!img) return;
       const q = at(e);
+      hover = q;
       if (!drag) {
+        if (tool !== "box") {
+          canvas.style.cursor = tool === "wand" ? "copy" : "none";
+          if (tool !== "wand") redraw();
+          return;
+        }
         const cur = boxes[sel];
         canvas.style.cursor = cur && onTurn(cur, q) ? "grab" : cur && onCorner(cur, q) ? "nwse-resize"
           : overlayAt(q) || boxes.some((b) => inside(b, q)) ? "move" : "crosshair";
         return;
       }
       if (e.pointerId !== drag.id) return;
+      if (drag.kind === "paint") {
+        stroke(drag.last, q);
+        drag.last = q;
+        redraw();
+        return;
+      }
       if (drag.kind === "logo" || drag.kind === "label") {
         const r = drag.kind === "logo" ? logoRect() : lblRect(drag.key);
         const cx = clamp(q.x - drag.ox, r.w / 2, W - r.w / 2);
@@ -736,6 +987,13 @@ export function openMaskEditor(p) {
     }
     function up(e) {
       if (!drag || e.pointerId !== drag.id) return;
+      if (drag.kind === "paint") {
+        drag = null;
+        checkPaint();
+        drawTools();
+        redraw();
+        return;
+      }
       const b = boxes[sel];
       if (drag.kind === "draw" && b && (b.w * W < 8 || b.h * W < 8)) {   // a tap, not a drag
         boxes.splice(sel, 1);
@@ -774,10 +1032,10 @@ export function openMaskEditor(p) {
         if (faces.length) dirty = true;
         status(faces.length
           ? `${faces.length === 1 ? "The eyes are" : `The eyes on ${faces.length} faces are`} covered. Now check the rest of the photo.`
-          : "No face found. If the eyes or other features show, drag over them to cover them.", faces.length ? "ok" : "");
+          : "No face found. If the eyes or other features show, cover them.", faces.length ? "ok" : "");
       } catch (err) {
         console.warn("Eye finder failed:", err);
-        status("The eye finder couldn't load. Check the internet connection, or drag over the eyes to cover them.", "bad");
+        status("The eye finder couldn't load. Check the internet connection, or cover the eyes by hand.", "bad");
       } finally {
         busy = false;
         if (dlg.isConnected) { $('[data-pm="eyes"]').disabled = false; redraw(); sync(); }
@@ -785,6 +1043,18 @@ export function openMaskEditor(p) {
     }
 
     /* --- saving --- */
+    function paintPng() {
+      if (!paintHas || !paintC) return "";
+      let url = paintC.toDataURL("image/png");
+      if (url.length > 700000) {   // keep the photo's record small: a half-size copy is still plenty
+        const t = document.createElement("canvas");
+        t.width = Math.max(1, Math.round(MW / 2));
+        t.height = Math.max(1, Math.round(MH / 2));
+        t.getContext("2d").drawImage(paintC, 0, 0, t.width, t.height);
+        url = t.toDataURL("image/png");
+      }
+      return url;
+    }
     async function save() {
       if ($('[data-pm="save"]').disabled) return;
       busy = true;
@@ -794,7 +1064,7 @@ export function openMaskEditor(p) {
         const c = document.createElement("canvas");
         c.width = W;
         c.height = H;
-        paint(c.getContext("2d"));
+        paint(c.getContext("2d"), true);
         const blob = await toBlob(c, "image/jpeg", 0.9);
         const t = Math.min(1, 600 / Math.max(W, H));
         const tc = document.createElement("canvas");
@@ -804,8 +1074,10 @@ export function openMaskEditor(p) {
         let thumb = await toBlob(tc, "image/webp", 0.82);
         if (!thumb || thumb.type !== "image/webp") thumb = await toBlob(tc, "image/jpeg", 0.85);
         if (!blob || !thumb) throw new Error("The privacy copy couldn't be made. Try again.");
+        const png = paintPng();
         const mask = {
           boxes: boxes.map(tidy),
+          paint: png ? { png, fill: paintFill } : null,
           labels: {
             on: labelsOn(), before: labels.before.trim().slice(0, 30), after: labels.after.trim().slice(0, 30),
             size: +labels.size.toFixed(3), look: labels.look, place: labels.place, b: pos(labels.b), a: pos(labels.a),
@@ -869,6 +1141,10 @@ export function openMaskEditor(p) {
     const changed = (side = true) => { dirty = true; if (side) drawSide(); redraw(); sync(); };
     dlg.addEventListener("click", (e) => {
       const t = e.target;
+      const tl = t.closest("[data-tool]");
+      if (tl) { tool = tl.dataset.tool; sel = -1; hover = null; drawTools(); redraw(); return; }
+      const fl = t.closest("[data-fill]");
+      if (fl) { paintFill = fl.dataset.fill; dirty = true; redraw(); sync(); return; }
       const k = t.closest("[data-kind]");
       if (k) {
         kind = k.dataset.kind;
@@ -925,9 +1201,13 @@ export function openMaskEditor(p) {
       const a = b.dataset.pm;
       if (a === "cancel") leave();
       else if (a === "eyes") findEyes();
+      else if (a === "jewel") hideJewellery();
       else if (a === "del") removeSel();
       else if (a === "undo") undoOne();
       else if (a === "clear") { if (boxes.length) { snap(); boxes = []; sel = -1; changed(false); } }
+      else if (a === "clearpaint") {
+        if (paintHas) { snap(); paintG.clearRect(0, 0, MW, MH); paintHas = false; drawTools(); changed(false); }
+      }
       else if (a === "save") save();
       else if (a === "remove") removeCopy();
     });
@@ -941,6 +1221,8 @@ export function openMaskEditor(p) {
       const d = e.target.dataset || {};
       if ("bgcol" in d) { bg.colour = e.target.value.toLowerCase(); buildBg(); changed(false); return; }
       if (d.pt) { labels[d.pt] = e.target.value; changed(false); return; }
+      if (d.pr === "brush") { brush = num(e.target.value, 0.02, 0.005, 0.1); return; }
+      if (d.pr === "tol") { wandTol = num(e.target.value, 30, 8, 80); return; }
       if (d.pr === "lblsize") labels.size = num(e.target.value, 0.05, 0.02, 0.12);
       else if (d.pr === "logosize") logo.size = num(e.target.value, 0.18, 0.05, 0.5);
       else if (d.pr === "logoop") logo.opacity = num(e.target.value, 0.85, 0.2, 1);
@@ -960,8 +1242,8 @@ export function openMaskEditor(p) {
 
     document.body.appendChild(dlg);
     drawSide();
+    drawTools();
     dlg.showModal();
-    sync();
     photoFull(p)
       .then(loadImg)
       .then((im) => {
@@ -969,6 +1251,15 @@ export function openMaskEditor(p) {
         img = im;
         W = im.naturalWidth || 1;
         H = im.naturalHeight || 1;
+        // Painted areas are kept at a working size (longest side 1024 px)
+        const k0 = Math.min(1, 1024 / Math.max(W, H));
+        MW = Math.max(1, Math.round(W * k0));
+        MH = Math.max(1, Math.round(H * k0));
+        mk = MW / W;
+        paintC = document.createElement("canvas");
+        paintC.width = MW;
+        paintC.height = MH;
+        paintG = paintC.getContext("2d", { willReadFrequently: true });
         const stage = $('[data-role="stage"]');
         stage.innerHTML = '<canvas class="pm-canvas"></canvas>';
         canvas = stage.querySelector("canvas");
@@ -977,8 +1268,14 @@ export function openMaskEditor(p) {
         canvas.addEventListener("pointermove", move);
         canvas.addEventListener("pointerup", up);
         canvas.addEventListener("pointercancel", up);
+        canvas.addEventListener("pointerleave", () => { hover = null; if (tool === "brush" || tool === "erase") redraw(); });
         fit();
         sync();
+        if (ps.png) {
+          loadImg(ps.png)
+            .then((m) => { if (!dlg.isConnected) return; paintG.drawImage(m, 0, 0, MW, MH); checkPaint(); drawTools(); redraw(); })
+            .catch(() => { /* the painted areas couldn't be read back: they can be painted again */ });
+        }
         if (logo.on) loadLogo();
         if (bg.mode !== "off") runSeg();
         if (!boxes.length && !had) findEyes();
