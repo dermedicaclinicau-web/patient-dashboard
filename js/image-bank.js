@@ -631,26 +631,39 @@ function createBank(host, { mode = "manage", canEdit = false, onPick = null } = 
     } catch (err) { showToast(bankError(err)); }
   }
 
-  /* ---------- Ask AI: change a picture by describing it ---------- */
+  /* ---------- Ask AI: change a picture by describing it, in three steps ---------- */
   function askAi(id) {
     const m = findItem("image", id);
     if (!m) return;
     const base = m.name.replace(/\.[A-Za-z0-9]{2,5}$/, "");
     const spin = '<span class="ib-ai-spin" aria-hidden="true"></span>';
-    const results = [];   // { src, mime, data, text }
-    let cur = -1;         // the result showing
-    let view = "result";  // "result", or "choose" (replace or save as new)
-    let busy = false;
+    const STEPS = [["Describe", "Say what to change"], ["Check", "Look at the AI's picture"], ["Keep it", "As a new picture, or replace"]];
+    const THINK_GEN = ["Reading your request…", "Looking closely at the picture…", "Making the changes…", "Adding the finishing touches…", "Nearly there…"];
+    const THINK_SAVE = ["Getting the picture ready…", "Uploading to the Image Bank…", "Nearly done…"];
+    const results = [];        // { src, mime, data, text }
+    let cur = -1;              // the result showing
+    let phase = "ask";         // ask → working → review → choose → saving → done
+    let keepAs = "";           // "new" or "replace"
+    let newName = `${base} (AI)`;
+    let used = null;           // forms using the original, looked up when Replace is chosen
+    let understood = false;    // ticked "completed forms will show the new picture"
+    let orig = null;           // the picture as sent to the AI
+    let last = null;           // { prompt, src } for Try again
+    let answer = "";           // the AI's words, when it answered without a picture
+    let errMsg = "";
     let saved = false;
-    let orig = null;      // the picture as sent to the AI
-    let last = null;      // { prompt, src } for Try again
-    let answer = "";      // the AI's words, when it answered without a picture
+    let think = null;
+    let thinkMsg = "";
+    let thinkSec = "";
+    const busy = () => phase === "working" || phase === "saving";
 
     const dlg = document.createElement("dialog");
     dlg.className = "lh-dialog ib-ai";
     dlg.innerHTML = `
       <div class="ib-ai-head"><h3>${I.spark}<span>Ask AI</span><small>${esc(m.name)}</small></h3>
         <button type="button" class="lh-btn is-quiet" data-ai="close">Close</button></div>
+      <ol class="ib-ai-steps" data-role="steps" aria-label="Steps"></ol>
+      <div class="ib-ai-next" data-role="next" role="status" aria-live="polite"></div>
       <div class="ib-ai-panes">
         <figure class="ib-ai-pane"><figcaption>Now</figcaption>
           <div class="ib-ai-img" data-role="orig"><div class="skeleton"></div></div></figure>
@@ -660,8 +673,8 @@ function createBank(host, { mode = "manage", canEdit = false, onPick = null } = 
       <div class="ib-ai-hist" data-role="hist" hidden></div>
       <p class="ib-ai-note" data-role="note" hidden></p>
       <div class="ib-ai-use" data-role="use" hidden></div>
-      <form class="ib-ai-ask" novalidate>
-        <label class="lh-label" for="ib-ai-q">What should the AI do?</label>
+      <form class="ib-ai-ask" data-role="ask" novalidate>
+        <label class="lh-label ib-ai-q" for="ib-ai-q" data-role="asklabel"></label>
         <textarea id="ib-ai-q" rows="3" maxlength="1000"
           placeholder="e.g. Remove the background, or make it a clean line drawing with the injection points shown as small dots"></textarea>
         <div class="ib-ai-sugs">${AI_SUGS.map((s) => `<button type="button" class="ib-tg-sug" data-sug="${esc(s)}">${esc(s)}</button>`).join("")}</div>
@@ -671,66 +684,186 @@ function createBank(host, { mode = "manage", canEdit = false, onPick = null } = 
           <label><input type="radio" name="ib-ai-from" value="res" /> the result shown</label>
         </div>
         <div class="ib-ai-acts">
-          <button type="submit" class="ff-btn is-primary" data-busyoff>${I.spark}<span>Generate</span></button>
+          <button type="submit" class="ff-btn is-primary" data-role="go"></button>
           <span class="ib-ai-status" data-role="status" role="status"></span>
         </div>
       </form>
       <p class="ib-ai-warn muted">The picture and your request are sent to Google's AI. Don't use this on photos of patients.</p>`;
     const $d = (s) => dlg.querySelector(s);
     const ta = $d("textarea");
-    const status = $d('[data-role="status"]');
-    const setStatus = (html, bad = false) => { status.innerHTML = html; status.classList.toggle("is-bad", bad); };
-    function setBusy(b) {
-      busy = b;
-      ta.readOnly = b;
-      dlg.querySelectorAll("[data-busyoff]").forEach((x) => { x.disabled = b; });
+
+    /* --- the "thinking" messages --- */
+    function stopThink() { if (think) { clearInterval(think); think = null; } }
+    function startThink(msgs) {
+      stopThink();
+      const t0 = Date.now();
+      const tick = () => {
+        const s = Math.floor((Date.now() - t0) / 1000);
+        thinkMsg = msgs[Math.min(msgs.length - 1, Math.floor(s / 4))];
+        thinkSec = `${s} s`;
+        const a = dlg.querySelector('[data-role="thinkmsg"]');
+        const b = dlg.querySelector('[data-role="thinksec"]');
+        if (a) a.textContent = thinkMsg;
+        if (b) b.textContent = thinkSec;
+      };
+      tick();
+      think = setInterval(tick, 1000);
     }
 
-    function draw() {
+    /* --- drawing --- */
+    const stepNow = () => (phase === "done" ? 4 : phase === "choose" || phase === "saving" ? 3
+      : phase === "working" || results.length ? 2 : 1);
+
+    function drawSteps() {
+      const s = stepNow();
+      $d('[data-role="steps"]').innerHTML = STEPS.map(([t, sub], i) => {
+        const n = i + 1;
+        const done = n < s;
+        const on = n === s;
+        return `<li class="${done ? "is-done" : on ? "is-on" : ""}"${on ? ' aria-current="step"' : ""}>
+          <span class="ib-ai-sn">${done ? I.check : n}</span><span><b>${t}</b><small>${sub}</small></span></li>`;
+      }).join("");
+    }
+
+    function drawNext() {
+      let tone = "todo";
+      let text;
+      if (errMsg && !busy()) { tone = "bad"; text = esc(errMsg); }
+      else if (phase === "working") { tone = "wait"; text = "The AI is working on it. This usually takes 10 to 30 seconds."; }
+      else if (phase === "saving") { tone = "wait"; text = "Saving… please keep this window open."; }
+      else if (phase === "done") { tone = "done"; text = "Saved. All done."; }
+      else if (phase === "choose") {
+        text = !keepAs ? "<b>Step 3:</b> choose how to keep the new picture."
+          : keepAs === "replace" && used === null ? "Checking which forms use the original…"
+          : keepAs === "replace" && used.length && !understood ? "Tick the box to confirm, then press <b>Replace the original</b>."
+          : `All set. Press <b>${keepAs === "new" ? "Save as a new picture" : "Replace the original"}</b>.`;
+      } else if (results.length) {
+        text = "<b>Step 2:</b> check the AI's picture. Happy with it? Press <b>Yes, use this picture</b>. Not quite? Press <b>Try again</b>, or change the request below.";
+      } else if (answer) {
+        text = "The AI answered instead of making a picture. Change the request below, then press <b>Generate</b>.";
+      } else {
+        text = "<b>Step 1:</b> type what the AI should change, or tap an idea, then press <b>Generate</b>.";
+      }
+      const icon = { todo: I.chev, wait: spin, done: I.check, bad: "⚠" }[tone];
+      const el = $d('[data-role="next"]');
+      el.className = `ib-ai-next is-${tone}`;
+      el.innerHTML = `${icon}<span>${text}</span>`;
+    }
+
+    function drawRes() {
       const r = results[cur];
-      const off = busy ? " disabled" : "";
-      $d('[data-role="res"]').innerHTML = r ? `<img src="${r.src}" alt="The AI's version" />`
-        : `<p class="muted">${answer ? "No new picture this time." : "Describe what to change below, then press Generate."}</p>`;
+      const over = busy()
+        ? `<div class="ib-ai-think"><span class="ib-ai-orb">${I.spark}</span><b data-role="thinkmsg">${esc(thinkMsg)}</b><small data-role="thinksec">${esc(thinkSec)}</small></div>`
+        : phase === "done" ? `<div class="ib-ai-think is-done"><span class="ib-ai-orb">${I.check}</span><b>Saved</b></div>` : "";
+      $d('[data-role="res"]').innerHTML = (r ? `<img src="${r.src}" alt="The AI's version" />`
+        : `<p class="muted">${answer ? "No new picture this time." : "The AI's picture will show here."}</p>`) + over;
       $d('[data-role="rescap"]').textContent = results.length > 1 ? `${cur + 1} of ${results.length}` : "";
+    }
+
+    function drawHist() {
       const hist = $d('[data-role="hist"]');
       hist.hidden = results.length < 2;
-      hist.innerHTML = results.map((x, i) => `<button type="button" class="${i === cur ? "is-on" : ""}" data-pick="${i}"
-        aria-label="Show result ${i + 1}"><img src="${x.src}" alt="" /></button>`).join("");
+      hist.innerHTML = results.length < 2 ? "" : '<span class="muted">Versions:</span>' + results.map((x, i) =>
+        `<button type="button" class="${i === cur ? "is-on" : ""}" data-pick="${i}" aria-label="Show version ${i + 1}"${busy() ? " disabled" : ""}>
+          <img src="${x.src}" alt="" /></button>`).join("");
+    }
+
+    function drawNote() {
+      const r = results[cur];
       const note = answer || (r && r.text) || "";
-      const noteEl = $d('[data-role="note"]');
-      noteEl.hidden = !note;
-      noteEl.textContent = note ? `AI: ${note}` : "";
-      $d('[data-role="from"]').hidden = !r;
-      const use = $d('[data-role="use"]');
-      use.hidden = !r;
-      use.innerHTML = !r ? "" : view === "choose" ? `
-        <div class="ib-ai-choose">
-          <div class="ib-ai-opt"><strong>Save as a new picture</strong>
-            <p class="muted">Saved in the same folder${tagsOf(m).length ? ", with the same tags" : ""}. Nothing that uses the original changes.
-              Best for diagrams on consent forms.</p>
-            <label class="lh-field"><span class="lh-label">Name</span>
-              <input type="text" data-role="newname" maxlength="110" value="${esc(base)} (AI)" /></label>
-            <button type="button" class="ff-btn is-primary" data-ai="savenew" data-busyoff${off}>Save as new</button></div>
-          <div class="ib-ai-opt"><strong>Replace the original</strong>
-            <p class="muted">Every form and email using “${esc(m.name)}” shows the new picture from now on, including completed forms when they're opened.
+      const el = $d('[data-role="note"]');
+      el.hidden = !note || phase === "choose" || phase === "saving" || phase === "done";
+      el.textContent = note ? `AI: ${note}` : "";
+    }
+
+    function reviewHtml() {
+      const dis = busy() ? " disabled" : "";
+      return `<div class="ib-ai-use-row">
+        <span class="ib-ai-q"><span class="ib-ai-sn">2</span>Happy with it?</span>
+        <button type="button" class="ff-btn is-primary${phase === "review" ? " is-next" : ""}" data-ai="use"${dis}>${I.check}<span>Yes, use this picture</span></button>
+        <button type="button" class="ff-btn" data-ai="again"${dis}>↻ Try again</button>
+      </div>`;
+    }
+
+    function chooseHtml() {
+      const dis = phase !== "choose" ? " disabled" : "";
+      const opt = (k, title, sub, extra = "") => `<button type="button" role="radio" aria-checked="${keepAs === k}"
+        class="ib-ai-opt${keepAs === k ? " is-on" : ""}${!keepAs && phase === "choose" ? " is-next" : ""}${extra}" data-keep="${k}"${dis}>
+        <span class="ib-ai-radio" aria-hidden="true"></span><span><strong>${title}</strong><small>${sub}</small></span></button>`;
+      let detail = "";
+      if (keepAs === "new") {
+        detail = `<label class="lh-field"><span class="lh-label">Name for the new picture</span>
+            <input type="text" data-role="newname" maxlength="110" value="${esc(newName)}"${dis} /></label>
+          <p class="muted ib-ai-small">Saved in the same folder${tagsOf(m).length ? ", with the same tags" : ""}.</p>`;
+      } else if (keepAs === "replace") {
+        const names = used ? used.slice(0, 3).map((t) => t.name).join(", ") + (used.length > 3 ? ` and ${used.length - 3} more` : "") : "";
+        detail = `<div class="ib-ai-warnbox">
+            ${used === null ? `<p>${spin} Checking which forms use this picture…</p>`
+              : used.length ? `<p><b>Used in ${plural(used.length, "form")}:</b> ${esc(names)}.</p>` : "<p>No forms use this picture.</p>"}
+            <p>Every form and email using “${esc(m.name)}” will show the new picture from now on, including completed forms when they're opened.
               The original is kept as an earlier version.</p>
-            <button type="button" class="ff-btn is-danger" data-ai="replace" data-busyoff${off}>Replace the original</button></div>
-          <button type="button" class="lh-btn is-quiet" data-ai="back" data-busyoff${off}>← Back</button>
-        </div>` : `
-        <div class="ib-ai-use-row">
-          <button type="button" class="ff-btn" data-ai="again" data-busyoff${off}>↻ Try again</button>
-          <button type="button" class="ff-btn is-primary" data-ai="use" data-busyoff${off}>${I.check}<span>Use this picture</span></button>
-          <span class="muted">Not quite right? Change the request below and press Generate.</span>
+            ${used && used.length ? `<label class="ib-ai-ok"><input type="checkbox" data-role="understood"${understood ? " checked" : ""}${dis} />
+              I understand completed forms will show the new picture</label>` : ""}
+          </div>`;
+      }
+      const ready = keepAs === "new" || (keepAs === "replace" && used !== null && (!used.length || understood));
+      const label = keepAs === "replace" ? "Replace the original" : "Save as a new picture";
+      return `<span class="ib-ai-q"><span class="ib-ai-sn">3</span>How should the new picture be kept?</span>
+        <div class="ib-ai-choose" role="radiogroup" aria-label="How to keep the new picture">
+          ${opt("new", "Save as a new picture", "Recommended. The original stays as it is, so nothing that uses it changes.")}
+          ${opt("replace", "Replace the original", "Forms and emails that use it will show the new picture.", " is-warn")}
+        </div>
+        ${detail ? `<div class="ib-ai-detail">${detail}</div>` : ""}
+        <div class="ib-ai-keepacts">
+          <button type="button" class="lh-btn is-quiet" data-ai="back"${dis}>← Back to the picture</button>
+          ${keepAs ? `<button type="button" class="ff-btn ${keepAs === "replace" ? "ib-ai-danger" : "is-primary"}${ready && phase === "choose" ? " is-next" : ""}"
+            data-ai="save"${ready && phase === "choose" ? "" : " disabled"}>${phase === "saving" ? `${spin}Saving…` : label}</button>` : ""}
         </div>`;
     }
 
+    function drawUse() {
+      const use = $d('[data-role="use"]');
+      use.hidden = !results.length;
+      use.innerHTML = !results.length ? "" : phase === "choose" || phase === "saving" || phase === "done" ? chooseHtml() : reviewHtml();
+    }
+
+    function drawAsk() {
+      $d('[data-role="ask"]').hidden = phase === "choose" || phase === "saving" || phase === "done";
+      const working = phase === "working";
+      ta.readOnly = working;
+      const go = $d('[data-role="go"]');
+      go.disabled = working;
+      go.innerHTML = working ? `${spin}<span>Working…</span>` : `${I.spark}<span>${results.length ? "Generate again" : "Generate"}</span>`;
+      const typed = ta.value.trim().length >= 3;
+      go.classList.toggle("is-next", phase === "ask" && typed);
+      ta.classList.toggle("is-next", phase === "ask" && !typed);
+      $d('[data-role="asklabel"]').innerHTML = results.length ? "Not quite right? Change the request"
+        : '<span class="ib-ai-sn">1</span>What should the AI change?';
+      $d('[data-role="from"]').hidden = !results.length;
+      dlg.querySelectorAll("[data-sug]").forEach((x) => { x.disabled = working; });
+      const st = $d('[data-role="status"]');
+      st.textContent = phase === "ask" || phase === "review" ? errMsg : "";
+      st.classList.toggle("is-bad", !!errMsg);
+    }
+
+    function draw() {
+      drawSteps();
+      drawNext();
+      drawRes();
+      drawHist();
+      drawNote();
+      drawUse();
+      drawAsk();
+    }
+
+    /* --- doing --- */
     async function run(prompt, src) {
-      if (busy) return;
-      if (!src) { setStatus("The picture is still loading. Try again in a moment.", true); return; }
+      if (busy()) return;
+      if (!src) { errMsg = "The picture is still loading. Try again in a moment."; draw(); return; }
       last = { prompt, src };
-      view = "result";
-      setBusy(true);
-      setStatus(`${spin}Working on it… usually 10 to 30 seconds`);
+      errMsg = "";
+      phase = "working";
+      startThink(THINK_GEN);
       draw();
       try {
         const r = await bankAskAi({ prompt, mime: src.mime, data: src.data, name: m.name });
@@ -742,100 +875,116 @@ function createBank(host, { mode = "manage", canEdit = false, onPick = null } = 
         } else {
           answer = r.text || "The AI answered without making a new picture.";
         }
-        setStatus("");
       } catch (err) {
-        if (dlg.isConnected) setStatus(esc(bankError(err)), true);
+        errMsg = bankError(err);
       } finally {
-        if (dlg.isConnected) { setBusy(false); draw(); }
-      }
-    }
-
-    async function replace() {
-      const r = results[cur];
-      if (!r || busy) return;
-      const used = await formsUsing([m]);
-      const names = used.slice(0, 3).map((t) => t.name).join(", ") + (used.length > 3 ? ` and ${used.length - 3} more` : "");
-      const ok = await confirmDialog({
-        title: `Replace “${m.name}”?`,
-        message: `${used.length ? `It's used in ${plural(used.length, "form")}: ${names}. ` : ""}Every form and email using it will show the new picture, including completed forms when they're opened. The original is kept as an earlier version.`,
-        confirmLabel: "Replace", tone: "danger",
-      });
-      if (!ok) return;
-      setBusy(true);
-      setStatus(`${spin}Saving…`);
-      try {
-        const file = await dataUrlFile(r.src, m.name);
-        const out = await bankReplace(m.id, file);
-        Object.assign(m, out.image);
-        m.localThumb = URL.createObjectURL(file);
-        saved = true;
-        render();
-        showToast("Picture replaced");
-        dlg.close();
-      } catch (err) {
-        setStatus(esc(bankError(err)), true);
-        setBusy(false);
-      }
-    }
-
-    async function saveNew() {
-      const r = results[cur];
-      if (!r || busy) return;
-      const name = (($d('[data-role="newname"]') || {}).value || "").trim() || `${base} (AI)`;
-      setBusy(true);
-      setStatus(`${spin}Saving…`);
-      try {
-        const file = await dataUrlFile(r.src, name);
-        const out = await bankUpload(m.folderId || "", file, { tags: tagsOf(m) });
-        out.image.localThumb = URL.createObjectURL(file);
-        if (!state.searching && state.folderId === (m.folderId || "")) {
-          state.images.push(out.image);
-          state.images.sort(byName);
-          render();
+        stopThink();
+        if (dlg.isConnected) {
+          phase = results.length ? "review" : "ask";
+          draw();
+          if (!errMsg) $d(".ib-ai-panes").scrollIntoView({ block: "nearest", behavior: "smooth" });
         }
-        if (tagsOf(m).length) refreshTags();
-        saved = true;
-        showToast(`Saved as “${out.image.name}”`);
-        dlg.close();
-      } catch (err) {
-        setStatus(esc(bankError(err)), true);
-        setBusy(false);
       }
     }
 
-    const leaveOk = () => saved || !results.length || confirm("Close without saving the AI's picture?");
+    async function keep() {
+      const r = results[cur];
+      if (!r || phase !== "choose" || !keepAs) return;
+      errMsg = "";
+      phase = "saving";
+      startThink(THINK_SAVE);
+      draw();
+      try {
+        if (keepAs === "replace") {
+          const file = await dataUrlFile(r.src, m.name);
+          const out = await bankReplace(m.id, file);
+          Object.assign(m, out.image);
+          m.localThumb = URL.createObjectURL(file);
+          render();
+          showToast("Picture replaced");
+        } else {
+          const file = await dataUrlFile(r.src, newName.trim() || `${base} (AI)`);
+          const out = await bankUpload(m.folderId || "", file, { tags: tagsOf(m) });
+          out.image.localThumb = URL.createObjectURL(file);
+          if (!state.searching && state.folderId === (m.folderId || "")) {
+            state.images.push(out.image);
+            state.images.sort(byName);
+            render();
+          }
+          if (tagsOf(m).length) refreshTags();
+          showToast(`Saved as “${out.image.name}”`);
+        }
+        saved = true;
+        stopThink();
+        phase = "done";
+        draw();
+        setTimeout(() => { if (dlg.open) dlg.close(); }, 1200);
+      } catch (err) {
+        stopThink();
+        errMsg = bankError(err);
+        phase = "choose";
+        draw();
+      }
+    }
+
+    function leaveOk() {
+      if (phase === "saving") return false;
+      if (phase === "working") return confirm("The AI is still working. Close anyway?");
+      return saved || !results.length || confirm("Close without keeping the AI's picture?");
+    }
+
+    /* --- events --- */
     dlg.addEventListener("cancel", (e) => { if (!leaveOk()) e.preventDefault(); });
-    dlg.addEventListener("close", () => dlg.remove());
+    dlg.addEventListener("close", () => { stopThink(); dlg.remove(); });
+    ta.addEventListener("input", () => { if (errMsg) { errMsg = ""; drawNext(); } drawAsk(); });
+    ta.addEventListener("keydown", (e) => {
+      if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) { e.preventDefault(); $d('[data-role="go"]').click(); }
+    });
+    dlg.addEventListener("input", (e) => { if (e.target.matches('[data-role="newname"]')) newName = e.target.value; });
+    dlg.addEventListener("change", (e) => {
+      if (e.target.matches('[data-role="understood"]')) { understood = e.target.checked; draw(); }
+    });
     dlg.addEventListener("click", (e) => {
       const t = e.target;
       const sug = t.closest("[data-sug]");
       if (sug) {
-        const cur0 = ta.value.trim();
-        ta.value = cur0 ? `${cur0.replace(/[.,;]$/, "")}, ${sug.dataset.sug.toLowerCase()}` : sug.dataset.sug;
+        if (sug.disabled) return;
+        const was = ta.value.trim();
+        ta.value = was ? `${was.replace(/[.,;]$/, "")}, ${sug.dataset.sug.toLowerCase()}` : sug.dataset.sug;
         ta.focus();
+        drawAsk();
         return;
       }
       const pick = t.closest("[data-pick]");
-      if (pick) { cur = Number(pick.dataset.pick); view = "result"; answer = ""; draw(); return; }
+      if (pick) { if (!pick.disabled) { cur = Number(pick.dataset.pick); answer = ""; draw(); } return; }
+      const kp = t.closest("[data-keep]");
+      if (kp) {
+        if (kp.disabled) return;
+        keepAs = kp.dataset.keep;
+        errMsg = "";
+        if (keepAs === "replace" && used === null) {
+          formsUsing([m]).then((u) => { used = u; if (dlg.isConnected) draw(); });
+        }
+        draw();
+        if (keepAs === "new") { const inp = $d('[data-role="newname"]'); if (inp) { inp.focus(); inp.select(); } }
+        return;
+      }
       const b = t.closest("[data-ai]");
       if (!b || b.disabled) return;
       const a = b.dataset.ai;
       if (a === "close") { if (leaveOk()) dlg.close(); }
       else if (a === "again" && last) run(last.prompt, last.src);
-      else if (a === "use") { view = "choose"; draw(); }
-      else if (a === "back") { view = "result"; draw(); }
-      else if (a === "replace") replace();
-      else if (a === "savenew") saveNew();
+      else if (a === "use") { phase = "choose"; errMsg = ""; draw(); $d('[data-role="use"]').scrollIntoView({ block: "nearest", behavior: "smooth" }); }
+      else if (a === "back") { phase = "review"; errMsg = ""; draw(); }
+      else if (a === "save") keep();
     });
-    $d("form").addEventListener("submit", (e) => {
+    $d('[data-role="ask"]').addEventListener("submit", (e) => {
       e.preventDefault();
+      if (busy()) return;
       const prompt = ta.value.trim();
-      if (prompt.length < 3) { setStatus("Say what you'd like the AI to do.", true); ta.focus(); return; }
+      if (prompt.length < 3) { errMsg = "Type what you'd like the AI to change first."; draw(); ta.focus(); return; }
       const fromRes = (dlg.querySelector('input[name="ib-ai-from"]:checked') || {}).value === "res";
       run(prompt, fromRes && results[cur] ? results[cur] : orig);
-    });
-    ta.addEventListener("keydown", (e) => {
-      if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) { e.preventDefault(); $d('[type="submit"]').click(); }
     });
 
     document.body.appendChild(dlg);
@@ -853,6 +1002,7 @@ function createBank(host, { mode = "manage", canEdit = false, onPick = null } = 
       });
   }
 
+  
   async function formsUsing(items) {
     try {
       const keys = new Set(items.flatMap((m) => [m.id, m.driveId].filter(Boolean)));

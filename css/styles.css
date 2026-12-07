@@ -16882,38 +16882,115 @@ body:not(.scan-app) .dkx-doc { top: calc(var(--topbar-h) + var(--recbar-h, 0px) 
 .ib-ai-head h3 svg{flex:none;width:20px;height:20px;color:#7c3aed}
 .ib-ai-head small{overflow:hidden;font-weight:400;color:#64748b;text-overflow:ellipsis;white-space:nowrap}
 .ib-ai-head .lh-btn{margin-left:auto}
+
+/* Steps */
+.ib-ai-steps{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin:0 0 10px;padding:0;list-style:none}
+.ib-ai-steps li{display:flex;align-items:center;gap:8px;min-width:0;padding:8px 10px;border:1px solid #e5e7eb;border-radius:10px;background:#fff;color:#94a3b8;transition:all .2s}
+.ib-ai-steps li > span:last-child{min-width:0}
+.ib-ai-steps b{display:block;font-size:13px;color:inherit}
+.ib-ai-steps small{display:block;overflow:hidden;font-size:11.5px;text-overflow:ellipsis;white-space:nowrap}
+.ib-ai-steps li.is-on{border-color:#7c3aed;background:#f5f3ff;color:#4c1d95;box-shadow:0 0 0 3px rgba(124,58,237,.12)}
+.ib-ai-steps li.is-done{border-color:#bbf7d0;background:#f0fdf4;color:#166534}
+.ib-ai-sn{flex:none;display:inline-grid;place-items:center;width:24px;height:24px;border-radius:50%;background:#e5e7eb;color:#475569;font-size:12px;font-weight:700}
+.ib-ai-sn svg{width:14px;height:14px}
+.ib-ai-steps li.is-on .ib-ai-sn,.ib-ai-q .ib-ai-sn{background:#7c3aed;color:#fff}
+.ib-ai-steps li.is-done .ib-ai-sn{background:#16a34a;color:#fff}
+
+/* What to do next */
+.ib-ai-next{display:flex;align-items:flex-start;gap:8px;margin:0 0 12px;padding:10px 12px;border-radius:10px;font-size:13.5px;line-height:1.45}
+.ib-ai-next > svg{flex:none;width:18px;height:18px;margin-top:1px}
+.ib-ai-next.is-todo{border:1px solid #fde68a;background:#fefce8;color:#713f12}
+.ib-ai-next.is-wait{border:1px solid #ddd6fe;background:#f5f3ff;color:#4c1d95}
+.ib-ai-next.is-done{border:1px solid #bbf7d0;background:#f0fdf4;color:#166534}
+.ib-ai-next.is-bad{border:1px solid #fecaca;background:#fef2f2;color:#991b1b}
+
+/* The one thing waiting for the user */
+.ib-ai .is-next{animation:ibAiPulse 1.8s ease-in-out infinite}
+.ib-ai textarea.is-next{border-color:#a78bfa}
+@keyframes ibAiPulse{0%,100%{box-shadow:0 0 0 0 rgba(124,58,237,.45)}50%{box-shadow:0 0 0 7px rgba(124,58,237,0)}}
+
+/* Pictures */
 .ib-ai-panes{display:grid;grid-template-columns:1fr 1fr;gap:12px}
 .ib-ai-pane{min-width:0;margin:0}
 .ib-ai-pane figcaption{display:flex;justify-content:space-between;margin:0 0 6px;font-size:12px;font-weight:600;color:#64748b;text-transform:uppercase;letter-spacing:.03em}
-.ib-ai-img{display:grid;place-items:center;box-sizing:border-box;width:100%;aspect-ratio:1/1;max-height:46vh;padding:8px;overflow:hidden;text-align:center;
-  border:1px solid #e5e7eb;border-radius:12px;background:#f8fafc repeating-conic-gradient(#eef2f6 0 25%,transparent 0 50%) 0 0/20px 20px}
+.ib-ai-img{position:relative;display:grid;place-items:center;box-sizing:border-box;width:100%;aspect-ratio:1/1;max-height:46vh;padding:8px;overflow:hidden;
+  text-align:center;border:1px solid #e5e7eb;border-radius:12px;background:#f8fafc repeating-conic-gradient(#eef2f6 0 25%,transparent 0 50%) 0 0/20px 20px}
 .ib-ai-img img{max-width:100%;max-height:100%;object-fit:contain}
 .ib-ai-img .skeleton{width:100%;height:100%;border-radius:8px}
 .ib-ai-pane.is-res .ib-ai-img{border-color:#c4b5fd}
-.ib-ai-hist{display:flex;gap:6px;margin:10px 0 0;overflow-x:auto}
+
+/* Thinking */
+.ib-ai-think{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:8px;
+  background:rgba(255,255,255,.84);color:#4c1d95;text-align:center;-webkit-backdrop-filter:blur(2px);backdrop-filter:blur(2px)}
+.ib-ai-think::before{content:"";position:absolute;inset:0;background:linear-gradient(110deg,transparent 30%,rgba(196,181,253,.4) 50%,transparent 70%);
+  background-size:200% 100%;animation:ibAiShimmer 1.6s linear infinite}
+.ib-ai-think > *{position:relative}
+.ib-ai-think b{font-size:14px}
+.ib-ai-think small{font-size:12px;color:#7c3aed}
+.ib-ai-orb{display:grid;place-items:center;width:54px;height:54px;border-radius:50%;background:linear-gradient(135deg,#7c3aed,#c026d3);color:#fff;
+  box-shadow:0 6px 20px rgba(124,58,237,.35);animation:ibAiOrb 1.4s ease-in-out infinite}
+.ib-ai-orb svg{width:26px;height:26px}
+.ib-ai-think.is-done{color:#166534}
+.ib-ai-think.is-done::before{display:none}
+.ib-ai-think.is-done .ib-ai-orb{background:#16a34a;box-shadow:0 6px 20px rgba(22,163,74,.35);animation:none}
+@keyframes ibAiShimmer{to{background-position:-200% 0}}
+@keyframes ibAiOrb{0%,100%{transform:scale(1)}50%{transform:scale(1.08)}}
+
+/* Versions and the AI's words */
+.ib-ai-hist{display:flex;align-items:center;gap:6px;margin:10px 0 0;overflow-x:auto;font-size:12.5px}
 .ib-ai-hist button{flex:none;width:56px;height:56px;padding:2px;border:2px solid #e5e7eb;border-radius:8px;background:#fff;cursor:pointer}
 .ib-ai-hist button.is-on{border-color:#7c3aed}
 .ib-ai-hist img{width:100%;height:100%;object-fit:cover;border-radius:5px}
 .ib-ai-note{margin:10px 0 0;padding:8px 12px;border-radius:8px;background:#f5f3ff;color:#4c1d95;font-size:13.5px;line-height:1.5;white-space:pre-wrap}
-.ib-ai-use{margin:12px 0 0}
-.ib-ai-use-row{display:flex;flex-wrap:wrap;align-items:center;gap:8px;font-size:13px}
+
+/* Step 2 and step 3 */
+.ib-ai-use{margin:14px 0 0}
+.ib-ai-q{display:inline-flex;align-items:center;gap:8px;margin:0 0 8px;font-size:14px;font-weight:600;color:#0f172a}
+.ib-ai-use-row{display:flex;flex-wrap:wrap;align-items:center;gap:8px}
+.ib-ai-use-row .ib-ai-q{margin:0 6px 0 0}
 .ib-ai-use-row .ff-btn svg{width:16px;height:16px}
-.ib-ai-choose{display:grid;grid-template-columns:1fr 1fr;gap:10px;align-items:start}
-.ib-ai-opt{padding:12px;border:1px solid #e5e7eb;border-radius:10px;background:#fff}
-.ib-ai-opt p{margin:4px 0 10px;font-size:13px;line-height:1.45}
-.ib-ai-opt .lh-field{margin:0 0 10px}
-.ib-ai-choose > .lh-btn{grid-column:1/-1;justify-self:start}
+.ib-ai-choose{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+.ib-ai-opt{display:flex;align-items:flex-start;gap:10px;width:100%;padding:12px;border:2px solid #e5e7eb;border-radius:12px;background:#fff;
+  font:inherit;text-align:left;cursor:pointer;transition:border-color .15s,background .15s}
+.ib-ai-opt:hover:not(:disabled){border-color:#c4b5fd}
+.ib-ai-opt strong{display:block;font-size:14px;color:#0f172a}
+.ib-ai-opt small{display:block;margin-top:3px;font-size:12.5px;line-height:1.4;color:#64748b}
+.ib-ai-radio{flex:none;width:18px;height:18px;margin-top:1px;border:2px solid #94a3b8;border-radius:50%;box-sizing:border-box}
+.ib-ai-opt.is-on{border-color:#7c3aed;background:#faf5ff}
+.ib-ai-opt.is-on .ib-ai-radio{border-color:#7c3aed;background:radial-gradient(circle,#7c3aed 40%,transparent 46%)}
+.ib-ai-opt.is-warn.is-on{border-color:#dc2626;background:#fef2f2}
+.ib-ai-opt.is-warn.is-on .ib-ai-radio{border-color:#dc2626;background:radial-gradient(circle,#dc2626 40%,transparent 46%)}
+.ib-ai-opt:disabled{cursor:default;opacity:.75}
+.ib-ai-detail{margin:10px 0 0;padding:12px;border:1px solid #e5e7eb;border-radius:10px;background:#f8fafc}
+.ib-ai-detail .lh-field{margin:0}
+.ib-ai-small{margin:6px 0 0;font-size:12.5px}
+.ib-ai-warnbox p{display:flex;flex-wrap:wrap;align-items:center;gap:6px;margin:0 0 6px;font-size:13px;line-height:1.45}
+.ib-ai-ok{display:flex;align-items:flex-start;gap:8px;margin-top:8px;padding:8px 10px;border:1px solid #fecaca;border-radius:8px;background:#fff;
+  font-size:13px;font-weight:600;color:#991b1b;cursor:pointer}
+.ib-ai-keepacts{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px;margin-top:12px}
+.ib-ai-danger{border-color:#dc2626;background:#dc2626;color:#fff}
+.ib-ai-danger:disabled{opacity:.5}
+
+/* Step 1: the request */
 .ib-ai-ask{margin:14px 0 0;padding:12px;border:1px solid #ddd6fe;border-radius:12px;background:#faf5ff}
-.ib-ai-ask textarea{display:block;box-sizing:border-box;width:100%;margin:6px 0 8px;padding:8px 10px;border:1px solid #d4d4d8;border-radius:8px;font:inherit;resize:vertical}
+.ib-ai-ask textarea{display:block;box-sizing:border-box;width:100%;margin:2px 0 8px;padding:8px 10px;border:1px solid #d4d4d8;border-radius:8px;font:inherit;resize:vertical}
 .ib-ai-sugs{display:flex;flex-wrap:wrap;gap:6px}
 .ib-ai-from{display:flex;flex-wrap:wrap;align-items:center;gap:12px;margin:10px 0 0;font-size:13px}
 .ib-ai-from label{display:inline-flex;align-items:center;gap:5px}
 .ib-ai-acts{display:flex;flex-wrap:wrap;align-items:center;gap:10px;margin:10px 0 0}
 .ib-ai-acts .ff-btn svg{width:16px;height:16px}
-.ib-ai-status{display:inline-flex;align-items:center;gap:8px;font-size:13px;color:#5b21b6}
+.ib-ai-status{font-size:13px;color:#5b21b6}
 .ib-ai-status.is-bad{color:#b91c1c}
-.ib-ai-spin{display:inline-block;width:13px;height:13px;border:2px solid currentColor;border-right-color:transparent;border-radius:50%;animation:ibAiSpin .8s linear infinite}
+.ib-ai-spin{display:inline-block;flex:none;width:13px;height:13px;border:2px solid currentColor;border-right-color:transparent;border-radius:50%;animation:ibAiSpin .8s linear infinite}
 @keyframes ibAiSpin{to{transform:rotate(360deg)}}
 .ib-ai-warn{margin:10px 0 0;font-size:12px}
-@media (max-width:640px){.ib-ai-panes,.ib-ai-choose{grid-template-columns:1fr}.ib-ai-img{max-height:34vh}}
-@media (prefers-reduced-motion:reduce){.ib-ai-spin{animation:none}}
+
+@media (max-width:640px){
+  .ib-ai-panes,.ib-ai-choose{grid-template-columns:1fr}
+  .ib-ai-img{max-height:34vh}
+  .ib-ai-steps small{display:none}
+  .ib-ai-steps li{padding:6px 8px}
+}
+@media (prefers-reduced-motion:reduce){
+  .ib-ai .is-next,.ib-ai-spin,.ib-ai-orb,.ib-ai-think::before{animation:none}
+}
