@@ -790,28 +790,45 @@ export async function renderTeamReport(body, c) {
     const list = shownPeople();
     if (!list.length) return "";
     const T = AI && AI.team, busy = aiRun.busy;
+    const saved = AI && AI.people ? list.filter((x) => AI.people[x.key] && !AI.people[x.key].err) : [];
+    if (ui.aiWho && ui.aiWho !== "team" && !list.some((x) => x.key === ui.aiWho)) ui.aiWho = "";
+    const who = ui.aiWho || "";
+    const mine = who && who !== "team" && AI && AI.people && AI.people[who] && !AI.people[who].err;
+    const label = who === "team" ? (T ? "↻ Write the team summary again" : "✨ Write the team summary")
+      : who ? (mine ? "↻ Write their summary again" : "✨ Write their summary")
+      : (T || saved.length ? "↻ Write it all again" : "✨ Write the summary");
+    const pick = `<select class="seo-input seo-select seo-rp-aiwho" data-rp-aiwho aria-label="Who the summary is for"${busy ? " disabled" : ""}>
+        <option value=""${!who ? " selected" : ""}>Everyone: the team and each person</option>
+        <option value="team"${who === "team" ? " selected" : ""}>The team only</option>
+        <optgroup label="One person">${list.map((x) =>
+          `<option value="${esc(x.key)}"${who === x.key ? " selected" : ""}>${esc(x.name)}</option>`).join("")}</optgroup>
+      </select>`;
+    const head = `<div class="seo-row seo-rp-aibar"><h3 style="margin:0">AI summary</h3>
+      ${AI && AI.at ? `<span class="seo-note">${esc(AI.byName || "")} · ${esc(when(AI.at))}</span>` : ""}
+      <span class="seo-sp"></span>${pick}
+      <button class="seo-btn on" type="button" data-rp-ai${busy ? " disabled" : ""}>${label}</button></div>`;
     const prog = busy ? `<div class="seo-rp-aiprog"><span class="seo-rp-spin" aria-hidden="true"></span>Writing… ${aiRun.done} of ${aiRun.total} done (about 10–20 seconds each)</div>` : "";
     const err = aiRun.err ? `<p class="seo-rp-aierr">⚠ ${esc(aiRun.err)}</p>` : "";
-    const btn = `<button class="seo-btn on" type="button" data-rp-ai${busy ? " disabled" : ""}>${T ? "✨ Write it again" : "✨ Write the summary"}</button>`;
+    const stale = AI && AI.basis && AI.basis !== basisOf(R, list) ? `<p class="seo-rp-aistale">The numbers have changed since this was written.</p>` : "";
+    const done = saved.length ? `<p class="seo-note" style="margin:0 0 6px">Written for ${saved.map((x) =>
+      `<button type="button" class="seo-w-link" data-rp-go="${esc(x.key)}">${esc(x.name)}</button>`).join(", ")}. Their summaries are on their cards below.</p>` : "";
     if (!T) {
-      return `<div class="seo-card seo-rp-ai"><div class="seo-row" style="margin:0"><h3 style="margin:0">AI summary</h3><span class="seo-sp"></span>${btn}</div>
-        <p class="seo-note" style="margin:6px 0 0">Claude reads the numbers in this report (not the raw logs) and writes what went well, what to look at, and what to raise with each person.
-          ${plural(list.length, "person")} · ${esc(fmtDay(R.from))}${R.to !== R.from ? " – " + esc(fmtDay(R.to)) : ""}. Only Admins see it.</p>${prog}${err}</div>`;
+      return `<div class="seo-card seo-rp-ai">${head}${stale}
+        ${saved.length ? done : `<p class="seo-note" style="margin:6px 0 0">Choose who it's for, then press the button. Claude reads the numbers in this report
+          (not the raw logs) and writes what went well, what to look at, and what to raise in a one-to-one.
+          ${esc(fmtDay(R.from))}${R.to !== R.from ? " – " + esc(fmtDay(R.to)) : ""}. Only Admins see it.</p>`}
+        ${prog}${err}</div>`;
     }
-    return `<div class="seo-card seo-rp-ai">
-      <div class="seo-row" style="margin:0 0 6px"><h3 style="margin:0">AI summary</h3>
-        <span class="seo-note">${esc(AI.byName || "")}${AI.at ? " · " + esc(when(AI.at)) : ""}</span><span class="seo-sp"></span>${btn}</div>
-      ${AI.basis && AI.basis !== basisOf(R, list) ? `<p class="seo-rp-aistale">The numbers have changed since this was written.</p>` : ""}
+    return `<div class="seo-card seo-rp-ai">${head}${stale}
       ${T.headline ? `<p class="seo-rp-aihead">${esc(T.headline)}</p>` : ""}
       ${T.summary ? `<p class="seo-rp-aip">${esc(T.summary)}</p>` : ""}
       <div class="seo-rp-aigrid">${aiBox("is-good", "Working well", T.working)}${aiBox("is-watch", "To look at", T.watch)}${aiBox("is-tip", "Try this", T.suggestions)}</div>
-      ${prog}${err}
+      ${done}${prog}${err}
       <p class="seo-note" style="margin:8px 0 0">Written by AI from the numbers below. Check it against the cards before you act on it.</p></div>`;
   }
 
   function aiPersonHtml(x) {
-    if (!AI) return "";
-    const P = AI.people && AI.people[x.key], busy = aiRun.busy;
+    const P = AI && AI.people ? AI.people[x.key] : null, busy = aiRun.busy;
     const writing = busy && (aiRun.one === x.key || (!aiRun.one && !P));
     const again = (l) => `<button class="seo-btn" type="button" data-rp-aione="${esc(x.key)}"${busy ? " disabled" : ""}>${writing ? "Writing…" : l}</button>`;
     if (!P) return `<div class="seo-rp-aiper is-empty"><span class="seo-note">${writing ? "Writing their summary…" : "No AI summary for this person yet."}</span><span class="seo-sp"></span>${again("✨ Write it")}</div>`;
@@ -835,13 +852,16 @@ export async function renderTeamReport(body, c) {
     });
   }
 
-  // The team, then each person (3 at a time). onlyKey: write again for one person.
-  async function writeAi(onlyKey = "") {
+  // mode: "" everyone (the team and each person) · "team" the team only · a person's key: just them.
+  // Only "everyone" replaces what's saved; the others keep the rest.
+  async function writeAi(mode = "") {
     if (aiRun.busy || !R) return;
     const R0 = R, list = shownPeople();
-    const targets = onlyKey ? list.filter((x) => x.key === onlyKey) : list;
-    if (!targets.length) return;
-    Object.assign(aiRun, { busy: true, done: 0, total: targets.length + (onlyKey ? 0 : 1), err: "", one: onlyKey });
+    const all = !mode, teamOnly = mode === "team";
+    const targets = all ? list : teamOnly ? [] : list.filter((x) => x.key === mode);
+    if (!all && !teamOnly && !targets.length) return;
+    const withTeam = all || teamOnly;
+    Object.assign(aiRun, { busy: true, done: 0, total: targets.length + (withTeam ? 1 : 0), err: "", one: all ? "" : mode });
     paintAi();
     try {
       // The period before, the same length, so each summary can say what changed
@@ -852,10 +872,10 @@ export async function renderTeamReport(body, c) {
       }
       if (R !== R0) return;
       const F = new Map(list.map((x) => [x.key, factsOf(c, R0, x, PR)]));
-      const next = onlyKey && AI ? { ...AI, people: { ...(AI.people || {}) } } : { team: null, people: {} };
-      if (!onlyKey) AI = next;
+      const next = all || !AI ? { team: null, people: {} } : { ...AI, people: { ...(AI.people || {}) } };
+      AI = next;
       const jobs = [];
-      if (!onlyKey) {
+      if (withTeam) {
         jobs.push(async () => {
           try { next.team = await aiApi("team", teamFacts(c, R0, PR, list.map((x) => slimFacts(F.get(x.key))))); }
           catch (e) { aiRun.err = "The team summary wasn't written: " + e.message; }
@@ -866,18 +886,18 @@ export async function renderTeamReport(body, c) {
           next.people[x.key] = await aiApi("person", { dates: `${R0.from} to ${R0.to}`, days: n, daysWithTaskList: R0.listDays, person: F.get(x.key) });
         } catch (e) { next.people[x.key] = { err: e.message }; }
       }));
-      AI = next;
       await pool(jobs, 3, () => { aiRun.done++; if (R === R0) paintAi(); });
       const people = Object.fromEntries(Object.entries(next.people).filter(([, p]) => p && !p.err));
       if (!next.team && !Object.keys(people).length) return;   // nothing worth saving
       const me = String(c.staff?.name || auth.currentUser?.displayName || "Admin").slice(0, 120);
-      if (!onlyKey || !next.basis) next.basis = basisOf(R0, list);
+      if (all || !next.basis) next.basis = basisOf(R0, list);
       Object.assign(next, { at: new Date().toISOString(), byName: me });
       await setDoc(doc(db, AI_COL, aiId(R0.from, R0.to)), {
         from: R0.from, to: R0.to, at: serverTimestamp(), byName: me, byUid: auth.currentUser?.uid || "",
         json: JSON.stringify({ ...next, people }),
       });
-      toast("Summary saved");
+      toast(teamOnly ? "Team summary saved" : !all ? "Summary saved" : "Summaries saved");
+      if (!all && !teamOnly) document.getElementById("rp-" + mode)?.scrollIntoView({ behavior: "smooth", block: "start" });
     } catch (e) {
       aiRun.err = /permission/i.test(e?.message || "") ? "Written, but not saved: publish the Firestore rule for seo_team_ai." : e?.message || String(e);
     } finally {
@@ -928,8 +948,12 @@ export async function renderTeamReport(body, c) {
     const d = b.dataset;
     if ((d.rpPeriod || d.rpReload !== undefined) && aiRun.busy) { toast("Wait for the summary to finish first.", true); return; }
     if (d.rpAi !== undefined) {
-      if (AI && AI.team && !confirm("Write the whole summary again? It replaces the one saved for these dates.")) return;
-      writeAi();
+      const who = ui.aiWho || "";
+      const has = !who ? !!(AI && (AI.team || Object.keys(AI.people || {}).length))
+        : who === "team" ? !!(AI && AI.team) : !!(AI && AI.people && AI.people[who] && !AI.people[who].err);
+      if (has && !confirm(!who ? "Write everything again? It replaces every summary saved for these dates."
+        : "Write it again? It replaces the one saved for these dates.")) return;
+      writeAi(who);
       return;
     }
     if (d.rpAione) { writeAi(d.rpAione); return; }
@@ -1006,6 +1030,7 @@ export async function renderTeamReport(body, c) {
   });
   wrap.addEventListener("change", (e) => {
     if (e.target.matches("[data-rp-hideadm]")) { ui.hideAdmins = e.target.checked; draw(); }
+    else if (e.target.matches("[data-rp-aiwho]")) { ui.aiWho = e.target.value; paintAi(); }
   });
 
   await go();
@@ -1080,6 +1105,9 @@ const CSS = `
 .seo-rp-aitag{padding:1px 8px;border-radius:999px;background:#e0e7ff;color:#3730a3;font-size:11px;font-weight:700}
 .seo-rp-aistale{margin:0 0 6px;padding:6px 10px;border-radius:8px;background:#fffbeb;color:#92400e;font-size:12.5px}
 .seo-rp-aierr{margin:8px 0 0;color:#b91c1c;font-size:13px}
+.seo-rp-aibar{flex-wrap:wrap;gap:8px;margin:0 0 6px}
+.seo-rp-aiwho{max-width:280px;min-width:0}
+@media (max-width:640px){.seo-rp-aiwho{max-width:none;flex:1 1 100%}.seo-rp-aibar .seo-btn{flex:1 1 auto}}
 .seo-rp-aiprog{display:flex;align-items:center;gap:8px;margin-top:8px;font-size:13px;color:#4338ca}
 .seo-rp-spin{display:inline-block;width:12px;height:12px;border:2px solid currentColor;border-right-color:transparent;border-radius:50%;animation:seoRpSpin .8s linear infinite}
 @keyframes seoRpSpin{to{transform:rotate(360deg)}}
