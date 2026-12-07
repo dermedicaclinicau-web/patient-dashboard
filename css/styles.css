@@ -916,7 +916,7 @@ details[open] > summary .sum-chev { transform: rotate(180deg); }
   background: #fff; color: var(--primary); font-size: .82rem; font-weight: 600; cursor: pointer; }
 .bp-more:hover { border-color: var(--primary); }
 
-.ir-grid, .ph-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 1rem; align-items: start; }
+.ir-grid, .ic-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 1rem; align-items: start; }
 .bp-icon.inj { background: #ffe4e6; color: #be123c; }
 .bp-icon.ref { background: #e2e8f0; color: #334155; }
 .bp-icon.interest { background: #fef3c7; color: #b45309; }
@@ -1622,7 +1622,7 @@ body.sp-dragging .sp-head { cursor: grabbing; }
   .sp.is-max .sp-grid { grid-template-columns: minmax(0, 1fr); }
   .pb-top { flex-wrap: wrap; }
   .pb-actions { width: 100%; }
-  .pc-grid.pairs, .field-grid, .concern-grid, .sk-grid, .pur-stats, .rc-grid, .bp-grid, .hx-grid, .ir-grid, .ph-grid { grid-template-columns: 1fr; }
+  .pc-grid.pairs, .field-grid, .concern-grid, .sk-grid, .pur-stats, .rc-grid, .bp-grid, .hx-grid, .ir-grid, .ic-grid { grid-template-columns: 1fr; }
 }
 @media (max-width: 560px) {
   .topbar { padding: 0 1rem; }
@@ -17305,9 +17305,9 @@ a.ib-usepop-i:hover,a.ib-usepop-i:focus-visible{background:#f0fdfa;outline:none}
 .ph-chip.is-on em { color: #e0f2fe; }
 .ph-date { margin: 0 0 8px; font-size: .88rem; color: #334155; }
 .ph-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: 12px; }
-.ph-tile { position: relative; display: flex; flex-direction: column; text-align: left; border: 1px solid #e2e8f0; border-radius: 12px;
+button.ph-tile { position: relative; display: flex; flex-direction: column; text-align: left; border: 1px solid #e2e8f0; border-radius: 12px;
   background: #fff; padding: 0; overflow: hidden; cursor: pointer; font: inherit; color: inherit; }
-.ph-tile:hover { border-color: #93c5fd; box-shadow: 0 4px 14px rgba(15, 23, 42, .08); }
+button.ph-tile:hover { border-color: #93c5fd; box-shadow: 0 4px 14px rgba(15, 23, 42, .08); }
 .ph-img { aspect-ratio: 16 / 10; background: #f1f5f9; display: grid; place-items: center; color: #94a3b8; }
 .ph-img img { width: 100%; height: 100%; object-fit: contain; display: block; }
 .ph-img svg { width: 28px; height: 28px; }

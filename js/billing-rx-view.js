@@ -207,7 +207,7 @@ export function mountBillingRx(root, patient) {
   const grid = root.querySelector(".bp-grid");
   if (!grid) return;
   const irGrid = root.querySelector(".ir-grid");
-  const phGrid = root.querySelector(".ph-grid");
+  const phGrid = root.querySelector(".ic-grid");
 
   const VIEWS = {
     billing: { scope: grid, body: ".bp-billing-body", count: ".bp-billing-count", item: billingHtml, icon: "receipt",
@@ -396,7 +396,7 @@ export function interestsCommsSectionHtml() {
   const open = isOpenSaved("interests-comms", true) ? "open" : "";
   // Treatment Interested In: filled in by patient-interests.js (quotes from billing sheets, and ones added by hand)
   return `
-    <div class="ph-grid">
+    <div class="ic-grid">
       <details class="rc-card bp-card bp-interest" data-key="interests-comms" ${open}>
         <summary>
           <span class="rc-title">${ICONS.chev}<span class="bp-icon interest">${ICONS.star}</span>Treatment Interested In</span>
