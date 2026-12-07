@@ -194,6 +194,52 @@ export async function bankUsage(items, { force = false } = {}) {
   return { places, skipped, partial };
 }
 
+// For the grid: every picture's uses in one go.
+// Resolves with { map: Map(picture id -> Set of "kind:id" places), complete } (complete: everything could be checked)
+let useMapMemo = null;   // { at, out }
+export async function bankUsageMap({ force = false } = {}) {
+  const [cache, a] = await Promise.all([usageSources(force), loadAll()]);
+  if (useMapMemo && useMapMemo.at === cache.at) return withUnused(useMapMemo.out, a);
+  const byKey = new Map();   // new id or older Google Drive id -> picture id
+  a.images.forEach((m) => { byKey.set(m.id, m.id); if (m.driveId) byKey.set(m.driveId, m.id); });
+  const map = new Map();
+  let complete = true;
+  cache.sources.forEach(({ src, docs, skipped, partial }) => {
+    if (skipped || partial) complete = false;
+    docs.forEach((d) => {
+      if (src.kind === "form" && d.data.status === "archived") return;   // deleted forms
+      const found = new Set();
+      for (const t of d.text.match(/[A-Za-z0-9_-]{10,60}/g) || []) {
+        const id = byKey.get(t);
+        if (id) found.add(id);
+      }
+      found.forEach((id) => {
+        if (!map.has(id)) map.set(id, new Set());
+        map.get(id).add(`${src.kind}:${d.id}`);
+      });
+    });
+  });
+  const out = { map, complete };
+  useMapMemo = { at: cache.at, out };
+  return withUnused(out, a);
+}
+
+// Every group (its front picture and all its versions) that nothing uses
+function unusedLeads(a, used) {
+  const sm = stackMap(a);
+  const out = [];
+  for (const m of a.images.values()) {
+    if (m.trashed || !folderAlive(m.folderId, a) || leadIdOf(m.id, a) !== m.id) continue;
+    if ([m, ...(sm.get(m.id) || [])].some((x) => used.has(x.id))) continue;
+    out.push(m);
+  }
+  return out;
+}
+// The uses, plus how many pictures nothing uses (worked out fresh, so new uploads and deletions count)
+function withUnused(out, a) {
+  return { ...out, unusedN: unusedLeads(a, out.map).length };
+}
+
 // Front picture id -> its other versions
 function stackMap(a) {
   const map = new Map();
@@ -207,7 +253,7 @@ function stackMap(a) {
   return map;
 }
 // A copy for the page, with how many other versions it has
-const withStack = (m, sm) => ({ ...m, stackN: (sm.get(m.id) || []).length });
+const withStack = (m, sm) => ({ ...m, stackN: (sm.get(m.id) || []).length, stackIds: (sm.get(m.id) || []).map((x) => x.id) });
 
 function listingFor(folderId, a) {
   if (folderId && !folderAlive(folderId, a)) throw fail("NOT_FOUND");
@@ -244,11 +290,13 @@ export async function bankList(folderId = "") {
 }
 
 // Names and tags. tag: only pictures with that tag (any folder). A match on any version shows its group.
-export async function bankSearch(q, tag = "") {
+// unused: only groups where no version is used anywhere.
+export async function bankSearch(q, tag = "", { unused = false } = {}) {
   const s = String(q || "").trim().toLowerCase();
   const tg = String(tag || "").trim().toLowerCase();
   const a = await loadAll();
-  if (s.length < 2 && !tg) return { ok: true, folders: [], images: [] };
+  if (s.length < 2 && !tg && !unused) return { ok: true, folders: [], images: [] };
+  const used = unused ? (await bankUsageMap()).map : null;
   const hasTag = (m) => !tg || m.tags.some((t) => t.toLowerCase() === tg);
   const textOk = (m) => s.length < 2 || m.name.toLowerCase().includes(s) || m.tags.some((t) => t.toLowerCase().includes(s));
   const sm = stackMap(a);
@@ -259,15 +307,17 @@ export async function bankSearch(q, tag = "") {
     const lead = leadIdOf(m.id, a);
     if (seen.has(lead)) continue;
     seen.add(lead);
+    if (used && [lead, ...(sm.get(lead) || []).map((x) => x.id)].some((id) => used.has(id))) continue;
     images.push(withStack(a.images.get(lead), sm));
   }
   return {
     ok: true,
-    folders: tg || s.length < 2 ? [] : [...a.folders.values()]
+    folders: tg || unused || s.length < 2 ? [] : [...a.folders.values()]
       .filter((f) => folderAlive(f.id, a) && f.name.toLowerCase().includes(s)).sort(byName).map(pubFolder),
     images: images.sort(byName),
   };
 }
+
 export async function bankStats() {
   const a = await loadAll(true);
   const imgs = [...a.images.values()].filter((m) => !m.trashed);

@@ -5,7 +5,7 @@ import {
   bankList, cachedList, rememberList, bankSearch, bankMkdir, bankRename, bankTrash,
   bankUpload, bankImage, bankError, thumbFor, bankStats, migrateFromDrive,
   bankMove, bankSetTags, bankAllTags, bankFolders, bankCanEdit, normTags, bankReplace, bankAskAi,
-  bankStack, bankGroup, bankUngroup, bankSetCover, bankUsage, bankFolderPath,
+  bankStack, bankGroup, bankUngroup, bankSetCover, bankUsage, bankFolderPath, bankUsageMap,
 } from "./image-bank-api.js";
 import { listFormTemplates } from "./form-templates.js";
 import { confirmDialog } from "./dialog.js";
@@ -31,10 +31,17 @@ const I = {
   spark: ic('<path d="M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9z"/><path d="M19 15l.8 2.2L22 18l-2.2.8L19 21l-.8-2.2L16 18l2.2-.8z"/>'),
   stack: ic('<rect x="8" y="8" width="13" height="13" rx="2"/><path d="M4 16V6a2 2 0 0 1 2-2h10"/>'),
   info: ic('<circle cx="12" cy="12" r="10"/><line x1="12" y1="16" x2="12" y2="12"/><line x1="12" y1="8" x2="12.01" y2="8"/>'),
+  link: ic('<path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/>'),
+  unlink: ic('<path d="M18.84 12.25l1.72-1.71a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M5.17 11.75l-1.71 1.71a5 5 0 0 0 7.07 7.07l1.71-1.71"/><line x1="8" y1="2" x2="8" y2="5"/><line x1="2" y1="8" x2="5" y2="8"/><line x1="16" y1="19" x2="16" y2="22"/><line x1="19" y1="16" x2="22" y2="16"/>'),
 };
 const byName = (a, b) => String(a.name).localeCompare(String(b.name), "en-AU", { numeric: true });
 const plural = (n, w) => `${n} ${w}${n === 1 ? "" : "s"}`;
 const tagsOf = (m) => (Array.isArray(m.tags) ? m.tags : []);
+// The line under a picture's name: [one, many], in this order
+const USE_WORDS = {
+  form: ["form", "forms"], block: ["form block", "form blocks"], task: ["task email", "task emails"],
+  aftercare: ["aftercare", "aftercare"], ssp: ["Skin Script email", "Skin Script email"], mkt: ["marketing email", "marketing emails"],
+};
 
 // Ask AI: ideas staff can tap. "change" ideas are added to the request. "keep" ones are switched on or off,
 // and go with every request until switched off: [key, chip label, what's sent to the AI].
@@ -351,7 +358,7 @@ function createBank(host, { mode = "manage", canEdit = false, onPick = null } = 
   const picking = mode === "pick";
   const selectable = canEdit && !picking;   // ticking several pictures
   const dragOk = canEdit;
-  const state = { folderId: "", path: [], folders: [], images: [], next: null, q: "", tag: "", searching: false, sel: new Set(), tags: [] };
+  const state = { folderId: "", path: [], folders: [], images: [], next: null, q: "", tag: "", unused: false, searching: false, sel: new Set(), tags: [], use: null };
   let token = 0;
   let observer = null;
 
@@ -414,6 +421,7 @@ function createBank(host, { mode = "manage", canEdit = false, onPick = null } = 
           ${n > 1 ? `<span class="ib-stackn">${I.stack}${n}</span>` : ""}
         </span>
         <span class="ib-name">${esc(m.name)}</span>
+        <span class="ib-usewrap" data-use="${esc(m.id)}">${useHtml(m)}</span>
       </button>
       ${tg.length ? `<div class="ib-tags">${tg.slice(0, 3).map((t) => `<span class="ib-tag">${esc(t)}</span>`).join("")}${
         tg.length > 3 ? `<span class="ib-tag is-more">+${tg.length - 3}</span>` : ""}</div>` : ""}
@@ -424,9 +432,47 @@ function createBank(host, { mode = "manage", canEdit = false, onPick = null } = 
   };
 
 
+  /* ---------- Where each picture is used (the line under its name) ---------- */
+  // A grouped picture counts every version; a place using two versions counts once
+  function useInfo(m) {
+    if (!state.use) return null;
+    const keys = new Set();
+    [m.id, ...(m.stackIds || [])].forEach((id) => (state.use.map.get(id) || []).forEach((k) => keys.add(k)));
+    const kinds = {};
+    keys.forEach((k) => { const kind = k.slice(0, k.indexOf(":")); kinds[kind] = (kinds[kind] || 0) + 1; });
+    return { n: keys.size, kinds };
+  }
+  function useHtml(m) {
+    const u = useInfo(m);
+    if (!u) return "";
+    if (!u.n) return `<span class="ib-used is-none"><span>${state.use.complete ? "Not used" : "No uses found"}</span></span>`;
+    const parts = Object.keys(USE_WORDS).filter((k) => u.kinds[k])
+      .map((k) => `${u.kinds[k]} ${USE_WORDS[k][u.kinds[k] === 1 ? 0 : 1]}`);
+    const text = parts.slice(0, 2).join(", ") + (parts.length > 2 ? ` +${parts.length - 2}` : "");
+    return `<span class="ib-used" title="Used in ${esc(parts.join(", "))}. Open Details to see where.">${I.link}<span>${esc(text)}</span></span>`;
+  }
+  let useTok = 0;
+  function loadUse(force = false) {
+    const t = ++useTok;
+    bankUsageMap({ force })
+      .then((u) => {
+        if (t !== useTok || !host.isConnected) return;
+        state.use = u;
+        renderTags();   // the Not used chip and its count
+        grid.querySelectorAll("[data-use]").forEach((el) => {
+          const m = state.images.find((x) => x.id === el.dataset.use);
+          if (m) el.innerHTML = useHtml(m);
+        });
+      })
+      .catch((err) => console.warn("Image Bank: uses not checked:", err));
+  }
+
   function renderCrumbs() {
     if (state.searching) {
-      const what = [state.tag && `tagged “${esc(state.tag)}”`, state.q.length >= 2 && `matching “${esc(state.q)}”`].filter(Boolean).join(" and ");
+      const what = [
+        state.unused && (state.use && !state.use.complete ? "with no uses found" : "not used anywhere"),
+        state.tag && `tagged “${esc(state.tag)}”`, state.q.length >= 2 && `matching “${esc(state.q)}”`,
+      ].filter(Boolean).join(" and ");
       crumbs.innerHTML = `<span class="ib-crumb is-here">Pictures ${what}</span>
         <button type="button" class="ib-clear" data-act="clear">Clear</button>`;
       return;
@@ -439,12 +485,18 @@ function createBank(host, { mode = "manage", canEdit = false, onPick = null } = 
   function renderTags() {
     const list = state.tags.slice(0, 30);
     if (state.tag && !list.some((t) => t.tag.toLowerCase() === state.tag.toLowerCase())) list.unshift({ tag: state.tag, n: "" });
-    if (!list.length) { tagRow.hidden = true; tagRow.innerHTML = ""; return; }
+    const showUnused = !picking && !!state.use;
+    if (!list.length && !showUnused) { tagRow.hidden = true; tagRow.innerHTML = ""; return; }
     tagRow.hidden = false;
     const cur = state.tag.toLowerCase();
-    tagRow.innerHTML = `${I.tag}<button type="button" class="ib-chip${cur ? "" : " is-on"}" data-tagf="">All</button>` +
+    const tags = list.length ? `${I.tag}<button type="button" class="ib-chip${cur ? "" : " is-on"}" data-tagf="">All</button>` +
       list.map((t) => `<button type="button" class="ib-chip${cur && cur === t.tag.toLowerCase() ? " is-on" : ""}" data-tagf="${esc(t.tag)}"
-        aria-pressed="${cur === t.tag.toLowerCase()}">${esc(t.tag)}${t.n ? ` <em>${t.n}</em>` : ""}</button>`).join("");
+        aria-pressed="${cur === t.tag.toLowerCase()}">${esc(t.tag)}${t.n ? ` <em>${t.n}</em>` : ""}</button>`).join("") : "";
+    const unused = showUnused ? `<span class="ib-chip-sep" aria-hidden="true"></span>
+      <button type="button" class="ib-chip is-unused${state.unused ? " is-on" : ""}" data-unused aria-pressed="${state.unused}"
+        title="Pictures no form, form block, task email, aftercare or marketing email uses, from every folder">${I.unlink}${
+        state.use.complete ? "Not used" : "No uses found"} <em>${state.use.unusedN}</em></button>` : "";
+    tagRow.innerHTML = tags + unused;
   }
 
   function renderSel() {
@@ -471,7 +523,8 @@ function createBank(host, { mode = "manage", canEdit = false, onPick = null } = 
     [...state.sel].forEach((id) => { if (!shown.has(id)) state.sel.delete(id); });
     if (!state.folders.length && !state.images.length) {
       grid.innerHTML = `<div class="ib-empty">${state.searching
-        ? "No pictures or folders match."
+        ? state.unused && !state.tag && state.q.length < 2 ? "Every picture is used somewhere. Nothing to tidy up."
+          : "No pictures or folders match."
         : canEdit ? "This folder is empty. Upload images, drag pictures in, or create a folder to organise them." : "No images here yet."}</div>`;
     } else {
       grid.innerHTML = state.folders.map(folderTile).join("") + state.images.map(imageTile).join("");
@@ -482,6 +535,7 @@ function createBank(host, { mode = "manage", canEdit = false, onPick = null } = 
     }
     renderSel();
     watchThumbs();
+    if (!state.use) loadUse();
   }
 
   function renderLoading() {
@@ -541,9 +595,11 @@ function createBank(host, { mode = "manage", canEdit = false, onPick = null } = 
     state.searching = false;
     state.q = "";
     state.tag = "";
+    state.unused = false;
     state.sel.clear();
     qInput.value = "";
     renderTags();
+    loadUse();   // uses are re-read at most once a minute; deleting or replacing a picture refreshes them
     const cached = cachedList(folderId);
     if (cached) { apply(cached); render(); } else renderLoading();
     try {
@@ -573,7 +629,7 @@ function createBank(host, { mode = "manage", canEdit = false, onPick = null } = 
 
   async function runSearch(q) {
     state.q = q;
-    if (q.length < 2 && !state.tag) {
+    if (q.length < 2 && !state.tag && !state.unused) {
       if (state.searching) open(state.folderId);
       return;
     }
@@ -583,7 +639,7 @@ function createBank(host, { mode = "manage", canEdit = false, onPick = null } = 
     renderCrumbs();
     renderLoading();
     try {
-      const r = await bankSearch(q, state.tag);
+      const r = await bankSearch(q, state.tag, { unused: state.unused });
       if (t !== token) return;
       state.folders = r.folders;
       state.images = r.images;
@@ -1487,7 +1543,7 @@ function createBank(host, { mode = "manage", canEdit = false, onPick = null } = 
     else state.images = state.images.filter((x) => !gone.has(x.id));
     gone.forEach((id) => state.sel.delete(id));
     render();
-    if (kind === "image") refreshTags();
+    if (kind === "image") { refreshTags(); loadUse(); }   // the Not used count goes down straight away
     if (lastErr) showToast(`${gone.size ? `${gone.size} deleted. ` : ""}${bankError(lastErr)}`);
     else showToast("Deleted from the Image Bank");
   }
@@ -1630,6 +1686,8 @@ function createBank(host, { mode = "manage", canEdit = false, onPick = null } = 
       preview(m);
       return;
     }
+    const un = t.closest("[data-unused]");
+    if (un) { state.unused = !state.unused; renderTags(); runSearch(qInput.value.trim()); return; }
     const tf = t.closest("[data-tagf]");
     if (tf) { state.tag = tf.dataset.tagf; renderTags(); runSearch(qInput.value.trim()); return; }
     const sa = t.closest("[data-sact]");
