@@ -33,9 +33,20 @@ const byName = (a, b) => String(a.name).localeCompare(String(b.name), "en-AU", {
 const plural = (n, w) => `${n} ${w}${n === 1 ? "" : "s"}`;
 const tagsOf = (m) => (Array.isArray(m.tags) ? m.tags : []);
 
-// Ask AI: ideas staff can tap to start a request
-const AI_SUGS = ["Remove the background", "Make it a clean line drawing", "Make the lines bolder and clearer",
-  "Make it brighter", "Remove any text", "Make it square"];
+// Ask AI: ideas staff can tap. "change" ideas are added to the request. "keep" ones are switched on or off,
+// and go with every request until switched off: [key, chip label, what's sent to the AI].
+const AI_IDEAS = {
+  change: ["Remove the background", "Use a plain white background", "Make it a clean line drawing",
+    "Make the lines bolder and clearer", "Make it brighter", "Remove any text", "Make it square", "Make it look more professional"],
+  keep: [
+    ["bg", "Keep the background", "Don't change the background"],
+    ["colours", "Keep the colours", "Keep the same colours"],
+    ["frame", "Keep the size and framing", "Keep the same size, framing and proportions"],
+    ["face", "Keep the face and body the same", "Don't change the face, body shape or features"],
+    ["style", "Keep the drawing style", "Keep the same drawing style"],
+    ["notext", "Don't add text", "Don't add any text or labels"],
+  ],
+};
 
 // A copy of a picture for the AI: longest side 1536 px. Photos stay JPEG; anything else becomes PNG (keeps transparency).
 const forAi = (src) => new Promise((resolve, reject) => {
@@ -652,6 +663,7 @@ function createBank(host, { mode = "manage", canEdit = false, onPick = null } = 
     let answer = "";           // the AI's words, when it answered without a picture
     let errMsg = "";
     let saved = false;
+    const keeps = new Set();   // "Keep the same" chips switched on
     let think = null;
     let thinkMsg = "";
     let thinkSec = "";
@@ -663,6 +675,14 @@ function createBank(host, { mode = "manage", canEdit = false, onPick = null } = 
       <div class="ib-ai-head"><h3>${I.spark}<span>Ask AI</span><small>${esc(m.name)}</small></h3>
         <button type="button" class="lh-btn is-quiet" data-ai="close">Close</button></div>
       <ol class="ib-ai-steps" data-role="steps" aria-label="Steps"></ol>
+      <details class="ib-ai-how">
+        <summary>How this works</summary>
+        <ol>
+          <li><b>Describe</b> what to change. Switch on the <em>Keep the same</em> chips for anything the AI shouldn't touch.</li>
+          <li><b>Check</b> the AI's picture next to the original. Try again as often as you like: every version is kept until you close this window.</li>
+          <li><b>Keep it</b> as a new picture, or put it in place of the original. Nothing is saved until you press the button in this step.</li>
+        </ol>
+      </details>
       <div class="ib-ai-next" data-role="next" role="status" aria-live="polite"></div>
       <div class="ib-ai-panes">
         <figure class="ib-ai-pane"><figcaption>Now</figcaption>
@@ -677,7 +697,14 @@ function createBank(host, { mode = "manage", canEdit = false, onPick = null } = 
         <label class="lh-label ib-ai-q" for="ib-ai-q" data-role="asklabel"></label>
         <textarea id="ib-ai-q" rows="3" maxlength="1000"
           placeholder="e.g. Remove the background, or make it a clean line drawing with the injection points shown as small dots"></textarea>
-        <div class="ib-ai-sugs">${AI_SUGS.map((s) => `<button type="button" class="ib-tg-sug" data-sug="${esc(s)}">${esc(s)}</button>`).join("")}</div>
+        <p class="ib-ai-help">Say <b>what</b> to change and <b>where</b>, e.g. “make the lines darker around the lips”.
+          One or two changes at a time works best. Nothing is saved until step 3.</p>
+        <div class="ib-ai-group"><span class="ib-ai-gl">Ideas to change</span>
+          <div class="ib-ai-sugs">${AI_IDEAS.change.map((s) =>
+            `<button type="button" class="ib-tg-sug" data-sug="${esc(s)}">+ ${esc(s)}</button>`).join("")}</div></div>
+        <div class="ib-ai-group"><span class="ib-ai-gl">Keep the same <small>tap to switch on · goes with every request</small></span>
+          <div class="ib-ai-sugs">${AI_IDEAS.keep.map(([k, label]) =>
+            `<button type="button" class="ib-ai-keep" data-keepchip="${k}" aria-pressed="false">${I.check}<span>${esc(label)}</span></button>`).join("")}</div></div>
         <div class="ib-ai-from" data-role="from" hidden>
           <span class="muted">Work from:</span>
           <label><input type="radio" name="ib-ai-from" value="orig" checked /> the original</label>
@@ -742,7 +769,7 @@ function createBank(host, { mode = "manage", canEdit = false, onPick = null } = 
       } else if (answer) {
         text = "The AI answered instead of making a picture. Change the request below, then press <b>Generate</b>.";
       } else {
-        text = "<b>Step 1:</b> type what the AI should change, or tap an idea, then press <b>Generate</b>.";
+        text = "<b>Step 1:</b> type what the AI should change, or tap an idea. Switch on <b>Keep the same</b> for anything it shouldn't touch. Then press <b>Generate</b>.";
       }
       const icon = { todo: I.chev, wait: spin, done: I.check, bad: "⚠" }[tone];
       const el = $d('[data-role="next"]');
@@ -782,7 +809,14 @@ function createBank(host, { mode = "manage", canEdit = false, onPick = null } = 
         <span class="ib-ai-q"><span class="ib-ai-sn">2</span>Happy with it?</span>
         <button type="button" class="ff-btn is-primary${phase === "review" ? " is-next" : ""}" data-ai="use"${dis}>${I.check}<span>Yes, use this picture</span></button>
         <button type="button" class="ff-btn" data-ai="again"${dis}>↻ Try again</button>
-      </div>`;
+      </div>
+      <ul class="ib-ai-checks">
+        <li>Is the change what you asked for?</li>
+        <li>Has anything else changed that shouldn't have, like the face, proportions or markings? If so, switch on a <em>Keep the same</em> chip below and try again.</li>
+        <li>Is any text spelled correctly?</li>
+      </ul>
+      <p class="ib-ai-small muted"><b>Try again</b> makes a new version of the same request. Every version stays in the strip above, so you can go back to an earlier one.
+        To build on this version instead of the original, choose <em>Work from: the result shown</em> below.</p>`;
     }
 
     function chooseHtml() {
@@ -814,6 +848,9 @@ function createBank(host, { mode = "manage", canEdit = false, onPick = null } = 
           ${opt("replace", "Replace the original", "Forms and emails that use it will show the new picture.", " is-warn")}
         </div>
         ${detail ? `<div class="ib-ai-detail">${detail}</div>` : ""}
+        <p class="ib-ai-small muted">${keepAs
+          ? "After saving, this window closes and the picture shows in the Image Bank straight away."
+          : "Not sure? Choose <b>Save as a new picture</b>. Nothing else changes, and you can delete it later."}</p>
         <div class="ib-ai-keepacts">
           <button type="button" class="lh-btn is-quiet" data-ai="back"${dis}>← Back to the picture</button>
           ${keepAs ? `<button type="button" class="ff-btn ${keepAs === "replace" ? "ib-ai-danger" : "is-primary"}${ready && phase === "choose" ? " is-next" : ""}"
@@ -841,6 +878,12 @@ function createBank(host, { mode = "manage", canEdit = false, onPick = null } = 
         : '<span class="ib-ai-sn">1</span>What should the AI change?';
       $d('[data-role="from"]').hidden = !results.length;
       dlg.querySelectorAll("[data-sug]").forEach((x) => { x.disabled = working; });
+      dlg.querySelectorAll("[data-keepchip]").forEach((x) => {
+        const on = keeps.has(x.dataset.keepchip);
+        x.disabled = working;
+        x.classList.toggle("is-on", on);
+        x.setAttribute("aria-pressed", String(on));
+      });
       const st = $d('[data-role="status"]');
       st.textContent = phase === "ask" || phase === "review" ? errMsg : "";
       st.classList.toggle("is-bad", !!errMsg);
@@ -955,6 +998,14 @@ function createBank(host, { mode = "manage", canEdit = false, onPick = null } = 
         drawAsk();
         return;
       }
+      const kc = t.closest("[data-keepchip]");
+      if (kc) {
+        if (kc.disabled) return;
+        const k = kc.dataset.keepchip;
+        if (keeps.has(k)) keeps.delete(k); else keeps.add(k);
+        drawAsk();
+        return;
+      }
       const pick = t.closest("[data-pick]");
       if (pick) { if (!pick.disabled) { cur = Number(pick.dataset.pick); answer = ""; draw(); } return; }
       const kp = t.closest("[data-keep]");
@@ -984,7 +1035,8 @@ function createBank(host, { mode = "manage", canEdit = false, onPick = null } = 
       const prompt = ta.value.trim();
       if (prompt.length < 3) { errMsg = "Type what you'd like the AI to change first."; draw(); ta.focus(); return; }
       const fromRes = (dlg.querySelector('input[name="ib-ai-from"]:checked') || {}).value === "res";
-      run(prompt, fromRes && results[cur] ? results[cur] : orig);
+      const also = AI_IDEAS.keep.filter(([k]) => keeps.has(k)).map(([, , rule]) => rule);
+      run(also.length ? `${prompt}\nAlso: ${also.join(". ")}.` : prompt, fromRes && results[cur] ? results[cur] : orig);
     });
 
     document.body.appendChild(dlg);
@@ -1002,7 +1054,7 @@ function createBank(host, { mode = "manage", canEdit = false, onPick = null } = 
       });
   }
 
-  
+
   async function formsUsing(items) {
     try {
       const keys = new Set(items.flatMap((m) => [m.id, m.driveId].filter(Boolean)));
