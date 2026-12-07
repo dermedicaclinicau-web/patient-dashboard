@@ -3,7 +3,7 @@
 // this browser: the photo is never sent anywhere. The original photo is never changed.
 import { db } from "./firebase-config.js";
 import { doc, getDoc } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
-import { bankImage } from "./image-bank-api.js";
+import { bankImage, bankAskAi, bankError } from "./image-bank-api.js";
 import { photoFull, photoSaveMask, photoClearMask, photoError } from "./patient-photos-api.js";
 import { confirmDialog } from "./dialog.js";
 import { showToast } from "./utils.js";
@@ -23,7 +23,7 @@ const CHECKS = ["Eyes: Find the eyes", "Rings, bracelets and piercings: Tap to h
   "Tattoos, birthmarks and distinctive scars: Tap to hide, the Wand or the Brush",
   "The background: name badges, screens, mirrors, other people"];
 const LOOKS = { dark: "Dark", light: "Light", plain: "Text only" };
-const FILLS = [["pixel", "Pixelate"], ["blur", "Blur"], ["black", "Black"]];
+const FILLS = [["pixel", "Pixelate"], ["blur", "Blur"], ["black", "Black"], ["ai", "Remove (AI)"]];
 const BA_LAYOUT = ["side", "stacked"];
 const STYLE_KEY = "pm-style";   // the last look and logo chosen (this computer only, never patient data)
 const FONT = (px) => `700 ${Math.round(px)}px "Helvetica Neue", Helvetica, Arial, sans-serif`;
@@ -331,6 +331,8 @@ export function openMaskEditor(p) {
     let smallPx = null;      // the photo's pixels at the working size (for the Wand)
     let fillFull = null;
     let fillKey = "";
+    let aiLayer = null;      // Remove (AI): Gemini's pictures, kept only inside the marked areas (full size)
+    let aiWhat = (md.ai && md.ai.what) || "jewellery";
     let segData = null;      // what each part of the photo is, from the AI (at a working size)
     let bgLayer = null;      // the new background, with what's kept cut out (full size)
     let segBusy = false;
@@ -407,8 +409,9 @@ export function openMaskEditor(p) {
       set('[data-pm="clearpaint"]', !paintHas);
       set('[data-pm="undo"]', !undo.length || busy);
       const something = boxes.length || paintHas || labelsOn() || (logo.on && logoImg) || bgLayer;
+      set('[data-pm="airun"]', busy || !paintHas);
       set('[data-pm="save"]', busy || segBusy || !img || !something || (logo.on && !logoImg)
-        || (bg.mode !== "off" && !bgLayer) || !okBox.checked);
+        || (bg.mode !== "off" && !bgLayer) || (paintHas && paintFill === "ai" && !aiLayer) || !okBox.checked);
       const mark = (sel2, on) => dlg.querySelectorAll(sel2).forEach((b) => {
         const is = on(b);
         b.classList.toggle("is-on", is);
@@ -428,7 +431,7 @@ export function openMaskEditor(p) {
       if (!undo.length || busy) return;
       const u = undo.pop();
       boxes = JSON.parse(u.b);
-      if (u.m && paintG) { paintG.putImageData(u.m, 0, 0); checkPaint(); }
+      if (u.m && paintG) { paintG.putImageData(u.m, 0, 0); checkPaint(); aiLayer = null; }
       sel = -1;
       dirty = true;
       drawTools();
@@ -444,6 +447,7 @@ export function openMaskEditor(p) {
       for (let i = 3; i < d.length; i += 4) if (d[i]) { paintHas = true; break; }
     }
     function stroke(a, b) {
+      aiLayer = null;   // the marked areas changed: Remove with AI has to run again
       const r = brush * Math.min(W, H) * mk;
       paintG.save();
       paintG.globalCompositeOperation = tool === "erase" ? "destination-out" : "source-over";
@@ -463,6 +467,7 @@ export function openMaskEditor(p) {
     }
     // Adds pixels (numbers at the working size) to the painted areas, one pixel wider all round to catch the edges
     function addToMask(list) {
+      aiLayer = null;
       const id = paintG.getImageData(0, 0, MW, MH);
       const d = id.data;
       for (const q of list) {
@@ -597,6 +602,154 @@ export function openMaskEditor(p) {
       sync();
       status("Jewellery hidden. Check the photo, and use the Brush or Eraser to tidy the edges.", "ok");
     }
+    /* --- Remove (AI): Gemini fills in only the marked areas. Everything else stays exactly as photographed. --- */
+    // Marked areas still waiting for Remove with AI: shown pink in the preview, never saved
+    function markLayer() {
+      const t = document.createElement("canvas");
+      t.width = MW;
+      t.height = MH;
+      const g = t.getContext("2d");
+      g.fillStyle = "rgba(236, 72, 153, .55)";
+      g.fillRect(0, 0, MW, MH);
+      g.globalCompositeOperation = "destination-in";
+      g.drawImage(paintC, 0, 0);
+      return t;
+    }
+    // Each marked area as a square in photo pixels, with room around it (squares that overlap become one)
+    function markedSquares() {
+      const d = paintG.getImageData(0, 0, MW, MH).data;
+      const seen = new Uint8Array(MW * MH);
+      const out = [];
+      for (let i = 0; i < MW * MH; i++) {
+        if (!d[i * 4 + 3] || seen[i]) continue;
+        let x0 = MW;
+        let y0 = MH;
+        let x1 = 0;
+        let y1 = 0;
+        const stack = [i];
+        seen[i] = 1;
+        while (stack.length) {
+          const q = stack.pop();
+          const x = q % MW;
+          const y = (q - x) / MW;
+          x0 = Math.min(x0, x); x1 = Math.max(x1, x); y0 = Math.min(y0, y); y1 = Math.max(y1, y);
+          const near = [x > 0 ? q - 1 : -1, x < MW - 1 ? q + 1 : -1, y > 0 ? q - MW : -1, y < MH - 1 ? q + MW : -1];
+          for (const n of near) if (n >= 0 && !seen[n] && d[n * 4 + 3]) { seen[n] = 1; stack.push(n); }
+        }
+        const cx = (x0 + x1 + 1) / 2 / mk;
+        const cy = (y0 + y1 + 1) / 2 / mk;
+        const side = Math.min(Math.min(W, H), Math.max(((x1 - x0 + 1) / mk) * 1.8, ((y1 - y0 + 1) / mk) * 1.8, Math.min(W, H) * 0.12));
+        out.push({ x: clamp(cx - side / 2, 0, W - side), y: clamp(cy - side / 2, 0, H - side), s: side });
+      }
+      for (let joined = true; joined && out.length > 1;) {
+        joined = false;
+        for (let i = 0; i < out.length && !joined; i++) {
+          for (let j = i + 1; j < out.length && !joined; j++) {
+            const a = out[i];
+            const b = out[j];
+            if (a.x < b.x + b.s && b.x < a.x + a.s && a.y < b.y + b.s && b.y < a.y + a.s) {
+              const x0 = Math.min(a.x, b.x);
+              const y0 = Math.min(a.y, b.y);
+              const side = Math.min(Math.min(W, H), Math.max(Math.max(a.x + a.s, b.x + b.s) - x0, Math.max(a.y + a.s, b.y + b.s) - y0));
+              out.splice(j, 1);
+              out[i] = { x: clamp(x0, 0, W - side), y: clamp(y0, 0, H - side), s: side };
+              joined = true;
+            }
+          }
+        }
+      }
+      return out;
+    }
+    // One square: sent to Gemini, its colours matched to the photo, then kept only where it's marked
+    async function aiSquare(sq, what) {
+      const n = Math.round(clamp(sq.s, 512, 1024));
+      const c = document.createElement("canvas");
+      c.width = n;
+      c.height = n;
+      const g = c.getContext("2d", { willReadFrequently: true });
+      g.drawImage(img, sq.x, sq.y, sq.s, sq.s, 0, 0, n, n);
+      const prompt = `Edit this close-up photo. Remove the ${what} completely, as if it was never there. `
+        + "Fill where it was with the surrounding skin, clothing or background, matching the colour, texture, lighting and grain exactly. "
+        + "Do not change anything else: keep the same framing, size, skin, colours and lighting. Return only the edited photo.";
+      const r = await bankAskAi({ prompt, mime: "image/jpeg", data: c.toDataURL("image/jpeg", 0.92).split(",")[1], name: "area.jpg" });
+      if (!r || !r.image) throw new Error(r && r.text ? `The AI didn't send a picture back: ${r.text}` : "The AI didn't send a picture back. Try again.");
+      const ai = await loadImg(`data:${r.image.mime};base64,${r.image.data}`);
+      const a = document.createElement("canvas");
+      a.width = n;
+      a.height = n;
+      const ag = a.getContext("2d", { willReadFrequently: true });
+      ag.drawImage(ai, 0, 0, n, n);
+      const m = document.createElement("canvas");
+      m.width = n;
+      m.height = n;
+      const mg = m.getContext("2d", { willReadFrequently: true });
+      mg.imageSmoothingEnabled = true;
+      mg.drawImage(paintC, sq.x * mk, sq.y * mk, sq.s * mk, sq.s * mk, 0, 0, n, n);
+      // Match Gemini's colours to the photo, using everything outside the marked area
+      const od = g.getImageData(0, 0, n, n).data;
+      const aim = ag.getImageData(0, 0, n, n);
+      const ad = aim.data;
+      const mm = mg.getImageData(0, 0, n, n).data;
+      const sum = [0, 0, 0, 0, 0, 0];
+      let cnt = 0;
+      for (let i = 0; i < n * n; i++) {
+        if (mm[i * 4 + 3] > 10) continue;
+        const j = i * 4;
+        sum[0] += od[j]; sum[1] += od[j + 1]; sum[2] += od[j + 2];
+        sum[3] += ad[j]; sum[4] += ad[j + 1]; sum[5] += ad[j + 2];
+        cnt++;
+      }
+      let moved = false;
+      if (cnt) {
+        const off = [0, 1, 2].map((k) => (sum[k] - sum[k + 3]) / cnt);
+        let diff = 0;
+        for (let i = 0; i < n * n; i++) {
+          const j = i * 4;
+          ad[j] += off[0]; ad[j + 1] += off[1]; ad[j + 2] += off[2];
+          if (mm[j + 3] <= 10) diff += Math.abs(ad[j] - od[j]) + Math.abs(ad[j + 1] - od[j + 1]) + Math.abs(ad[j + 2] - od[j + 2]);
+        }
+        ag.putImageData(aim, 0, 0);
+        moved = diff / cnt / 3 > 22;   // outside the marked area it should match the photo; if not, Gemini shifted the picture
+      }
+      ag.globalCompositeOperation = "destination-in";
+      ag.drawImage(m, 0, 0);
+      return { c: a, moved };
+    }
+    async function runAiRemove() {
+      if (busy || !paintHas) return;
+      const what = (aiWhat.trim() || "jewellery").slice(0, 60);
+      const squares = markedSquares();
+      if (squares.length > 8) { status("There are too many separate marked areas. Mark up to 8 at a time.", "bad"); return; }
+      busy = true;
+      sync();
+      const layer = document.createElement("canvas");
+      layer.width = W;
+      layer.height = H;
+      const lg = layer.getContext("2d");
+      let moved = 0;
+      try {
+        for (let i = 0; i < squares.length; i++) {
+          status(`Removing with AI… area ${i + 1} of ${squares.length}. Each one can take up to 30 seconds.`, "wait");
+          const sq = squares[i];
+          const res = await aiSquare(sq, what);
+          if (!dlg.isConnected) return;
+          if (res.moved) moved++;
+          lg.drawImage(res.c, sq.x, sq.y, sq.s, sq.s);
+        }
+        aiLayer = layer;
+        dirty = true;
+        status(moved
+          ? "Done, but the AI shifted the picture in some areas, so the edges may not line up. Check closely, or press Remove with AI again."
+          : "Done. Only the marked areas were changed. Check them closely before saving.", moved ? "" : "ok");
+      } catch (err) {
+        console.warn("Remove with AI failed:", err);
+        status(err && err.code ? bankError(err) : (err && err.message) || "The AI couldn't do it. Try again.", "bad");
+      } finally {
+        busy = false;
+        if (dlg.isConnected) { redraw(); sync(); }
+      }
+    }
+
     function fillFor() {
       if (!fillFull || fillKey !== paintFill) { fillFull = makeFill(img, W, H, paintFill); fillKey = paintFill; }
       return fillFull;
@@ -756,7 +909,11 @@ export function openMaskEditor(p) {
     function paint(g, full = false) {
       g.drawImage(img, 0, 0, W, H);
       if (bgLayer) g.drawImage(bgLayer, 0, 0, W, H);
-      if (paintC && paintHas) g.drawImage(paintedLayer(full), 0, 0, W, H);
+      if (paintC && paintHas) {
+        if (paintFill !== "ai") g.drawImage(paintedLayer(full), 0, 0, W, H);
+        else if (aiLayer) g.drawImage(aiLayer, 0, 0, W, H);
+        else if (!full) g.drawImage(markLayer(), 0, 0, W, H);
+      }
       boxes.forEach((b) => drawBox(g, img, b, W, H));
       if (labelsOn()) {
         ["b", "a"].forEach((k) => {
@@ -831,7 +988,9 @@ export function openMaskEditor(p) {
     /* --- the second toolbar: what the chosen tool needs --- */
     function toolsHtml() {
       const fills = `<small>Hide with</small><span class="pm-kinds" role="group" aria-label="Hide painted areas with">${FILLS.map(([k, l]) =>
-        `<button type="button" class="pm-kind" data-fill="${k}">${l}</button>`).join("")}</span>`;
+        `<button type="button" class="pm-kind" data-fill="${k}">${l}</button>`).join("")}</span>${paintFill === "ai" ? `<span class="pm-sep"></span>
+        <input class="pm-aiwhat" data-role="aiwhat" maxlength="60" value="${esc(aiWhat)}" placeholder="What to remove" aria-label="What to remove" />
+        <button type="button" class="ff-btn is-primary" data-pm="airun">Remove with AI</button>` : ""}`;
       const clearP = '<button type="button" class="lh-btn is-quiet" data-pm="clearpaint">Clear painted areas</button>';
       if (tool === "box") {
         return `<small>Covers</small><span class="pm-kinds" role="group" aria-label="How to cover">
@@ -1173,6 +1332,7 @@ export function openMaskEditor(p) {
         const mask = {
           boxes: boxes.map(tidy),
           paint: png ? { png, fill: paintFill } : null,
+          ai: png && paintFill === "ai" && aiLayer ? { what: (aiWhat.trim() || "jewellery").slice(0, 60), at: new Date().toISOString() } : null,
           labels: {
             on: labelsOn(), before: labels.before.trim().slice(0, 30), after: labels.after.trim().slice(0, 30),
             size: +labels.size.toFixed(3), look: labels.look, place: labels.place, b: pos(labels.b), a: pos(labels.a),
@@ -1239,7 +1399,7 @@ export function openMaskEditor(p) {
       const tl = t.closest("[data-tool]");
       if (tl) { tool = tl.dataset.tool; sel = -1; hover = null; drawTools(); redraw(); return; }
       const fl = t.closest("[data-fill]");
-      if (fl) { paintFill = fl.dataset.fill; dirty = true; redraw(); sync(); return; }
+      if (fl) { paintFill = fl.dataset.fill; dirty = true; drawTools(); redraw(); return; }
       const k = t.closest("[data-kind]");
       if (k) {
         kind = k.dataset.kind;
@@ -1297,11 +1457,12 @@ export function openMaskEditor(p) {
       if (a === "cancel") leave();
       else if (a === "eyes") findEyes();
       else if (a === "jewel") hideJewellery();
+      else if (a === "airun") runAiRemove();
       else if (a === "del") removeSel();
       else if (a === "undo") undoOne();
       else if (a === "clear") { if (boxes.length) { snap(); boxes = []; sel = -1; changed(false); } }
       else if (a === "clearpaint") {
-        if (paintHas) { snap(); paintG.clearRect(0, 0, MW, MH); paintHas = false; drawTools(); changed(false); }
+        if (paintHas) { snap(); paintG.clearRect(0, 0, MW, MH); paintHas = false; aiLayer = null; drawTools(); changed(false); }
       }
       else if (a === "save") save();
       else if (a === "remove") removeCopy();
@@ -1314,6 +1475,7 @@ export function openMaskEditor(p) {
     });
     dlg.addEventListener("input", (e) => {
       const d = e.target.dataset || {};
+      if (d.role === "aiwhat") { aiWhat = e.target.value; return; }
       if ("bgcol" in d) { bg.colour = e.target.value.toLowerCase(); buildBg(); changed(false); return; }
       if (d.pt) { labels[d.pt] = e.target.value; changed(false); return; }
       if (d.pr === "brush") { brush = num(e.target.value, 0.02, 0.005, 0.1); return; }
@@ -1368,7 +1530,14 @@ export function openMaskEditor(p) {
         sync();
         if (ps.png) {
           loadImg(ps.png)
-            .then((m) => { if (!dlg.isConnected) return; paintG.drawImage(m, 0, 0, MW, MH); checkPaint(); drawTools(); redraw(); })
+            .then((m) => {
+              if (!dlg.isConnected) return;
+              paintG.drawImage(m, 0, 0, MW, MH);
+              checkPaint();
+              drawTools();
+              redraw();
+              if (paintFill === "ai") status("These areas were removed with AI. Press Remove with AI to make them again before saving.");
+            })
             .catch(() => { /* the painted areas couldn't be read back: they can be painted again */ });
         }
         if (logo.on) loadLogo();

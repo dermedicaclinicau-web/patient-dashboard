@@ -212,7 +212,8 @@ export async function photoSaveMask(p, { mask, blob, thumb, layout = "" }) {
   const extra = layout && LAYOUTS.includes(layout) && layout !== p.layout ? { layout } : {};
   await photoUpdate(p, { mask, maskedPath, maskedThumbPath, maskedAt: new Date().toISOString(), maskedBy: me.name, ...extra },
     `${p.maskedPath ? "Privacy copy changed" : "Privacy copy made"}${
-      extra.layout ? (extra.layout === "single" ? " (set as one photo)" : " (set as before and after)") : ""}`);
+      extra.layout ? (extra.layout === "single" ? " (set as one photo)" : " (set as before and after)") : ""}${
+      mask.ai ? ` · AI removed ${clean(mask.ai.what, 60)}` : ""}`);
   p.maskBoxes = mask.boxes || [];
   p.maskData = mask;
   p.maskLabels = !!(mask.labels && mask.labels.on);

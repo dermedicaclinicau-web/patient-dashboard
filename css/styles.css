@@ -17528,3 +17528,6 @@ button.ph-tile:hover { border-color: #93c5fd; box-shadow: 0 4px 14px rgba(15, 23
 .pm-rng input { width: 130px; }
 
 .pm-sep { width: 1px; height: 22px; margin: 0 4px; background: #cbd5e1; }
+
+.pm-aiwhat { width: 150px; padding: 5px 8px; border: 1px solid #cbd5e1; border-radius: 8px; font: inherit; font-size: .84rem; }
+.pp-ai { color: #b45309; font-weight: 600; }

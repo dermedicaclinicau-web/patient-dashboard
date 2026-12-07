@@ -8,6 +8,7 @@ import {
   photoThumb, photoFull, photoMasked, photoUpdate, photoTrash, photoUpload, photoError, photosForPatient, canSeePhotos,
 } from "./patient-photos-api.js";
 import { openMaskEditor } from "./patient-photo-mask.js";
+import { confirmDialog } from "./dialog.js";
 import { showToast, toDateKey, parseDateKey, formatMobile, formatDobLong } from "./utils.js";
 
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) =>
@@ -495,7 +496,8 @@ export function openPhoto(p, { onChange = () => {} } = {}) {
             : "Not agreed: clinical record only"}</dd>
           <dt>Identity</dt><dd>${hid
             ? `Hidden in the privacy copy${p.maskedBy ? ` (by ${esc(p.maskedBy)}${p.maskedAt ? `, ${esc(stamp(p.maskedAt))}` : ""})` : ""}`
-            : "Not hidden"}</dd>
+            : "Not hidden"}${hid && p.maskData && p.maskData.ai
+            ? `<br><small class="pp-ai">AI removed: ${esc(p.maskData.ai.what || "marked areas")}</small>` : ""}</dd>
           <dt>Added</dt><dd>${esc([stamp(p.created), p.createdBy && `by ${p.createdBy}`].filter(Boolean).join(" "))}</dd>
           ${p.log.length > 1 ? `<dt>Changes</dt><dd>${p.log.slice(1).slice(-5).reverse().map((l) =>
             `<div class="pp-log">${esc(l.what)} <small class="muted">${esc([stamp(l.at), l.by].filter(Boolean).join(" · "))}</small></div>`).join("")}</dd>` : ""}
@@ -522,6 +524,11 @@ export function openPhoto(p, { onChange = () => {} } = {}) {
       return;
     }
     if (b.dataset.act === "download") {
+      if (p.maskData && p.maskData.ai && !(await confirmDialog({
+        title: "This copy was changed with AI",
+        message: `AI removed ${p.maskData.ai.what || "marked areas"} from this privacy copy. Ahpra's rules on edited before and after photos apply to advertising: check it's suitable before using it.`,
+        confirmLabel: "Download", tone: "warning",
+      }))) return;
       try {
         const src = await photoMasked(p);
         const a = document.createElement("a");
