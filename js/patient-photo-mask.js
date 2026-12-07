@@ -51,6 +51,26 @@ function landmarker() {
   return lmJob;
 }
 
+// The background finder: labels every part of the photo (loaded the first time it's needed, kept for the visit).
+// Labels: 0 background, 1 hair, 2 body skin, 3 face skin, 4 clothes, 5 other (jewellery, accessories)
+const SEG_MODEL = "https://storage.googleapis.com/mediapipe-models/image_segmenter/selfie_multiclass_256x256/float32/latest/selfie_multiclass_256x256.tflite";
+let segJob = null;
+function segmenter() {
+  if (!segJob) {
+    segJob = (async () => {
+      const { FilesetResolver, ImageSegmenter } = await import(`${MP}/vision_bundle.mjs`);
+      const files = await FilesetResolver.forVisionTasks(`${MP}/wasm`);
+      const make = (delegate) => ImageSegmenter.createFromOptions(files, {
+        baseOptions: { modelAssetPath: SEG_MODEL, delegate }, runningMode: "IMAGE",
+        outputCategoryMask: true, outputConfidenceMasks: false,
+      });
+      try { return await make("GPU"); } catch { return make("CPU"); }
+    })();
+    segJob.catch(() => { segJob = null; });
+  }
+  return segJob;
+}
+
 // The clinic logo: the one on the Form Builder letterhead ("" if there isn't one)
 let clinicJob = null;
 function clinicLogo() {
@@ -199,6 +219,16 @@ export function openMaskEditor(p) {
       size: num(gs.size, 0.18, 0.05, 0.5), opacity: num(gs.opacity, 0.85, 0.2, 1), white: !!gs.white,
       x: Number.isFinite(gs.x) ? gs.x : null, y: Number.isFinite(gs.y) ? gs.y : null,   // null: bottom-right corner
     };
+    const bs = md.bg || st.bg || {};
+    const bg = {
+      mode: ["blur", "colour"].includes(bs.mode) ? bs.mode : "off",
+      colour: /^#[0-9a-f]{6}$/i.test(bs.colour || "") ? bs.colour.toLowerCase() : "#ffffff",
+      hair: !!bs.hair, clothes: !!bs.clothes, acc: !!bs.acc,
+    };
+    let segData = null;   // what each part of the photo is, from the AI (at a working size)
+    let bgLayer = null;   // the new background, with what's kept cut out (full size)
+    let segBusy = false;
+    let bgErr = "";
     let sel = -1;
     let kind = "bar";
     let dirty = false;
@@ -264,8 +294,9 @@ export function openMaskEditor(p) {
       $('[data-pm="del"]').disabled = sel < 0;
       $('[data-pm="clear"]').disabled = !boxes.length;
       $('[data-pm="undo"]').disabled = !undo.length || busy;
-      const something = boxes.length || labelsOn() || (logo.on && logoImg);
-      $('[data-pm="save"]').disabled = busy || !img || !something || (logo.on && !logoImg) || !okBox.checked;
+      const something = boxes.length || labelsOn() || (logo.on && logoImg) || bgLayer;
+      $('[data-pm="save"]').disabled = busy || segBusy || !img || !something || (logo.on && !logoImg)
+        || (bg.mode !== "off" && !bgLayer) || !okBox.checked;
       dlg.querySelectorAll("[data-kind]").forEach((b) => {
         const on = b.dataset.kind === kind;
         b.classList.toggle("is-on", on);
@@ -333,10 +364,111 @@ export function openMaskEditor(p) {
       return logoWhite;
     }
 
+    /* --- the background: the AI finds the skin; everything else is blurred or replaced --- */
+    // Each half of a before-and-after is looked at on its own
+    async function findBackground() {
+      const seg = await segmenter();
+      const k = Math.min(1, 768 / Math.max(W, H));
+      const sw = Math.max(2, Math.round(W * k));
+      const sh = Math.max(2, Math.round(H * k));
+      const cats = new Uint8Array(sw * sh);
+      const hw = Math.floor(sw / 2);
+      const hh = Math.floor(sh / 2);
+      const parts = layout === "side" ? [[0, 0, hw, sh], [hw, 0, sw - hw, sh]]
+        : layout === "stacked" ? [[0, 0, sw, hh], [0, hh, sw, sh - hh]] : [[0, 0, sw, sh]];
+      for (const [rx, ry, rw, rh] of parts) {
+        const c = document.createElement("canvas");
+        c.width = rw;
+        c.height = rh;
+        c.getContext("2d").drawImage(img, rx / k, ry / k, rw / k, rh / k, 0, 0, rw, rh);
+        const res = seg.segment(c);
+        const m = res && res.categoryMask;
+        if (!m) throw new Error("No result from the background finder.");
+        const arr = m.getAsUint8Array();
+        const mw = m.width;
+        const mh = m.height;
+        for (let y = 0; y < rh; y++) {
+          const row = Math.min(mh - 1, Math.floor((y * mh) / rh)) * mw;
+          for (let x = 0; x < rw; x++) cats[(ry + y) * sw + rx + x] = arr[row + Math.min(mw - 1, Math.floor((x * mw) / rw))];
+        }
+        if (typeof res.close === "function") res.close(); else if (typeof m.close === "function") m.close();
+      }
+      segData = { w: sw, h: sh, cats };
+    }
+    // What stays as it was (skin, and hair, clothes or jewellery if ticked), as a see-through picture
+    function keepCanvas() {
+      const { w, h, cats } = segData;
+      const c = document.createElement("canvas");
+      c.width = w;
+      c.height = h;
+      const g = c.getContext("2d");
+      const id = g.createImageData(w, h);
+      for (let i = 0; i < cats.length; i++) {
+        const v = cats[i];
+        if (v === 2 || v === 3 || (bg.hair && v === 1) || (bg.clothes && v === 4) || (bg.acc && v === 5)) id.data[i * 4 + 3] = 255;
+      }
+      g.putImageData(id, 0, 0);
+      return c;
+    }
+    function buildBg() {
+      bgLayer = null;
+      if (bg.mode === "off" || !segData || !img) return;
+      const c = document.createElement("canvas");
+      c.width = W;
+      c.height = H;
+      const g = c.getContext("2d");
+      g.imageSmoothingEnabled = true;
+      g.imageSmoothingQuality = "high";
+      if (bg.mode === "blur") {
+        // A strong blur that works in every browser: shrink a lot, then grow back in two steps
+        const t1 = document.createElement("canvas");
+        t1.width = Math.max(1, Math.round(W / 32));
+        t1.height = Math.max(1, Math.round(H / 32));
+        t1.getContext("2d").drawImage(img, 0, 0, t1.width, t1.height);
+        const t2 = document.createElement("canvas");
+        t2.width = Math.max(1, Math.round(W / 6));
+        t2.height = Math.max(1, Math.round(H / 6));
+        const g2 = t2.getContext("2d");
+        g2.imageSmoothingQuality = "high";
+        g2.drawImage(t1, 0, 0, t2.width, t2.height);
+        g.drawImage(t2, 0, 0, W, H);
+      } else {
+        g.fillStyle = bg.colour;
+        g.fillRect(0, 0, W, H);
+      }
+      g.globalCompositeOperation = "destination-out";   // what's kept shows through from the photo underneath
+      g.drawImage(keepCanvas(), 0, 0, W, H);
+      bgLayer = c;
+    }
+    async function runSeg() {
+      if (!img || segBusy) return;
+      segBusy = true;
+      bgErr = "";
+      drawSide();
+      sync();
+      status("Finding the background… The first time takes a few seconds.", "wait");
+      try {
+        await findBackground();
+        if (!dlg.isConnected) return;
+        buildBg();
+        status("Background found. Check the edges, and cover anything it missed.", "ok");
+      } catch (err) {
+        console.warn("Background finder failed:", err);
+        segData = null;
+        bgLayer = null;
+        bgErr = "The background finder couldn't load. Check the internet connection, or choose Keep as is.";
+        status(bgErr, "bad");
+      } finally {
+        segBusy = false;
+        if (dlg.isConnected) { drawSide(); redraw(); sync(); }
+      }
+    }
+
     /* --- drawing --- */
     // Everything that goes into the privacy copy
     function paint(g) {
       g.drawImage(img, 0, 0, W, H);
+      if (bgLayer) g.drawImage(bgLayer, 0, 0, W, H);
       boxes.forEach((b) => drawBox(g, img, b, W, H));
       if (labelsOn()) {
         ["b", "a"].forEach((k) => {
@@ -436,8 +568,24 @@ export function openMaskEditor(p) {
           <p class="pm-tip">Drag the logo on the photo to move it.${logo.x != null
             ? ' <button type="button" class="pm-link" data-pc="logohome">Back to the corner</button>' : ""}</p>
         </div>` : ""}`;
-      return `<div class="pm-sec"><p class="pm-h"><span class="pm-n">2</span>Before and After</p>${lbl}</div>
-        <div class="pm-sec"><p class="pm-h"><span class="pm-n">3</span>Logo</p>${lg}</div>`;
+      const COLS = [["#ffffff", "White"], ["#e5e7eb", "Light grey"], ["#1f2937", "Dark"]];
+      const keepBox = (k, label) => `<label class="pm-sw"><input type="checkbox" data-pc="${k}"${bg[k] ? " checked" : ""} /><span>${label}</span></label>`;
+      const bgx = `
+        <div class="pm-row">${chip("data-bgm", "off", bg.mode === "off", "Keep as is")}${chip("data-bgm", "blur", bg.mode === "blur", "Blur")}${
+          chip("data-bgm", "colour", bg.mode === "colour", "Plain colour")}</div>
+        ${bg.mode === "off" ? '<p class="pm-tip">The AI finds the skin and hides everything else: the room, clothes and jewellery. It runs on this computer.</p>'
+          : `<div class="pm-opts">
+          ${segBusy ? '<p class="pm-note">Finding the background…</p>' : bgErr ? `<p class="pm-note is-bad">${esc(bgErr)}</p>` : ""}
+          ${bg.mode === "colour" ? `<div class="pm-row"><small>Colour</small>${COLS.map(([c, l]) =>
+            `<button type="button" class="pm-swatch${bg.colour === c ? " is-on" : ""}" data-bgc="${c}" title="${l}" style="background:${c}"></button>`).join("")}
+            <input type="color" class="pm-col" data-bgcol value="${bg.colour}" title="Any colour" /></div>` : ""}
+          <div class="pm-row"><small>Also keep</small>${keepBox("hair", "Hair")}${keepBox("clothes", "Clothes")}${keepBox("acc", "Jewellery")}</div>
+          <p class="pm-tip">Skin is always kept. Check the edges, and cover anything it missed.${segData
+            ? ' <button type="button" class="pm-link" data-pc="reseg">Look again</button>' : ""}</p>
+        </div>`}`;
+      return `<div class="pm-sec"><p class="pm-h"><span class="pm-n">2</span>Background</p>${bgx}</div>
+        <div class="pm-sec"><p class="pm-h"><span class="pm-n">3</span>Before and After</p>${lbl}</div>
+        <div class="pm-sec"><p class="pm-h"><span class="pm-n">4</span>Logo</p>${lg}</div>`;
     }
     const drawSide = () => { $('[data-role="side"]').innerHTML = sideHtml(); };
 
@@ -662,6 +810,7 @@ export function openMaskEditor(p) {
             on: labelsOn(), before: labels.before.trim().slice(0, 30), after: labels.after.trim().slice(0, 30),
             size: +labels.size.toFixed(3), look: labels.look, place: labels.place, b: pos(labels.b), a: pos(labels.a),
           },
+          bg: { mode: bgLayer ? bg.mode : "off", colour: bg.colour, hair: bg.hair, clothes: bg.clothes, acc: bg.acc },
           logo: {
             on: !!(logo.on && logoImg), src: logo.src, id: logo.src === "bank" ? logo.id : "", name: logo.src === "bank" ? logo.name : "",
             size: +logo.size.toFixed(3), opacity: +logo.opacity.toFixed(2), white: logo.white,
@@ -673,6 +822,7 @@ export function openMaskEditor(p) {
           localStorage.setItem(STYLE_KEY, JSON.stringify({
             labels: { on: labels.on, size: mask.labels.size, look: labels.look, place: labels.place },
             logo: { ...mask.logo, on: logo.on },
+            bg: { mode: bg.mode, colour: bg.colour, hair: bg.hair, clothes: bg.clothes, acc: bg.acc },
           }));
         } catch { /* not essential */ }
         done = true;
@@ -732,9 +882,22 @@ export function openMaskEditor(p) {
         labels.a = null;
         labels.b = null;
         if (layout !== "single") labels.on = true;
+        segData = null;   // each half is looked at separately, so look again
+        bgLayer = null;
         changed();
+        if (bg.mode !== "off") runSeg();
         return;
       }
+      const bm = t.closest("[data-bgm]");
+      if (bm) {
+        bg.mode = bm.dataset.bgm;
+        if (bg.mode === "off") { bgLayer = null; changed(); }
+        else if (segData) { buildBg(); changed(); }
+        else { changed(); runSeg(); }
+        return;
+      }
+      const bc = t.closest("[data-bgc]");
+      if (bc) { bg.colour = bc.dataset.bgc; buildBg(); changed(); return; }
       const pl = t.closest("[data-place]");
       if (pl) { labels.place = pl.dataset.place; labels.a = null; labels.b = null; changed(); return; }
       const lk = t.closest("[data-look]");
@@ -754,6 +917,7 @@ export function openMaskEditor(p) {
         else if (a === "afttime") { labels.after = aft; changed(); }
         else if (a === "lblhome") { labels.a = null; labels.b = null; changed(); }
         else if (a === "logohome") { logo.x = null; logo.y = null; changed(); }
+        else if (a === "reseg") { segData = null; bgLayer = null; changed(); runSeg(); }
         return;
       }
       const b = t.closest("[data-pm]");
@@ -771,9 +935,11 @@ export function openMaskEditor(p) {
       const a = e.target.dataset && e.target.dataset.pc;
       if (a === "lblon") { labels.on = e.target.checked; changed(); }
       else if (a === "white") { logo.white = e.target.checked; logoWhite = null; changed(false); }
+      else if (a === "hair" || a === "clothes" || a === "acc") { bg[a] = e.target.checked; buildBg(); changed(false); }
     });
     dlg.addEventListener("input", (e) => {
       const d = e.target.dataset || {};
+      if ("bgcol" in d) { bg.colour = e.target.value.toLowerCase(); buildBg(); changed(false); return; }
       if (d.pt) { labels[d.pt] = e.target.value; changed(false); return; }
       if (d.pr === "lblsize") labels.size = num(e.target.value, 0.05, 0.02, 0.12);
       else if (d.pr === "logosize") logo.size = num(e.target.value, 0.18, 0.05, 0.5);
@@ -814,6 +980,7 @@ export function openMaskEditor(p) {
         fit();
         sync();
         if (logo.on) loadLogo();
+        if (bg.mode !== "off") runSeg();
         if (!boxes.length && !had) findEyes();
         else status(had ? "Showing the privacy copy as it was saved. Change anything, then save again." : "");
       })
