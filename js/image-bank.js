@@ -663,6 +663,12 @@ function createBank(host, { mode = "manage", canEdit = false, onPick = null } = 
     let errMsg = "";
     let saved = false;
     const keeps = new Set();   // "Keep the same" chips switched on
+    let askOpen = true;        // the request box; folds away in step 2 until "Change it more"
+    // The request as sent to the AI: what was typed, plus the "Keep the same" chips switched on now
+    const compose = (p) => {
+      const also = AI_IDEAS.keep.filter(([k]) => keeps.has(k)).map(([, , rule]) => rule);
+      return also.length ? `${p}\nAlso: ${also.join(". ")}.` : p;
+    };
     let think = null;
     let thinkMsg = "";
     let thinkSec = "";
@@ -673,47 +679,55 @@ function createBank(host, { mode = "manage", canEdit = false, onPick = null } = 
 
     const dlg = document.createElement("dialog");
     dlg.className = "lh-dialog ib-ai";
-    dlg.innerHTML = `
+        dlg.innerHTML = `
       <div class="ib-ai-head"><h3>${I.spark}<span>Ask AI</span><small>${esc(m.name)}</small></h3>
         <button type="button" class="lh-btn is-quiet" data-ai="close">Close</button></div>
       <ol class="ib-ai-steps" data-role="steps" aria-label="Steps"></ol>
-      <details class="ib-ai-how">
-        <summary>How this works</summary>
-        <ol>
-          <li><b>Describe</b> what to change. Switch on the <em>Keep the same</em> chips for anything the AI shouldn't touch.</li>
-          <li><b>Check</b> the AI's picture next to the original. Try again as often as you like: every version is kept until you close this window.</li>
-          <li><b>Keep it</b> as a new picture, or put it in place of the original. Nothing is saved until you press the button in this step.</li>
-        </ol>
-      </details>
       <div class="ib-ai-next" data-role="next" role="status" aria-live="polite"></div>
-      <div class="ib-ai-panes">
-        <figure class="ib-ai-pane"><figcaption>Now</figcaption>
-          <div class="ib-ai-img" data-role="orig"><div class="skeleton"></div></div></figure>
-        <figure class="ib-ai-pane is-res"><figcaption>AI result <span data-role="rescap"></span></figcaption>
-          <div class="ib-ai-img" data-role="res"></div></figure>
-      </div>
-      <div class="ib-ai-hist" data-role="hist" hidden></div>
-      <p class="ib-ai-note" data-role="note" hidden></p>
-      <div class="ib-ai-use" data-role="use" hidden></div>
-      <form class="ib-ai-ask" data-role="ask" novalidate>
-        <label class="lh-label ib-ai-q" for="ib-ai-q" data-role="asklabel"></label>
-        <textarea id="ib-ai-q" rows="3" maxlength="1000"
-          placeholder="e.g. Remove the background, or make it a clean line drawing with the injection points shown as small dots"></textarea>
-        <p class="ib-ai-help">Say <b>what</b> to change and <b>where</b>, e.g. “make the lines darker around the lips”.
-          One or two changes at a time works best. Nothing is saved until step 3.</p>
-        <div class="ib-ai-group"><span class="ib-ai-gl">Ideas to change</span>
-          <div class="ib-ai-sugs">${AI_IDEAS.change.map((s) =>
-            `<button type="button" class="ib-tg-sug" data-sug="${esc(s)}">+ ${esc(s)}</button>`).join("")}</div></div>
-        <div class="ib-ai-group"><span class="ib-ai-gl">Keep the same <small>tap to switch on · goes with every request</small></span>
-          <div class="ib-ai-sugs">${AI_IDEAS.keep.map(([k, label]) =>
-            `<button type="button" class="ib-ai-keep" data-keepchip="${k}" aria-pressed="false">${I.check}<span>${esc(label)}</span></button>`).join("")}</div></div>
-        <div class="ib-ai-base" data-role="from" hidden></div>
-        <div class="ib-ai-acts">
-          <button type="submit" class="ff-btn is-primary" data-role="go"></button>
-          <span class="ib-ai-status" data-role="status" role="status"></span>
+      <div class="ib-ai-main">
+        <div class="ib-ai-left">
+          <div class="ib-ai-panes">
+            <figure class="ib-ai-pane"><figcaption>Now</figcaption>
+              <div class="ib-ai-img" data-role="orig"><div class="skeleton"></div></div></figure>
+            <figure class="ib-ai-pane is-res"><figcaption>AI result <span data-role="rescap"></span></figcaption>
+              <div class="ib-ai-img" data-role="res"></div></figure>
+          </div>
+          <div class="ib-ai-hist" data-role="hist" hidden></div>
         </div>
-      </form>
-      <p class="ib-ai-warn muted">The picture and your request are sent to Google's AI. Don't use this on photos of patients.</p>`;
+        <div class="ib-ai-side">
+          <p class="ib-ai-note" data-role="note" hidden></p>
+          <div class="ib-ai-use" data-role="use" hidden></div>
+          <form class="ib-ai-ask" data-role="ask" novalidate>
+            <label class="lh-label ib-ai-q" for="ib-ai-q" data-role="asklabel"></label>
+            <div class="ib-ai-base" data-role="from" hidden></div>
+            <textarea id="ib-ai-q" rows="3" maxlength="1000"
+              placeholder="e.g. Remove the background, or make it a clean line drawing with the injection points shown as small dots"></textarea>
+            <div class="ib-ai-acts">
+              <button type="submit" class="ff-btn is-primary" data-role="go"></button>
+              <span class="ib-ai-status" data-role="status" role="status"></span>
+            </div>
+            <p class="ib-ai-help">Say <b>what</b> to change and <b>where</b>, e.g. “make the lines darker around the lips”.
+              One or two changes at a time works best. Nothing is saved until step 3.</p>
+            <div class="ib-ai-group"><span class="ib-ai-gl">Ideas to change</span>
+              <div class="ib-ai-sugs">${AI_IDEAS.change.map((s) =>
+                `<button type="button" class="ib-tg-sug" data-sug="${esc(s)}">+ ${esc(s)}</button>`).join("")}</div></div>
+          </form>
+          <div class="ib-ai-group ib-ai-keeps" data-role="keeps">
+            <span class="ib-ai-gl">Keep the same <small>tap to switch on · goes with every request and with Try again</small></span>
+            <div class="ib-ai-sugs">${AI_IDEAS.keep.map(([k, label]) =>
+              `<button type="button" class="ib-ai-keep" data-keepchip="${k}" aria-pressed="false">${I.check}<span>${esc(label)}</span></button>`).join("")}</div>
+          </div>
+          <details class="ib-ai-how">
+            <summary>How this works</summary>
+            <ol>
+              <li><b>Describe</b> what to change. Switch on <em>Keep the same</em> for anything the AI shouldn't touch.</li>
+              <li><b>Check</b> the AI's picture next to the original. Try again or change it more as often as you like: every version stays in Versions until you close this window.</li>
+              <li><b>Keep it</b> as a new picture, or put it in place of the original. Nothing is saved until you press the button in this step.</li>
+            </ol>
+          </details>
+          <p class="ib-ai-warn muted">The picture and your request are sent to Google's AI. Don't use this on photos of patients.</p>
+        </div>
+      </div>`;
     const $d = (s) => dlg.querySelector(s);
     const ta = $d("textarea");
 
@@ -763,9 +777,9 @@ function createBank(host, { mode = "manage", canEdit = false, onPick = null } = 
           : keepAs === "replace" && used.length && !understood ? "Tick the box to confirm, then press <b>Replace the original</b>."
           : `All set. Press <b>${keepAs === "new" ? "Save as a new picture" : "Replace the original"}</b>.`;
       } else if (results.length && cur < 0) {
-        text = "You're looking at the original. <b>Tap a version</b> above to keep it, or describe a change below to make a new version from the original.";
+        text = "You're looking at the original. <b>Tap a version</b> in Versions to keep it, or describe a change to make a new version from the original.";
       } else if (results.length) {
-        text = `<b>Step 2:</b> check Version ${cur + 1}. Happy with it? Press <b>Yes, use Version ${cur + 1}</b>. Not quite? Press <b>Try again</b>, tap another version, or describe the next change below.`;
+        text = `<b>Step 2:</b> check Version ${cur + 1}. Happy with it? Press <b>Yes, use Version ${cur + 1}</b>. Not quite? Press <b>Try again</b> or <b>Change it more</b>, or tap another version.`;
       } else if (answer) {
         text = "The AI answered instead of making a picture. Change the request below, then press <b>Generate</b>.";
       } else {
@@ -785,7 +799,7 @@ function createBank(host, { mode = "manage", canEdit = false, onPick = null } = 
       const body = r ? `<img src="${r.src}" alt="Version ${cur + 1}" />`
         : results.length ? `<p class="muted">You're working from the original.<br>Describe a change below to make a new version from it.</p>`
         : `<p class="muted">${answer ? "No new picture this time." : "The AI's picture will show here."}</p>`;
-      $d('[data-role="res"]').innerHTML = body + over;
+      $d('[data-role="res"]').innerHTML = (busy() && !r ? "" : body) + over;   // nothing behind the "thinking" spark
       $d('[data-role="rescap"]').textContent = r ? `Version ${cur + 1} · from ${verName(r.parent)}` : "";
     }
 
@@ -795,14 +809,12 @@ function createBank(host, { mode = "manage", canEdit = false, onPick = null } = 
       hist.hidden = !results.length;
       if (!results.length) { hist.innerHTML = ""; return; }
       const dis = busy() ? " disabled" : "";
-      const card = (i, src, title, sub) => `<button type="button" class="ib-ai-ver${i === cur ? " is-on" : ""}" data-pick="${i}"
-          aria-pressed="${i === cur}" title="${esc(sub)}"${dis}>
-          <span class="ib-ai-vimg">${src ? `<img src="${src}" alt="" />` : ""}</span>
-          <span class="ib-ai-vt"><b>${title}</b><small>${esc(sub)}</small></span></button>`;
-      hist.innerHTML = `<div class="ib-ai-vhead"><b>Versions</b>
-          <span class="muted">Tap one to look at it. Your next request starts from the one you pick, and it's the one you keep.</span></div>
+      const card = (i, src, title, tip) => `<button type="button" class="ib-ai-ver${i === cur ? " is-on" : ""}" data-pick="${i}"
+          aria-pressed="${i === cur}" title="${esc(tip)}"${dis}>
+          <span class="ib-ai-vimg">${src ? `<img src="${src}" alt="" />` : ""}</span><span class="ib-ai-vt"><b>${title}</b></span></button>`;
+      hist.innerHTML = `<div class="ib-ai-vhead"><b>Versions</b><span class="muted">Tap one to look at it, change it more, or keep it.</span></div>
         <div class="ib-ai-vlist">${card(-1, origSrc ? esc(origSrc) : "", "Original", "As it is now")}${results.map((x, i) =>
-          card(i, x.src, `Version ${i + 1}`, `${short(x.prompt)} · from ${verName(x.parent)}`)).join("")}</div>`;
+          card(i, x.src, `Version ${i + 1}`, `“${x.prompt}” (from ${verName(x.parent)})`)).join("")}</div>`;
     }
 
     // Above the request box: what the next request changes
@@ -828,25 +840,24 @@ function createBank(host, { mode = "manage", canEdit = false, onPick = null } = 
     function reviewHtml() {
       const dis = busy() ? " disabled" : "";
       if (cur < 0) {
-        return `<p class="ib-ai-small muted">You're looking at the original. Tap a version above to keep it,
+        return `<p class="ib-ai-small muted">You're looking at the original. Tap a version in Versions to keep it,
           or describe a change below to make a new version from the original.</p>`;
       }
+      const r = results[cur];
       const v = `Version ${cur + 1}`;
-      return `<div class="ib-ai-use-row">
-        <span class="ib-ai-q"><span class="ib-ai-sn">2</span>Happy with ${v}?</span>
-        <button type="button" class="ff-btn is-primary${phase === "review" ? " is-next" : ""}" data-ai="use"${dis}>${I.check}<span>Yes, use ${v}</span></button>
-        <button type="button" class="ff-btn" data-ai="again"${dis}>↻ Try again</button>
-      </div>
-      <ul class="ib-ai-checks">
-        <li>Is the change what you asked for?</li>
-        <li>Has anything else changed that shouldn't have, like the face, proportions or markings? If so, switch on a <em>Keep the same</em> chip below and try again.</li>
-        <li>Is any text spelled correctly?</li>
-      </ul>
-      <p class="ib-ai-small muted"><b>Try again</b> makes another take of the request that made ${v}, from the same starting picture.
-        To change ${v} further, describe the next change below: the new version starts from ${v}.</p>`;
+      return `<span class="ib-ai-q"><span class="ib-ai-sn">2</span>Happy with ${v}?</span>
+        <p class="ib-ai-made">Made from ${verName(r.parent)}: <em>“${esc(short(r.prompt))}”</em></p>
+        <div class="ib-ai-use-row">
+          <button type="button" class="ff-btn is-primary${phase === "review" ? " is-next" : ""}" data-ai="use"${dis}>${I.check}<span>Yes, use ${v}</span></button>
+          <button type="button" class="ff-btn" data-ai="again" title="Another take of the same request, with the Keep the same chips switched on now"${dis}>↻ Try again</button>
+          ${askOpen ? "" : `<button type="button" class="ff-btn" data-ai="more"${dis}>${I.pencil}<span>Change it more</span></button>`}
+        </div>
+        <ul class="ib-ai-checks">
+          <li>Is the change what you asked for?</li>
+          <li>Has anything else changed that shouldn't have? Switch on a <em>Keep the same</em> chip below, then press <b>Try again</b>.</li>
+          <li>Is any text spelled correctly?</li>
+        </ul>`;
     }
-
-
     function chooseHtml() {
       const dis = phase !== "choose" ? " disabled" : "";
       const opt = (k, title, sub, extra = "") => `<button type="button" role="radio" aria-checked="${keepAs === k}"
@@ -893,7 +904,9 @@ function createBank(host, { mode = "manage", canEdit = false, onPick = null } = 
     }
 
     function drawAsk() {
-      $d('[data-role="ask"]').hidden = phase === "choose" || phase === "saving" || phase === "done";
+      const stepThree = phase === "choose" || phase === "saving" || phase === "done";
+      $d('[data-role="ask"]').hidden = stepThree || !askOpen;
+      $d('[data-role="keeps"]').hidden = stepThree;
       const working = phase === "working";
       ta.readOnly = working;
       const go = $d('[data-role="go"]');
@@ -946,6 +959,7 @@ function createBank(host, { mode = "manage", canEdit = false, onPick = null } = 
             text: r.text, ask, prompt, parent });
           cur = results.length - 1;
           answer = "";
+          askOpen = false;   // step 2: the request box folds away until "Change it more"
         } else {
           answer = r.text || "The AI answered without making a new picture.";
         }
@@ -1044,7 +1058,7 @@ function createBank(host, { mode = "manage", canEdit = false, onPick = null } = 
         cur = Number(pick.dataset.pick);
         answer = "";
         errMsg = "";
-        if (cur < 0 && phase === "choose") phase = "review";   // the original can't be "kept"
+        if (cur < 0) { askOpen = true; if (phase === "choose") phase = "review"; }   // the original can't be "kept": describe a change instead
         draw();
         return;
       }
@@ -1064,7 +1078,13 @@ function createBank(host, { mode = "manage", canEdit = false, onPick = null } = 
       if (!b || b.disabled) return;
       const a = b.dataset.ai;
       if (a === "close") { if (leaveOk()) dlg.close(); }
-      else if (a === "again" && results[cur]) { const r = results[cur]; run(r.ask, r.prompt, r.parent); }
+      else if (a === "again" && results[cur]) { const r = results[cur]; run(compose(r.prompt), r.prompt, r.parent); }
+      else if (a === "more") {
+        askOpen = true;
+        draw();
+        ta.focus();
+        $d('[data-role="ask"]').scrollIntoView({ block: "nearest", behavior: "smooth" });
+      }
       else if (a === "use") { phase = "choose"; errMsg = ""; draw(); $d('[data-role="use"]').scrollIntoView({ block: "nearest", behavior: "smooth" }); }
       else if (a === "back") { phase = "review"; errMsg = ""; draw(); }
       else if (a === "save") keep();
@@ -1074,8 +1094,7 @@ function createBank(host, { mode = "manage", canEdit = false, onPick = null } = 
       if (busy()) return;
       const prompt = ta.value.trim();
       if (prompt.length < 3) { errMsg = "Type what you'd like the AI to change first."; draw(); ta.focus(); return; }
-      const also = AI_IDEAS.keep.filter(([k]) => keeps.has(k)).map(([, , rule]) => rule);
-      run(also.length ? `${prompt}\nAlso: ${also.join(". ")}.` : prompt, prompt, cur);
+      run(compose(prompt), prompt, cur);
     });
 
     document.body.appendChild(dlg);
