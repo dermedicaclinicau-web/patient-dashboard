@@ -97,6 +97,13 @@ const str = (v) => String(v == null ? "" : v).trim();
 // A concern's treatments, one per line
 export const treatmentLines = (c) => String((c && c.treatment) || "").split(/\n+/).map((s) => s.replace(/^[-•*]\s*/, "").trim()).filter(Boolean);
 const freqLines = (c) => String((c && c.frequency_interval) || "").split(/\n+/).map((s) => s.trim()).map((s) => (s === "—" ? "" : s));
+
+// One area per treatment line ("" = the concern's area is used)
+export function rowAreas(c) {
+  const own = Array.isArray(c && c.areas) ? c.areas : [];
+  return treatmentLines(c).map((_, i) => str(own[i]).slice(0, 200));
+}
+const sameArea = (a, b) => str(a).toLowerCase().replace(/\s+/g, " ") === str(b).toLowerCase().replace(/\s+/g, " ");
 const cleanSched = (s = {}) => ({
   pattern: PATTERNS.includes(str(s.pattern)) ? str(s.pattern) : "unknown",
   sessions: whole(s.sessions),
@@ -205,28 +212,31 @@ function quoteShown(q, name) {
 // Saved with the treatment's name, so the Master Plan and the patient copy find it
 const composeQuote = (name, v) => (v.includes("\n") || shared(v, name) ? v : `${name} - ${v}`);
 
-const ROW_FIELDS = ["row_treatment", "row_quote", "row_note"];
+const ROW_FIELDS = ["row_treatment", "row_area", "row_quote", "row_note"];
 
 function rowValue(c, pf, i) {
   const names = treatmentLines(c);
   if (pf === "row_treatment") return names[i] || "";
   if (i >= names.length) return "";
+  if (pf === "row_area") return rowAreas(c)[i];
   if (pf === "row_quote") return quoteShown(quoteRows(c)[i] || "", names[i]);
   return (schedulesOf(c)[i] || {}).note || "";
 }
 
-// Takes one treatment out, with its schedule and quote
+// Takes one treatment out, with its schedule, area and quote
 function removeRow(c, i) {
   const names = treatmentLines(c);
   const rows = quoteRows(c);
   const freqs = freqLines(c);
+  const areas = rowAreas(c);
   const gone = names[i];
   const stray = String(rows[i] || "").split("\n").filter((l) => l && !shared(l, gone));   // lines that weren't really its
-  names.splice(i, 1); rows.splice(i, 1); freqs.splice(i, 1);
+  names.splice(i, 1); rows.splice(i, 1); freqs.splice(i, 1); areas.splice(i, 1);
   if (stray.length && rows.length) rows[0] = [rows[0], ...stray].filter(Boolean).join("\n");
   c.treatment = names.join("\n");
   c.quote = rows.filter(Boolean).join("\n");
   c.frequency_interval = freqs.some(Boolean) ? freqs.map((l) => l || "—").join("\n") : "";
+  if (Array.isArray(c.areas)) c.areas = areas;
   if (Array.isArray(c.schedules)) {
     const s = [...c.schedules];
     s.splice(i, 1);
@@ -260,6 +270,14 @@ function setRowValue(c, pf, i, value) {
     return;
   }
   if (i >= names.length) return;
+  if (pf === "row_area") {
+    // The same as the concern's area is stored as empty, so changing the concern's area still carries through
+    const areas = rowAreas(c);
+    const a = v.replace(/\s*\n+\s*/g, " ").slice(0, 200);
+    areas[i] = a && !sameArea(a, c.area) ? a : "";
+    c.areas = areas;
+    return;
+  }
   if (pf === "row_quote") {
     const rows = quoteRows(c);
     rows[i] = v ? composeQuote(names[i], v) : "";
@@ -269,16 +287,18 @@ function setRowValue(c, pf, i, value) {
   setSchedule(c, i, { ...schedulesOf(c)[i], note: v.replace(/\s*\n+\s*/g, " ") });   // row_note: the treatment's comment
 }
 
-// Treatment | Frequency | Quote | Comment, one row each (stacked as small cards when the card is narrow)
+// Treatment | Area | Frequency | Quote | Comment, one row each (stacked as small cards when the card is narrow)
 function txTableHtml(c, ci) {
   const names = treatmentLines(c);
   const sch = schedulesOf(c);
   const quotes = quoteRows(c);
+  const areas = rowAreas(c);
   const rows = names.map((name, k) => {
     const s = sch[k] || {};
     const label = [schedLabel(s), afterText(s.after_n, s.after_unit, s.after_service), startText(s.start_month)].filter(Boolean).join(" · ");
     return `<div class="pe-tx-row">
       <div class="pe-tx-c" data-lbl="Treatment">${fieldHtml({ pf: "row_treatment", ci, si: k }, name)}</div>
+      <div class="pe-tx-c is-area" data-lbl="Area">${fieldHtml({ pf: "row_area", ci, si: k }, areas[k], c.area)}</div>
       <div class="pe-tx-c" data-lbl="Frequency"><button type="button" class="pe-freq${label ? "" : " is-empty"}" data-pe="freq" data-ci="${ci}" data-si="${k}" title="Set how often">
         <span class="pe-freq-v">${label ? escapeHtml(label) : "Set how often"}</span></button></div>
       <div class="pe-tx-c" data-lbl="Quote">${fieldHtml({ pf: "row_quote", ci, si: k }, quoteShown(quotes[k] || "", name))}</div>
@@ -286,12 +306,13 @@ function txTableHtml(c, ci) {
     </div>`;
   }).join("");
   return `<div class="pe-tx">
-    ${names.length ? `<div class="pe-tx-head" aria-hidden="true"><span>${I.syringe}Treatment</span><span>${I.repeat}Frequency</span>
-      <span>${I.tag}Quote</span><span>${I.chat}Comment</span></div>` : ""}
+    ${names.length ? `<div class="pe-tx-head" aria-hidden="true"><span>${I.syringe}Treatment</span><span>${I.pin}Area</span>
+      <span>${I.repeat}Frequency</span><span>${I.tag}Quote</span><span>${I.chat}Comment</span></div>` : ""}
     ${rows}
     <div class="pe-tx-row is-add">${fieldHtml({ pf: "row_treatment", ci, si: names.length }, "")}</div>
   </div>`;
 }
+
 
 function freqRowHtml(c, ci) {
   const names = treatmentLines(c);
@@ -353,6 +374,7 @@ export function planFromSidecar(sc) {
         interval_weeks: whole(c.interval_weeks),
         interval_unit: /^[wm]$/.test(str(c.interval_unit)) ? str(c.interval_unit) : "",
         ...(Array.isArray(c.schedules) ? { schedules: c.schedules.map((s) => (s ? cleanSched(s) : null)) } : {}),
+        ...(Array.isArray(c.areas) ? { areas: c.areas.map((a) => str(a).slice(0, 200)) } : {}),
       };
     });
 
@@ -390,6 +412,7 @@ export function planToSidecarPlan(plan) {
       sessions: whole(c.sessions), interval_weeks: whole(c.interval_weeks),
       interval_unit: /^[wm]$/.test(str(c.interval_unit)) ? str(c.interval_unit) : "",
       ...(Array.isArray(c.schedules) ? { schedules: c.schedules } : {}),
+      ...(rowAreas(c).some(Boolean) ? { areas: rowAreas(c) } : {}),
     };
   });
   return {
@@ -422,7 +445,12 @@ export function planToText(plan) {
     if (!treat && !desc) return;
     const heading = cat && desc ? `${cat} — ${desc}` : (cat || desc);
     t += `CONCERN ${String.fromCharCode(65 + i)}: ${heading}\n`;
-    if (str(c.area)) t += `AREA: ${str(c.area)}\n`;
+    // Treatments with their own area: one line, e.g. "AREA: Ulthera – Full face; Collagen Activator – Neck"
+    const areas = rowAreas(c);
+    if (areas.some(Boolean)) {
+      const parts = treatmentLines(c).map((tx, k) => [tx, areas[k] || str(c.area)]).filter(([, a]) => a);
+      t += `AREA: ${parts.map(([tx, a]) => `${tx} – ${a}`).join("; ")}\n`;
+    } else if (str(c.area)) t += `AREA: ${str(c.area)}\n`;
     if (treat) t += `TREATMENT:\n${treat}\n`;
     if (str(c.frequency_interval)) t += `FREQUENCY/INTERVAL:\n${str(c.frequency_interval)}\n`;
     if (str(c.quote)) t += `QUOTE:\n${str(c.quote)}\n`;
@@ -498,6 +526,7 @@ const FIELD_META = {
   quote: { cls: "pe-quote", ph: "Add quote…", view: quoteHtml },
   comments: { cls: "pe-italic", ph: "Note for this concern…" },
   row_treatment: { cls: "pe-strong", ph: "+ Add treatment" },
+  row_area: { ph: "Add area" },
   row_quote: { cls: "pe-quote", ph: "Add quote", view: quoteHtml },
   row_note: { cls: "pe-italic", ph: "Add comment" },
   discussion_notes: { ph: "Summary of the review…" },
@@ -518,21 +547,31 @@ function quoteHtml(v) {
     .join("<br>");
 }
 
-// One click-to-edit field
-export function fieldHtml(ref, value) {
+// One click-to-edit field. inherit: shown in grey while it's empty (the concern's area on a treatment's Area)
+export function fieldHtml(ref, value, inherit = "") {
   const metaKey = ref.ti !== undefined ? `tl_${ref.pf}` : ref.pf;
   const meta = FIELD_META[metaKey] || {};
+  const from = str(inherit);
   const attrs = `data-pf="${ref.pf}"` +
     (ref.ci !== undefined ? ` data-ci="${ref.ci}"` : "") +
     (ref.ti !== undefined ? ` data-ti="${ref.ti}"` : "") +
     (ref.si !== undefined ? ` data-si="${ref.si}"` : "") +
-    ` data-ph="${escapeHtml(meta.ph || "")}"`;
+    ` data-ph="${escapeHtml(from || meta.ph || "")}"`;
   const v = str(value);
   const inner = v
     ? (meta.view ? meta.view(v) : linesHtml(v))
-    : `<span class="pe-ph">${escapeHtml(meta.ph || "Add…")}</span>`;
+    : from
+      ? `<span class="pe-ph is-inherit" title="Same as the concern's area. Click to give this treatment its own.">${escapeHtml(from)}</span>`
+      : `<span class="pe-ph">${escapeHtml(meta.ph || "Add…")}</span>`;
   return `<div class="pe-field ${meta.cls || ""}" ${attrs} tabindex="0" role="button" title="Click to edit">${inner}</div>`;
 }
+
+// One field drawn from the plan as it is now (an empty treatment Area shows the concern's area)
+export function planFieldHtml(plan, ref) {
+  const c = ref.pf === "row_area" ? plan.concerns[Number(ref.ci)] : null;
+  return fieldHtml(ref, getPlanValue(plan, ref), c ? c.area : "");
+}
+
 
 const row = (icon, label, field) =>
   `<div class="pe-row"><span class="pe-label">${icon}${label}</span>${field}</div>`;

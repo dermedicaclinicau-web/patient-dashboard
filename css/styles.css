@@ -13493,7 +13493,7 @@ dialog.pdz::backdrop { background: rgba(15, 23, 42, .45); }
 .pe-tx { margin: 6px 18px 0; }
 .pe-tx-head, .pe-tx-row {
   display: grid;
-  grid-template-columns: minmax(0, 1.3fr) minmax(0, 1.1fr) minmax(0, .85fr) minmax(0, 1.6fr);
+  grid-template-columns: minmax(0, 1.25fr) minmax(0, .9fr) minmax(0, 1.05fr) minmax(0, .8fr) minmax(0, 1.4fr);
   gap: 14px;
   align-items: center;
 }
@@ -13518,7 +13518,7 @@ dialog.pdz::backdrop { background: rgba(15, 23, 42, .45); }
 .pe-cnote .pe-field { flex: 1; }
 
 /* A narrow card (phone, iPad, or the notes panel beside a page): each treatment as a small card */
-@container (max-width: 640px) {
+@container (max-width: 720px) {
   .pe-tx-head { display: none; }
   .pe-tx-row:not(.is-add) {
     grid-template-columns: 1fr;
@@ -17554,3 +17554,10 @@ button.ph-tile:hover { border-color: #93c5fd; box-shadow: 0 4px 14px rgba(15, 23
 /* Privacy copy studio: crop */
 .pm-row.pm-wrap { flex-wrap: wrap; }
 .pm-sec.is-crop { padding: 10px 12px; border-radius: 10px; background: #f0f9ff; }
+
+/* Treatment plan: each treatment's area */
+.pe-tx-c.is-area .pe-field { font-size: .86rem; color: #166534; }
+.pe-tx-c.is-area .pe-ph.is-inherit { font-style: normal; color: #94a3b8; }
+
+/* Patient page → Consultation plans: a long area line wraps */
+.concern-area { max-width: 45%; white-space: normal; text-align: right; }

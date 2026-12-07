@@ -2,7 +2,7 @@
 import { db, auth } from "./firebase-config.js";
 import { doc, getDoc, getDocs, collection, query, orderBy, limit, runTransaction, serverTimestamp }
   from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
-import { CATEGORIES, canonicalCategory, catKey, PATTERNS, schedulesOf, afterText, AFTER_RE, START_RE } from "./plan-editor.js";
+import { CATEGORIES, canonicalCategory, catKey, PATTERNS, schedulesOf, rowAreas, afterText, AFTER_RE, START_RE } from "./plan-editor.js";
 import { scheduleText } from "./plan-frequency.js";
 
 export const PLAN_STATUS = {
@@ -196,11 +196,13 @@ function linesFrom(c, startMonth, key, services, countFrom) {
   const texts = String(c.treatment || "").split(/\n+/).map((s) => s.replace(/^[-•*]\s*/, "").trim()).filter(Boolean);
   const freqs = String(c.frequency_interval || "").split(/\n+/).map((s) => s.trim());
   const sch = schedulesOf(c);   // one schedule per treatment line
+  const areas = rowAreas(c);    // and its own area ("" = the concern's)
   return (texts.length ? texts : [c.description || "Treatment"]).map((t, i) => {
     const s = sch[i] || {};
     const hasSched = !!scheduleText({ pattern: s.pattern, sessions: s.sessions, intervalWeeks: s.interval_weeks, intervalUnit: s.interval_unit });
     return cleanLine({
       treatment: t,
+      area: areas[i] || "",
       frequency: freqs[i] && freqs[i] !== "—" ? freqs[i] : "",
       note: hasSched ? (s.note || "") : "",   // no schedule: the wording itself is shown, comment and all
       afterN: s.after_n, afterUnit: s.after_unit, afterService: s.after_service,
@@ -240,9 +242,12 @@ export function planChanges(master, consult, { recordId = "", services = [], fro
   // (a month set by hand on the plan isn't a change when the consultation doesn't give one).
   const sig = (x, ref = x) => {
     const wants = new Set(ref.lines.filter((l) => l.startMonth).map((l) => normTx(l.treatment)));
+    const hasArea = new Set(ref.lines.filter((l) => l.area).map((l) => normTx(l.treatment)));
     return [x.lines.map((l) => `${normTx(l.treatment)}/${l.pattern}/${l.sessions}/${l.intervalWeeks}/${normTx(lineNote(l))}/${
-      l.afterN}${l.afterUnit}${normTx(l.afterService)}/${wants.has(normTx(l.treatment)) ? l.startMonth : ""}`).join("|"), normTx(x.quote)].join("#");
+      l.afterN}${l.afterUnit}${normTx(l.afterService)}/${wants.has(normTx(l.treatment)) ? l.startMonth : ""}/${
+      hasArea.has(normTx(l.treatment)) ? normTx(l.area) : ""}`).join("|"), normTx(x.quote)].join("#");
   };
+  
   const drafts = (consult.concerns || []).map((c) => {
     const key = canonicalCategory(c.concern_category);
     const start = tl.filter((t) => t.concern && t.concern === c.key).map((t) => monthKey(t.date)).filter(Boolean).sort()[0] || "";
@@ -311,7 +316,7 @@ export function applyChanges(master, picks, events) {
     const lines = after.lines.map((l) => {
       const prev = old.lines.find((o) => normTx(o.treatment) === normTx(l.treatment));
       // Its own priority is kept. Proposed again in a new consultation: it's active again.
-      return prev ? { ...l, id: prev.id, overrides: prev.overrides, countFrom: prev.countFrom || l.countFrom, priority: prev.priority, rank: prev.rank, area: prev.area, quote: prev.quote, description: prev.description,
+      return prev ? { ...l, id: prev.id, overrides: prev.overrides, countFrom: prev.countFrom || l.countFrom, priority: prev.priority, rank: prev.rank, area: l.area || prev.area, quote: prev.quote, description: prev.description,
         note: l.note || lineNote(prev),   // a new comment replaces it; none keeps the one there
         ...(l.afterService ? {} : { afterN: prev.afterN, afterUnit: prev.afterUnit, afterService: prev.afterService }),
         services: l.services.length ? l.services : prev.services, startMonth: l.startMonth || prev.startMonth } : l;

@@ -4,7 +4,7 @@ from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
 import { SECTIONS, parseSoap, assembleSoap, transcriptHtml, cleanPlaceholders, transcriptToText, transcriptSpeakers } from "./soap.js";
 import {
   readSidecar, buildSidecar, planFromSidecar, planToSidecarPlan, planToText, priorCategories,
-  planCardHtml, fieldHtml, getPlanValue, setPlanValue, refFrom, catKey, planFromText,
+  planCardHtml, planFieldHtml, getPlanValue, setPlanValue, refFrom, catKey, planFromText,
   schedulesOf, setSchedule, treatmentLines,
 } from "./plan-editor.js";
 import { freqHtml, mountFreq, countOf } from "./plan-frequency.js";
@@ -965,8 +965,16 @@ function commitPlanEdit(ta) {
     if (ref.pf === "row_treatment") { rerenderPlan(); return; }
   }
   const tpl = document.createElement("template");
-  tpl.innerHTML = fieldHtml(ref, getPlanValue(current.plan, ref)).trim();   // as it's saved (e.g. "$198", not "Name - $198")
+  tpl.innerHTML = planFieldHtml(current.plan, ref).trim();   // as it's saved (e.g. "$198", not "Name - $198")
   if (ta.isConnected) ta.replaceWith(tpl.content.firstElementChild);
+  // The concern's area shows on each treatment without its own: update those cells
+  if (ref.pf === "area" && ref.ci !== undefined && after !== before) {
+    panel.querySelectorAll(`.pe-field[data-pf="row_area"][data-ci="${ref.ci}"]`).forEach((el) => {
+      const t = document.createElement("template");
+      t.innerHTML = planFieldHtml(current.plan, refFrom(el)).trim();
+      el.replaceWith(t.content.firstElementChild);
+    });
+  }
 }
 
 async function planAction(btn) {
