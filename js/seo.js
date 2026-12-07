@@ -16,29 +16,65 @@ import { priorityCardHtml, panelPriorityHtml, starHtml, toggleStar, savePriority
 import { renderAds, clearAds, loadAds, adsPageHtml, peekAds, adsTotals } from "./seo-ads.js";
 import { loadLeads, peekLeads, clearLeads, leadsPageHtml, leadsTotals, leadsByPage, leadsNoPage, leadsRevenue, money } from "./seo-leads.js?v=3";
 import { renderResults } from "./seo-results.js";
-import { renderGbp, clearGbp, loadGbp, peekGbp, gbpTotals, gbpTabHtml } from "./seo-gbp.js";
+import { renderGbp, clearGbp, loadGbp, peekGbp, gbpTotals, gbpReplyCount } from "./seo-gbp.js";
 import { renderSocial } from "./seo-social.js";
 import { renderTeamReport } from "./seo-team.js";
 import { trackSeoTime } from "./seo-activity.js";
 import { loadTasks, tasksStale, clearTasks, workHtml, moverTag, extrasHtml } from "./seo-workcard.js";
 const TABS = [
-  { id: "overview", label: "Overview" },
-  { id: "advisor", label: "Advisor" },
-  { id: "pages", label: "Pages" },
-  { id: "website", label: "Website" },
-  { id: "write", label: "+New WebContent" },
-  { id: "keywords", label: "Keywords" },
-  { id: "ads", label: "Ads" },
-  { id: "gbp", label: "Google Business" },
-  { id: "social", label: "Social" },
-  { id: "opps", label: "Tasks" },
-  { id: "health", label: "Site health" },
-  { id: "audience", label: "Audience" },
-  { id: "results", label: "Results" },
-  { id: "log", label: "Change log" },
-  { id: "reports", label: "Reports", admin: true },
-  { id: "settings", label: "Settings", manage: true },
+  { id: "overview", label: "Overview", group: "insights", icon: "dash", desc: "What changed and what to do next" },
+  { id: "advisor", label: "Advisor", group: "insights", icon: "spark", desc: "Ask a question, get a plan" },
+  { id: "pages", label: "Pages", group: "insights", icon: "files", desc: "Every page and its numbers" },
+  { id: "keywords", label: "Keywords", group: "insights", icon: "key", desc: "What people search for" },
+  { id: "audience", label: "Audience", group: "insights", icon: "users", desc: "Who visits, and from where" },
+  { id: "website", label: "Website", group: "content", icon: "globe", desc: "Titles, descriptions and pages" },
+  { id: "write", label: "New WebContent", group: "content", icon: "fileplus", desc: "Write a new page or blog post" },
+  { id: "ads", label: "Ads", group: "channels", icon: "ad", desc: "Google Ads spend and enquiries" },
+  { id: "gbp", label: "Google Business", group: "channels", icon: "pin", desc: "Profile views, calls and reviews" },
+  { id: "social", label: "Social", group: "channels", icon: "share", desc: "Posts to plan and approve" },
+  { id: "opps", label: "Tasks", group: "work", icon: "task", desc: "Today's list for the team" },
+  { id: "health", label: "Site health", group: "work", icon: "pulse", desc: "Problems to fix on the website" },
+  { id: "results", label: "Results", group: "work", icon: "trophy", desc: "Did the changes work?" },
+  { id: "log", label: "Change log", group: "work", icon: "history", desc: "Everything that was changed" },
+  { id: "reports", label: "Reports", group: "admin", icon: "report", desc: "Team time and output", admin: true },
+  { id: "settings", label: "Settings", group: "admin", icon: "sliders", desc: "Brand words, priorities and more", manage: true },
 ];
+
+// The SEO menu's groups: each has its own colour (icon, soft background, text, border)
+const NAV_GROUPS = [
+  { id: "insights", label: "Insights", icon: "chart", c: "#0f6e56", soft: "#e1f5ee", ink: "#085041", line: "#9fe1cb" },
+  { id: "content", label: "Content", icon: "pencil", c: "#534ab7", soft: "#eeedfe", ink: "#3c3489", line: "#cecbf6" },
+  { id: "channels", label: "Channels", icon: "speaker", c: "#854f0b", soft: "#faeeda", ink: "#633806", line: "#fac775" },
+  { id: "work", label: "Work", icon: "checklist", c: "#185fa5", soft: "#e6f1fb", ink: "#0c447c", line: "#b5d4f4" },
+  { id: "admin", label: "Admin", icon: "shield", c: "#5f5e5a", soft: "#f1efe8", ink: "#444441", line: "#d3d1c7" },
+];
+const navVars = (g) => `--nc:${g.c};--ns:${g.soft};--ni:${g.ink};--nl:${g.line}`;
+
+const NAV_ICONS = {
+  chart: '<path d="M4 19h16"/><path d="M4 15l4-6 4 2 4-5 4 4"/>',
+  pencil: '<path d="M4 20h4L18.5 9.5a2.8 2.8 0 0 0-4-4L4 16v4"/><path d="M13.5 6.5l4 4"/>',
+  speaker: '<path d="M3 11v2a1 1 0 0 0 1 1h3l6 5V5L7 10H4a1 1 0 0 0-1 1z"/><path d="M16.5 8.5a5 5 0 0 1 0 7"/><path d="M19 6a8.5 8.5 0 0 1 0 12"/>',
+  checklist: '<path d="M10 6h10M10 12h10M10 18h10"/><path d="M4 6l1 1 2-2M4 12l1 1 2-2M4 18l1 1 2-2"/>',
+  shield: '<path d="M12 3l8 4v5c0 5-3.5 8.5-8 9-4.5-.5-8-4-8-9V7z"/>',
+  dash: '<rect x="4" y="4" width="6" height="8" rx="1"/><rect x="4" y="16" width="6" height="4" rx="1"/><rect x="14" y="12" width="6" height="8" rx="1"/><rect x="14" y="4" width="6" height="4" rx="1"/>',
+  spark: '<path d="M12 3l1.9 4.6 4.6 1.9-4.6 1.9L12 16l-1.9-4.6L5.5 9.5l4.6-1.9z"/><path d="M19 15l.8 2.2 2.2.8-2.2.8L19 21l-.8-2.2L16 18l2.2-.8z"/>',
+  files: '<path d="M15 3v4a1 1 0 0 0 1 1h4"/><path d="M18 17h-7a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4l5 5v7a2 2 0 0 1-2 2z"/><path d="M16 17v2a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V9a2 2 0 0 1 2-2h2"/>',
+  key: '<circle cx="8" cy="15" r="4"/><path d="M10.85 12.15L19 4M18 5l2 2M15 8l2 2"/>',
+  users: '<circle cx="9" cy="7" r="4"/><path d="M3 21v-2a4 4 0 0 1 4-4h4a4 4 0 0 1 4 4v2"/><path d="M16 3.13a4 4 0 0 1 0 7.75M21 21v-2a4 4 0 0 0-3-3.85"/>',
+  globe: '<circle cx="12" cy="12" r="9"/><path d="M3.6 9h16.8M3.6 15h16.8"/><path d="M11.5 3a17 17 0 0 0 0 18M12.5 3a17 17 0 0 1 0 18"/>',
+  fileplus: '<path d="M14 3v4a1 1 0 0 0 1 1h4"/><path d="M17 21H7a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h7l5 5v11a2 2 0 0 1-2 2z"/><path d="M12 11v6M9 14h6"/>',
+  ad: '<rect x="3" y="5" width="18" height="14" rx="2"/><path d="M7 15v-4a2 2 0 0 1 4 0v4M7 13h4"/><path d="M17 9v6M17 12h-1.5a1.5 1.5 0 0 0 0 3H17"/>',
+  pin: '<path d="M12 21s-7-6.2-7-11a7 7 0 0 1 14 0c0 4.8-7 11-7 11z"/><circle cx="12" cy="10" r="2.5"/>',
+  share: '<circle cx="6" cy="12" r="3"/><circle cx="18" cy="6" r="3"/><circle cx="18" cy="18" r="3"/><path d="M8.7 10.7l6.6-3.4M8.7 13.3l6.6 3.4"/>',
+  task: '<path d="M9 5H7a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V7a2 2 0 0 0-2-2h-2"/><rect x="9" y="3" width="6" height="4" rx="2"/><path d="M9 14l2 2 4-4"/>',
+  pulse: '<path d="M3 12h4l3-8 4 16 3-8h4"/>',
+  trophy: '<path d="M8 21h8M12 17v4"/><path d="M7 4h10v5a5 5 0 0 1-10 0z"/><path d="M5 9a2 2 0 0 1 0-4h2M19 9a2 2 0 0 0 0-4h-2"/>',
+  history: '<path d="M12 8v4l2 2"/><path d="M3.05 11a9 9 0 1 1 .5 4M3 4v5h5"/>',
+  report: '<path d="M8 5H6a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7a2 2 0 0 0-2-2h-2"/><rect x="8" y="3" width="8" height="4" rx="1"/><path d="M9 17v-4M12 17v-6M15 17v-2"/>',
+  sliders: '<path d="M4 6h8M16 6h4M4 12h2M10 12h10M4 18h11M19 18h1"/><circle cx="14" cy="6" r="2"/><circle cx="8" cy="12" r="2"/><circle cx="17" cy="18" r="2"/>',
+  chev: '<path d="M6 9l6 6 6-6"/>',
+};
+const navIcon = (k) => `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${NAV_ICONS[k] || ""}</svg>`;
 
 const METRICS = {
   clicks:      { label: "Clicks",           fmt: (v) => fmtInt(v) },
@@ -417,12 +453,35 @@ const CSS = `
 .seo-meta{color:var(--text-muted,#6b7280);font-size:13px;flex:1}
 .seo-btn{border:1px solid var(--border,#e5e7eb);background:var(--card,#fff);color:inherit;border-radius:8px;padding:6px 12px;cursor:pointer;font:inherit;font-size:13px}
 .seo-btn.on{background:var(--accent,#2563eb);border-color:var(--accent,#2563eb);color:#fff}
-.seo-tabs{display:flex;gap:4px;border-bottom:1px solid var(--border,#e5e7eb);margin-bottom:16px}
-.seo-tab{background:none;border:0;padding:10px 14px;cursor:pointer;font:inherit;color:var(--text-muted,#6b7280);border-bottom:2px solid transparent;margin-bottom:-1px}
-.seo-tab.on{color:inherit;border-bottom-color:var(--accent,#2563eb);font-weight:600}
-.seo-tab{white-space:nowrap}
-.seo-tabs{overflow-x:auto}
-.seo-tab-n{display:inline-block;min-width:16px;margin-left:4px;padding:0 5px;border-radius:999px;background:#dc2626;color:#fff;font-size:11px;font-weight:700;line-height:16px;text-align:center}
+.seo-nav{position:relative;display:flex;flex-wrap:wrap;gap:8px;margin:0 0 18px;padding-bottom:14px;border-bottom:1px solid var(--border,#e5e7eb)}
+.seo-nav-g{display:flex;align-items:center;gap:10px;min-height:52px;padding:7px 12px 7px 7px;border:1px solid transparent;border-radius:14px;background:none;font:inherit;color:inherit;text-align:left;cursor:pointer;transition:background-color .15s,border-color .15s,box-shadow .15s}
+.seo-nav-g:hover{background:#f8fafc;border-color:#e5e7eb}
+.seo-nav-g.is-on{background:var(--ns);border-color:var(--nl)}
+.seo-nav-g.is-open{background:#fff;border-color:#cbd5e1;box-shadow:0 6px 18px -10px rgba(15,23,42,.35)}
+.seo-nav-g:focus-visible,.seo-nav-tile:focus-visible{outline:2px solid var(--nc);outline-offset:2px}
+.seo-nav-ic{position:relative;display:grid;place-items:center;flex:none;width:36px;height:36px;border-radius:10px;background:var(--ns);color:var(--nc);transition:background-color .15s,color .15s}
+.seo-nav-ic svg{width:19px;height:19px}
+.seo-nav-g.is-on .seo-nav-ic,.seo-nav-tile.is-on .seo-nav-ic{background:var(--nc);color:#fff}
+.seo-nav-dot{position:absolute;top:-3px;right:-3px;width:10px;height:10px;border-radius:50%;background:#dc2626;box-shadow:0 0 0 2px #fff}
+.seo-nav-t{display:flex;flex-direction:column;min-width:0;line-height:1.25}
+.seo-nav-t b{font-size:14px;font-weight:600;color:#0f172a}
+.seo-nav-t small{font-size:12px;color:#64748b;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.seo-nav-g.is-on .seo-nav-t small{color:var(--ni);font-weight:600}
+.seo-nav-car{display:flex;margin-left:2px;color:#94a3b8;transition:transform .15s}
+.seo-nav-car svg{width:16px;height:16px}
+.seo-nav-g.is-open .seo-nav-car{transform:rotate(180deg)}
+.seo-nav-menu{position:absolute;z-index:50;width:340px;max-width:calc(100vw - 24px);display:grid;gap:2px;padding:8px;background:#fff;border:1px solid #e2e8f0;border-radius:16px;box-shadow:0 18px 40px -12px rgba(15,23,42,.28),0 2px 6px rgba(15,23,42,.06);animation:seoNavIn .14s ease-out}
+@keyframes seoNavIn{from{opacity:0;transform:translateY(-4px)}}
+.seo-nav-tile{display:flex;align-items:center;gap:12px;width:100%;padding:9px 10px;border:0;border-radius:10px;background:none;font:inherit;color:inherit;text-align:left;cursor:pointer}
+.seo-nav-tile:hover{background:#f8fafc}
+.seo-nav-tile.is-on{background:var(--ns)}
+.seo-nav-tile .seo-nav-ic{width:34px;height:34px}
+.seo-nav-tile .seo-nav-t{flex:1}
+.seo-nav-tile .seo-nav-t b{font-size:13.5px}
+.seo-nav-tile .seo-nav-t small{white-space:normal}
+.seo-nav-n{min-width:20px;height:20px;padding:0 6px;box-sizing:border-box;border-radius:999px;background:#dc2626;color:#fff;font-size:11px;font-weight:700;line-height:20px;text-align:center}
+@media (max-width:640px){.seo-nav-g{flex:1 1 calc(50% - 4px);min-width:0}.seo-nav-menu{left:0 !important;right:0;width:auto;max-width:none}}
+@media (prefers-reduced-motion:reduce){.seo-nav-menu{animation:none}.seo-nav-g,.seo-nav-ic,.seo-nav-car{transition:none}}
 .seo-row{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-bottom:12px}
 .seo-row .seo-sp{flex:1}
 .seo-kpis{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:10px;margin-bottom:16px}
@@ -660,7 +719,7 @@ export async function mountSeo(el, opts = {}) {
         <div class="seo-meta" data-meta></div>
         <button class="seo-btn" data-reload>Refresh</button>
       </div>
-      <div class="seo-tabs">${tabs.map((t) => `<button class="seo-tab" data-tab="${t.id}">${t.label}</button>`).join("")}</div>
+      <nav class="seo-nav" data-nav aria-label="SEO sections"></nav>
       <div data-body></div>
       <div class="seo-panel" data-panel hidden></div>
     </div>`;
@@ -671,17 +730,94 @@ export async function mountSeo(el, opts = {}) {
   const panel = $("[data-panel]");
 
 
-  function setTabs() {
-    el.querySelectorAll("[data-tab]").forEach((b) => b.classList.toggle("on", b.dataset.tab === tab));
-    const rb = el.querySelector('.seo-tabs [data-tab="results"]');
-    if (rb) {
-      const today = new Intl.DateTimeFormat("en-CA", { timeZone: "Australia/Perth" }).format(new Date());
-      const worse = (work?.tracks || []).filter((T) => T.status === "final" && T.verdict === "worse" && daysBetween(T.date, today) <= 75).length;
-      rb.innerHTML = `Results${worse ? ` <span class="seo-tab-n is-bad" title="${worse} change${worse === 1 ? "" : "s"} made things worse in the last 10 weeks">${worse}</span>` : ""}`;
-    }
-    const gb = el.querySelector('.seo-tabs [data-tab="gbp"]');
-    if (gb) gb.innerHTML = gbpTabHtml(isAdmin);
+  // The SEO menu: groups that open a short menu of pages. A group with only one page is a plain button.
+  let navOpen = "";
+  const navEl = $("[data-nav]");
+
+  function navBadges() {
+    const today = new Intl.DateTimeFormat("en-CA", { timeZone: "Australia/Perth" }).format(new Date());
+    const worse = (work?.tracks || []).filter((T) => T.status === "final" && T.verdict === "worse" && daysBetween(T.date, today) <= 75).length;
+    const reviews = gbpReplyCount(isAdmin);
+    return {
+      results: worse ? { n: worse, tip: `${worse} change${worse === 1 ? "" : "s"} made things worse in the last 10 weeks` } : null,
+      gbp: reviews ? { n: reviews, tip: `${reviews} review${reviews === 1 ? "" : "s"} without a reply` } : null,
+    };
   }
+
+  function setTabs() {
+    const B = navBadges();
+    const groups = NAV_GROUPS.map((g) => ({ ...g, items: tabs.filter((t) => t.group === g.id) })).filter((g) => g.items.length);
+    const og = groups.find((g) => g.id === navOpen && g.items.length > 1);
+    if (!og) navOpen = "";
+    const nb = (b) => (b ? `<span class="seo-nav-n" title="${esc(b.tip)}">${b.n}</span>` : "");
+    let h = groups.map((g) => {
+      const one = g.items.length === 1;
+      const cur = g.items.find((t) => t.id === tab);
+      const open = navOpen === g.id;
+      const flags = g.items.filter((t) => B[t.id]).map((t) => B[t.id].tip);
+      const sub = cur ? cur.label : one ? g.items[0].label : `${g.items.length} pages`;
+      const act = one ? `data-tab="${g.items[0].id}"` : `data-navg="${g.id}" aria-haspopup="true" aria-expanded="${open}"`;
+      return `<button type="button" class="seo-nav-g${cur ? " is-on" : ""}${open ? " is-open" : ""}" style="${navVars(g)}" ${act}${
+        flags.length ? ` title="${esc(flags.join(" · "))}"` : ""}${cur ? ' aria-current="page"' : ""}>
+        <span class="seo-nav-ic">${navIcon(g.icon)}${flags.length && !one ? '<span class="seo-nav-dot"></span>' : ""}</span>
+        <span class="seo-nav-t"><b>${esc(g.label)}</b><small>${esc(sub)}</small></span>
+        ${one ? nb(B[g.items[0].id]) : `<span class="seo-nav-car">${navIcon("chev")}</span>`}</button>`;
+    }).join("");
+    if (og) {
+      h += `<div class="seo-nav-menu" role="menu" data-navmenu style="${navVars(og)}">${og.items.map((t) =>
+        `<button type="button" role="menuitem" class="seo-nav-tile${t.id === tab ? " is-on" : ""}" data-tab="${t.id}"${t.id === tab ? ' aria-current="page"' : ""}>
+          <span class="seo-nav-ic">${navIcon(t.icon)}</span>
+          <span class="seo-nav-t"><b>${esc(t.label)}</b><small>${esc(t.desc)}</small></span>${nb(B[t.id])}</button>`).join("")}</div>`;
+    }
+    navEl.innerHTML = h;
+    // Line the menu up under its button, kept inside the page (phones: full width, from the CSS)
+    const menu = navEl.querySelector("[data-navmenu]"), btn = og && navEl.querySelector(`[data-navg="${og.id}"]`);
+    if (menu && btn) {
+      menu.style.top = btn.offsetTop + btn.offsetHeight + 8 + "px";
+      menu.style.left = Math.max(0, Math.min(btn.offsetLeft, navEl.clientWidth - menu.offsetWidth)) + "px";
+    }
+  }
+
+  // Open or close a group. Choosing a page is done by the main click handler (data-tab), after the menu closes here.
+  navEl.addEventListener("click", (e) => {
+    if (e.target.closest("[data-tab]")) { navOpen = ""; return; }
+    const g = e.target.closest("[data-navg]");
+    if (!g) return;
+    navOpen = navOpen === g.dataset.navg ? "" : g.dataset.navg;
+    setTabs();
+    // Opened with the keyboard: move to the page that's showing, or the first one
+    if (navOpen && e.detail === 0) navEl.querySelector(".seo-nav-tile.is-on, .seo-nav-tile")?.focus();
+  });
+
+  // Escape closes the menu; the arrow keys move up and down it
+  navEl.addEventListener("keydown", (e) => {
+    if (!navOpen) return;
+    if (e.key === "Escape") {
+      const id = navOpen;
+      navOpen = "";
+      setTabs();
+      navEl.querySelector(`[data-navg="${id}"]`)?.focus();
+    } else if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+      const items = [...navEl.querySelectorAll(".seo-nav-tile")];
+      if (!items.length) return;
+      e.preventDefault();
+      const down = e.key === "ArrowDown", i = items.indexOf(document.activeElement);
+      items[i < 0 ? (down ? 0 : items.length - 1) : (i + (down ? 1 : -1) + items.length) % items.length].focus();
+    }
+  });
+
+  // A click anywhere else closes it. A button the menu has just redrawn is already off the page: that's a click inside.
+  document.addEventListener("click", function navOutside(e) {
+    if (!navEl.isConnected) { document.removeEventListener("click", navOutside); return; }
+    if (!e.target.isConnected) return;
+    if (navOpen && !navEl.contains(e.target)) { navOpen = ""; setTabs(); }
+  });
+
+  // Google Business says its review count changed (seo-gbp.js)
+  document.addEventListener("seo:nav-counts", function navCounts() {
+    if (!navEl.isConnected) { document.removeEventListener("seo:nav-counts", navCounts); return; }
+    setTabs();
+  });
 
   async function load(force) {
     if (!seoAll) { render(); return; }

@@ -110,8 +110,13 @@ export function loadGbpCount() {
     .finally(() => { countP = null; }));
 }
 export function gbpTabHtml(admin) {
-  const n = !admin ? 0 : cache.v && !cache.v.none ? cache.v.reviews.filter((r) => !r.replied).length : countV || 0;
+  const n = gbpReplyCount(admin);
   return `Google Business${n ? ` <span class="seo-tab-n" title="${n} review${n === 1 ? "" : "s"} without a reply">${n}</span>` : ""}`;
+}
+// For the SEO menu: reviews without a reply (Admins only)
+export function gbpReplyCount(admin) {
+  if (!admin) return 0;
+  return cache.v && !cache.v.none ? cache.v.reviews.filter((r) => !r.replied).length : countV || 0;
 }
 // For the Overview, Audience and Results: what's loaded (null when not connected or not loaded yet)
 export const peekGbp = () => (cache.v && !cache.v.none ? cache.v : null);
@@ -138,9 +143,9 @@ export function loadGbpProfile() {
     .catch(() => { profP = null; return null; }));
 }
 
-function syncTab(admin) {
-  const b = document.querySelector('.seo-tabs [data-tab="gbp"]');
-  if (b) b.innerHTML = gbpTabHtml(admin);
+// The review count changed: seo.js redraws its menu with the new number
+function syncTab() {
+  document.dispatchEvent(new CustomEvent("seo:nav-counts"));
 }
 
 /* ---------- screen state (kept while the portal is open) ---------- */
