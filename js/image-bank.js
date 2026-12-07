@@ -4,7 +4,7 @@
 import {
   bankList, cachedList, rememberList, bankSearch, bankMkdir, bankRename, bankTrash,
   bankUpload, bankImage, bankError, thumbFor, bankStats, migrateFromDrive,
-  bankMove, bankSetTags, bankAllTags, bankFolders, bankCanEdit, normTags,
+  bankMove, bankSetTags, bankAllTags, bankFolders, bankCanEdit, normTags, bankReplace, bankAskAi,
 } from "./image-bank-api.js";
 import { listFormTemplates } from "./form-templates.js";
 import { confirmDialog } from "./dialog.js";
@@ -27,10 +27,39 @@ const I = {
   tag: ic('<path d="M20.59 13.41l-7.17 7.17a2 2 0 0 1-2.83 0L2 12V2h10l8.59 8.59a2 2 0 0 1 0 2.82z"/><line x1="7" y1="7" x2="7.01" y2="7"/>'),
   check: ic('<polyline points="20 6 9 17 4 12"/>'),
   x: ic('<line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/>'),
+  spark: ic('<path d="M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9z"/><path d="M19 15l.8 2.2L22 18l-2.2.8L19 21l-.8-2.2L16 18l2.2-.8z"/>'),
 };
 const byName = (a, b) => String(a.name).localeCompare(String(b.name), "en-AU", { numeric: true });
 const plural = (n, w) => `${n} ${w}${n === 1 ? "" : "s"}`;
 const tagsOf = (m) => (Array.isArray(m.tags) ? m.tags : []);
+
+// Ask AI: ideas staff can tap to start a request
+const AI_SUGS = ["Remove the background", "Make it a clean line drawing", "Make the lines bolder and clearer",
+  "Make it brighter", "Remove any text", "Make it square"];
+
+// A copy of a picture for the AI: longest side 1536 px. Photos stay JPEG; anything else becomes PNG (keeps transparency).
+const forAi = (src) => new Promise((resolve, reject) => {
+  const img = new Image();
+  img.onload = () => {
+    const s = Math.min(1, 1536 / Math.max(img.naturalWidth || 1, img.naturalHeight || 1));
+    const c = document.createElement("canvas");
+    c.width = Math.max(1, Math.round((img.naturalWidth || 1) * s));
+    c.height = Math.max(1, Math.round((img.naturalHeight || 1) * s));
+    c.getContext("2d").drawImage(img, 0, 0, c.width, c.height);
+    const jpeg = /^data:image\/jpe?g/i.test(src);
+    const url = c.toDataURL(jpeg ? "image/jpeg" : "image/png", 0.9);
+    resolve({ mime: jpeg ? "image/jpeg" : "image/png", data: url.split(",")[1] });
+  };
+  img.onerror = () => reject(new Error("The picture couldn't be read."));
+  img.src = src;
+});
+
+// The AI's picture as a file, ready to save
+async function dataUrlFile(src, name) {
+  const blob = await (await fetch(src)).blob();
+  const type = blob.type || "image/png";
+  return new File([blob], name.replace(/\.[A-Za-z0-9]{2,5}$/, "") + (type === "image/jpeg" ? ".jpg" : ".png"), { type });
+}
 
 function promptDialog({ title, label, value = "", confirm = "Save" }) {
   return new Promise((resolve) => {
@@ -470,7 +499,7 @@ function createBank(host, { mode = "manage", canEdit = false, onPick = null } = 
     if (menuEl && menuEl.dataset.for === id) { closeMenu(); return; }
     closeMenu();
     const items = [["rename", I.pencil, "Rename"], ["move", I.move, "Move to…"]];
-    if (kind === "image") items.push(["tags", I.tag, "Tags…"]);
+    if (kind === "image") items.push(["tags", I.tag, "Tags…"], ["ai", I.spark, "Ask AI…"]);
     items.push(["trash", I.trash, "Delete", " is-danger"]);
     const m = document.createElement("div");
     m.className = "ib-menu";
@@ -490,6 +519,7 @@ function createBank(host, { mode = "manage", canEdit = false, onPick = null } = 
       if (a === "rename") rename(kind, id);
       else if (a === "move") chooseMove(kind, [id]);
       else if (a === "tags") editTags([id]);
+      else if (a === "ai") askAi(id);
       else if (a === "trash") trash(kind, [id]);
     });
     m.addEventListener("keydown", (e) => {
@@ -599,6 +629,228 @@ function createBank(host, { mode = "manage", canEdit = false, onPick = null } = 
       refreshTags();
       showToast(!r.changed ? "Nothing changed." : items.length > 1 ? `Tags saved on ${plural(r.changed, "picture")}` : "Tags saved");
     } catch (err) { showToast(bankError(err)); }
+  }
+
+  /* ---------- Ask AI: change a picture by describing it ---------- */
+  function askAi(id) {
+    const m = findItem("image", id);
+    if (!m) return;
+    const base = m.name.replace(/\.[A-Za-z0-9]{2,5}$/, "");
+    const spin = '<span class="ib-ai-spin" aria-hidden="true"></span>';
+    const results = [];   // { src, mime, data, text }
+    let cur = -1;         // the result showing
+    let view = "result";  // "result", or "choose" (replace or save as new)
+    let busy = false;
+    let saved = false;
+    let orig = null;      // the picture as sent to the AI
+    let last = null;      // { prompt, src } for Try again
+    let answer = "";      // the AI's words, when it answered without a picture
+
+    const dlg = document.createElement("dialog");
+    dlg.className = "lh-dialog ib-ai";
+    dlg.innerHTML = `
+      <div class="ib-ai-head"><h3>${I.spark}<span>Ask AI</span><small>${esc(m.name)}</small></h3>
+        <button type="button" class="lh-btn is-quiet" data-ai="close">Close</button></div>
+      <div class="ib-ai-panes">
+        <figure class="ib-ai-pane"><figcaption>Now</figcaption>
+          <div class="ib-ai-img" data-role="orig"><div class="skeleton"></div></div></figure>
+        <figure class="ib-ai-pane is-res"><figcaption>AI result <span data-role="rescap"></span></figcaption>
+          <div class="ib-ai-img" data-role="res"></div></figure>
+      </div>
+      <div class="ib-ai-hist" data-role="hist" hidden></div>
+      <p class="ib-ai-note" data-role="note" hidden></p>
+      <div class="ib-ai-use" data-role="use" hidden></div>
+      <form class="ib-ai-ask" novalidate>
+        <label class="lh-label" for="ib-ai-q">What should the AI do?</label>
+        <textarea id="ib-ai-q" rows="3" maxlength="1000"
+          placeholder="e.g. Remove the background, or make it a clean line drawing with the injection points shown as small dots"></textarea>
+        <div class="ib-ai-sugs">${AI_SUGS.map((s) => `<button type="button" class="ib-tg-sug" data-sug="${esc(s)}">${esc(s)}</button>`).join("")}</div>
+        <div class="ib-ai-from" data-role="from" hidden>
+          <span class="muted">Work from:</span>
+          <label><input type="radio" name="ib-ai-from" value="orig" checked /> the original</label>
+          <label><input type="radio" name="ib-ai-from" value="res" /> the result shown</label>
+        </div>
+        <div class="ib-ai-acts">
+          <button type="submit" class="ff-btn is-primary" data-busyoff>${I.spark}<span>Generate</span></button>
+          <span class="ib-ai-status" data-role="status" role="status"></span>
+        </div>
+      </form>
+      <p class="ib-ai-warn muted">The picture and your request are sent to Google's AI. Don't use this on photos of patients.</p>`;
+    const $d = (s) => dlg.querySelector(s);
+    const ta = $d("textarea");
+    const status = $d('[data-role="status"]');
+    const setStatus = (html, bad = false) => { status.innerHTML = html; status.classList.toggle("is-bad", bad); };
+    function setBusy(b) {
+      busy = b;
+      ta.readOnly = b;
+      dlg.querySelectorAll("[data-busyoff]").forEach((x) => { x.disabled = b; });
+    }
+
+    function draw() {
+      const r = results[cur];
+      const off = busy ? " disabled" : "";
+      $d('[data-role="res"]').innerHTML = r ? `<img src="${r.src}" alt="The AI's version" />`
+        : `<p class="muted">${answer ? "No new picture this time." : "Describe what to change below, then press Generate."}</p>`;
+      $d('[data-role="rescap"]').textContent = results.length > 1 ? `${cur + 1} of ${results.length}` : "";
+      const hist = $d('[data-role="hist"]');
+      hist.hidden = results.length < 2;
+      hist.innerHTML = results.map((x, i) => `<button type="button" class="${i === cur ? "is-on" : ""}" data-pick="${i}"
+        aria-label="Show result ${i + 1}"><img src="${x.src}" alt="" /></button>`).join("");
+      const note = answer || (r && r.text) || "";
+      const noteEl = $d('[data-role="note"]');
+      noteEl.hidden = !note;
+      noteEl.textContent = note ? `AI: ${note}` : "";
+      $d('[data-role="from"]').hidden = !r;
+      const use = $d('[data-role="use"]');
+      use.hidden = !r;
+      use.innerHTML = !r ? "" : view === "choose" ? `
+        <div class="ib-ai-choose">
+          <div class="ib-ai-opt"><strong>Save as a new picture</strong>
+            <p class="muted">Saved in the same folder${tagsOf(m).length ? ", with the same tags" : ""}. Nothing that uses the original changes.
+              Best for diagrams on consent forms.</p>
+            <label class="lh-field"><span class="lh-label">Name</span>
+              <input type="text" data-role="newname" maxlength="110" value="${esc(base)} (AI)" /></label>
+            <button type="button" class="ff-btn is-primary" data-ai="savenew" data-busyoff${off}>Save as new</button></div>
+          <div class="ib-ai-opt"><strong>Replace the original</strong>
+            <p class="muted">Every form and email using “${esc(m.name)}” shows the new picture from now on, including completed forms when they're opened.
+              The original is kept as an earlier version.</p>
+            <button type="button" class="ff-btn is-danger" data-ai="replace" data-busyoff${off}>Replace the original</button></div>
+          <button type="button" class="lh-btn is-quiet" data-ai="back" data-busyoff${off}>← Back</button>
+        </div>` : `
+        <div class="ib-ai-use-row">
+          <button type="button" class="ff-btn" data-ai="again" data-busyoff${off}>↻ Try again</button>
+          <button type="button" class="ff-btn is-primary" data-ai="use" data-busyoff${off}>${I.check}<span>Use this picture</span></button>
+          <span class="muted">Not quite right? Change the request below and press Generate.</span>
+        </div>`;
+    }
+
+    async function run(prompt, src) {
+      if (busy) return;
+      if (!src) { setStatus("The picture is still loading. Try again in a moment.", true); return; }
+      last = { prompt, src };
+      view = "result";
+      setBusy(true);
+      setStatus(`${spin}Working on it… usually 10 to 30 seconds`);
+      draw();
+      try {
+        const r = await bankAskAi({ prompt, mime: src.mime, data: src.data, name: m.name });
+        if (!dlg.isConnected) return;
+        if (r.image) {
+          results.push({ src: `data:${r.image.mime};base64,${r.image.data}`, mime: r.image.mime, data: r.image.data, text: r.text });
+          cur = results.length - 1;
+          answer = "";
+        } else {
+          answer = r.text || "The AI answered without making a new picture.";
+        }
+        setStatus("");
+      } catch (err) {
+        if (dlg.isConnected) setStatus(esc(bankError(err)), true);
+      } finally {
+        if (dlg.isConnected) { setBusy(false); draw(); }
+      }
+    }
+
+    async function replace() {
+      const r = results[cur];
+      if (!r || busy) return;
+      const used = await formsUsing([m]);
+      const names = used.slice(0, 3).map((t) => t.name).join(", ") + (used.length > 3 ? ` and ${used.length - 3} more` : "");
+      const ok = await confirmDialog({
+        title: `Replace “${m.name}”?`,
+        message: `${used.length ? `It's used in ${plural(used.length, "form")}: ${names}. ` : ""}Every form and email using it will show the new picture, including completed forms when they're opened. The original is kept as an earlier version.`,
+        confirmLabel: "Replace", tone: "danger",
+      });
+      if (!ok) return;
+      setBusy(true);
+      setStatus(`${spin}Saving…`);
+      try {
+        const file = await dataUrlFile(r.src, m.name);
+        const out = await bankReplace(m.id, file);
+        Object.assign(m, out.image);
+        m.localThumb = URL.createObjectURL(file);
+        saved = true;
+        render();
+        showToast("Picture replaced");
+        dlg.close();
+      } catch (err) {
+        setStatus(esc(bankError(err)), true);
+        setBusy(false);
+      }
+    }
+
+    async function saveNew() {
+      const r = results[cur];
+      if (!r || busy) return;
+      const name = (($d('[data-role="newname"]') || {}).value || "").trim() || `${base} (AI)`;
+      setBusy(true);
+      setStatus(`${spin}Saving…`);
+      try {
+        const file = await dataUrlFile(r.src, name);
+        const out = await bankUpload(m.folderId || "", file, { tags: tagsOf(m) });
+        out.image.localThumb = URL.createObjectURL(file);
+        if (!state.searching && state.folderId === (m.folderId || "")) {
+          state.images.push(out.image);
+          state.images.sort(byName);
+          render();
+        }
+        if (tagsOf(m).length) refreshTags();
+        saved = true;
+        showToast(`Saved as “${out.image.name}”`);
+        dlg.close();
+      } catch (err) {
+        setStatus(esc(bankError(err)), true);
+        setBusy(false);
+      }
+    }
+
+    const leaveOk = () => saved || !results.length || confirm("Close without saving the AI's picture?");
+    dlg.addEventListener("cancel", (e) => { if (!leaveOk()) e.preventDefault(); });
+    dlg.addEventListener("close", () => dlg.remove());
+    dlg.addEventListener("click", (e) => {
+      const t = e.target;
+      const sug = t.closest("[data-sug]");
+      if (sug) {
+        const cur0 = ta.value.trim();
+        ta.value = cur0 ? `${cur0.replace(/[.,;]$/, "")}, ${sug.dataset.sug.toLowerCase()}` : sug.dataset.sug;
+        ta.focus();
+        return;
+      }
+      const pick = t.closest("[data-pick]");
+      if (pick) { cur = Number(pick.dataset.pick); view = "result"; answer = ""; draw(); return; }
+      const b = t.closest("[data-ai]");
+      if (!b || b.disabled) return;
+      const a = b.dataset.ai;
+      if (a === "close") { if (leaveOk()) dlg.close(); }
+      else if (a === "again" && last) run(last.prompt, last.src);
+      else if (a === "use") { view = "choose"; draw(); }
+      else if (a === "back") { view = "result"; draw(); }
+      else if (a === "replace") replace();
+      else if (a === "savenew") saveNew();
+    });
+    $d("form").addEventListener("submit", (e) => {
+      e.preventDefault();
+      const prompt = ta.value.trim();
+      if (prompt.length < 3) { setStatus("Say what you'd like the AI to do.", true); ta.focus(); return; }
+      const fromRes = (dlg.querySelector('input[name="ib-ai-from"]:checked') || {}).value === "res";
+      run(prompt, fromRes && results[cur] ? results[cur] : orig);
+    });
+    ta.addEventListener("keydown", (e) => {
+      if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) { e.preventDefault(); $d('[type="submit"]').click(); }
+    });
+
+    document.body.appendChild(dlg);
+    draw();
+    dlg.showModal();
+    ta.focus();
+    bankImage(m.id)
+      .then(async (src) => {
+        if (!dlg.isConnected) return;
+        $d('[data-role="orig"]').innerHTML = `<img src="${esc(src)}" alt="${esc(m.name)}" />`;
+        orig = await forAi(src);
+      })
+      .catch((err) => {
+        if (dlg.isConnected) $d('[data-role="orig"]').innerHTML = `<p class="ib-empty is-error">${esc(bankError(err))}</p>`;
+      });
   }
 
   async function formsUsing(items) {

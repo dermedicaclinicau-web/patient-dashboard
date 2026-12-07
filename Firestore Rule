@@ -203,9 +203,10 @@ service cloud.firestore {
 
     function validBankImage(d) {
       return d.keys().hasOnly(['name', 'folderId', 'size', 'mime', 'width', 'height', 'fullPath', 'thumbPath',
-                               'driveId', 'trashed', 'tags', 'createdAt', 'createdBy', 'createdByUid',
+                               'driveId', 'trashed', 'tags', 'versions', 'createdAt', 'createdBy', 'createdByUid',
                                'updatedAt', 'updatedBy', 'updatedByUid'])
         && d.get('tags', []) is list && d.get('tags', []).size() <= 20
+        && d.get('versions', []) is list && d.get('versions', []).size() <= 20
         && d.name is string && d.name.size() > 0 && d.name.size() <= 120
         && d.folderId is string && d.folderId.size() <= 40
         && d.mime in ['image/png', 'image/jpeg', 'image/webp', 'image/gif']
@@ -1004,8 +1005,8 @@ match /inv_count_drafts/{id} {
     match /image_bank/{imageId} {
       allow read: if isStaff();
       allow create, update: if can('forms.build') && validBankImage(request.resource.data)
-        && request.resource.data.fullPath == 'image_bank/' + imageId + '/full'
-        && request.resource.data.thumbPath == 'image_bank/' + imageId + '/thumb';
+        && request.resource.data.fullPath.matches('image_bank/' + imageId + '/full(-[0-9]{10,16})?')
+        && request.resource.data.thumbPath.matches('image_bank/' + imageId + '/thumb(-[0-9]{10,16})?');
       allow delete: if false;   // "deleted" pictures are hidden, never removed
     }
 

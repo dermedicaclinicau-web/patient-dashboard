@@ -424,7 +424,7 @@ export function bankImage(id) {
       await authReady();
       const meta = await findMeta(id);   // a failed lookup is retried, not sent to Google Drive
       if (meta && meta.fullPath) {
-        const key = `full:${meta.id}`; // pictures never change, so they can be kept
+        const key = `full:${meta.id}:${meta.fullPath}`; // a replaced picture has a new path, so the old one is never shown
         const saved = await idbGet(key);
         if (saved) return saved;
         const url = await storageDataUrl(meta.fullPath);
@@ -532,9 +532,10 @@ async function prepareImage(file) {
   return { blob, mime, name: base + EXT[mime], width, height, thumb: await makeThumb(img) };
 }
 
-export async function bankUpload(parentId, file, { driveId = "" } = {}) {
+export async function bankUpload(parentId, file, { driveId = "", tags = [] } = {}) {
   const p = await prepareImage(file);
   const me = await who();
+  const tagList = normTags(tags);
   const ref = doc(collection(db, IMAGES));
   const fullPath = `${IMAGES}/${ref.id}/full`;
   const thumbPath = `${IMAGES}/${ref.id}/thumb`;
@@ -543,17 +544,56 @@ export async function bankUpload(parentId, file, { driveId = "" } = {}) {
   await uploadBytes(sref(storage, thumbPath), p.thumb, { ...meta, contentType: p.thumb.type || "image/png" });
   await setDoc(ref, {
     name: p.name, folderId: parentId || "", size: p.blob.size, mime: p.mime, width: p.width, height: p.height,
-    fullPath, thumbPath, driveId, trashed: false,
+    fullPath, thumbPath, driveId, trashed: false, ...(tagList.length ? { tags: tagList } : {}),
     createdAt: serverTimestamp(), createdBy: me.name, createdByUid: me.uid,
     updatedAt: serverTimestamp(), updatedBy: me.name, updatedByUid: me.uid,
   });
   const image = {
     kind: "image", id: ref.id, name: p.name, folderId: parentId || "", mime: p.mime, size: p.blob.size,
-    width: p.width, height: p.height, fullPath, thumbPath, driveId, trashed: false, updated: Date.now(), tags: [],
+    width: p.width, height: p.height, fullPath, thumbPath, driveId, trashed: false, updated: Date.now(), tags: tagList,
   };
   if (all) all.images.set(ref.id, image);
   listCache.clear();
   return { ok: true, image };
+}
+
+// A new picture in place of an old one: the same id (so every form and email using it shows the new one), new files.
+// The old files stay in Storage, listed in versions.
+export async function bankReplace(id, file) {
+  const a = await loadAll();
+  const item = a.images.get(id) || (await findMeta(id));
+  if (!item || !item.fullPath) throw fail("NOT_FOUND");
+  const p = await prepareImage(file);
+  const me = await who();
+  const stamp = Date.now();
+  const fullPath = `${IMAGES}/${id}/full-${stamp}`;
+  const thumbPath = `${IMAGES}/${id}/thumb-${stamp}`;
+  const meta = { cacheControl: "private, max-age=31536000" };
+  await uploadBytes(sref(storage, fullPath), p.blob, { ...meta, contentType: p.mime });
+  await uploadBytes(sref(storage, thumbPath), p.thumb, { ...meta, contentType: p.thumb.type || "image/png" });
+  const snap = await getDoc(doc(db, IMAGES, id));
+  const old = snap.exists() ? snap.data() : {};
+  const versions = [...(Array.isArray(old.versions) ? old.versions : []), {
+    fullPath: old.fullPath || item.fullPath, thumbPath: old.thumbPath || item.thumbPath, mime: old.mime || item.mime,
+    width: old.width || 0, height: old.height || 0, replacedAt: new Date().toISOString(), replacedBy: me.name,
+  }].slice(-20);
+  const name = item.name.replace(/\.[A-Za-z0-9]{2,5}$/, "") + EXT[p.mime];
+  const changes = { name, fullPath, thumbPath, size: p.blob.size, mime: p.mime, width: p.width, height: p.height };
+  await updateDoc(doc(db, IMAGES, id), { ...changes, versions, updatedAt: serverTimestamp(), updatedBy: me.name, updatedByUid: me.uid });
+  Object.assign(item, changes, { updated: Date.now() });
+  imageCache.delete(id);
+  if (item.driveId) imageCache.delete(item.driveId);
+  listCache.clear();
+  return { ok: true, image: { ...changes, updated: item.updated } };
+}
+
+// Image Bank → Ask AI (Apps Script, ImageBankAi.gs). Resolves with { image: { mime, data } or null, text }.
+export async function bankAskAi({ prompt, mime, data, name }) {
+  const r = await callApi({ action: "imageAi", prompt, mime, data, name });
+  if (!r) throw new Error("No answer from the server. Try again.");
+  if (r.ok === false) throw fail(r.error || "SERVER_ERROR");
+  if (r.problem) throw new Error(r.problem);
+  return { image: r.image && r.image.data ? r.image : null, text: String(r.text || "") };
 }
 
 /* ---------- Moving the Google Drive Image Bank across ---------- */
