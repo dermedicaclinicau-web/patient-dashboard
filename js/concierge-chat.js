@@ -4,6 +4,7 @@
 import { auth } from "./firebase-config.js";
 import { callApi, fetchDayAppointments } from "./appointments.js";
 import { loadCheckRules } from "./treatment-check.js";
+import { clockToMin, minToText } from "./shift.js";
 import { escapeHtml as esc, toDateKey, parseDateKey, addDays } from "./utils.js";
 
 const MAX_DAYS = 92;          // days one lookup reads
@@ -12,7 +13,7 @@ const MAX_TURNS = 8;          // lookups for one question
 const KEEP_CHARS = 250000;    // the chat sent each time: older questions drop off past this
 const CANCELLED = /cancel|no.?show|\bdna\b|did not attend/i;
 const EXAMPLES = ["Who's having Wrinkle Relaxer today?", "What has Dr Teh got tomorrow?",
-  "When is Jane Smith next booked?", "How many peels are booked this week?"];
+  "Who's coming in tomorrow with a package they could use?", "Is Allie free after 3 pm on Friday?"];
 const SPARK = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3l1.9 5.8L20 10l-6.1 1.2L12 17l-1.9-5.8L4 10l6.1-1.2z"/><path d="M19 17l.7 2.1L22 20l-2.3.9L19 23l-.7-2.1L16 20l2.3-.9z"/></svg>';
 
 const norm = (s) => String(s || "").toLowerCase().replace(/&/g, " and ").replace(/[^a-z0-9]+/g, " ").trim();
@@ -120,8 +121,95 @@ async function findAppointments(inp = {}) {
   };
 }
 
+// Lookups only Apps Script can do (the packages sheet, everyone's work schedules)
+async function serverTool(tool, input) {
+  try {
+    const r = await callApi({ action: "concierge", op: "tool", tool, input });
+    return (r && r.result) || { error: "No answer from the server." };
+  } catch (err) {
+    console.warn(`Concierge ${tool} lookup failed:`, err);
+    return { error: err.code === "BAD_REQUEST" || err.code === "INVALID_PIN"
+      ? "The server hasn't been updated yet: deploy a new version in Apps Script." : "That lookup couldn't be done just now." };
+  }
+}
+
+// Packages, with the names of patients already seen in a lookup
+async function findPackages(inp = {}) {
+  const res = await serverTool("packages", inp);
+  if (res.error) return res;
+  const names = new Map();
+  refs.forEach((r) => { if (r.patientId) names.set(String(r.patientId).toLowerCase(), r.patientName); });
+  (res.packages || []).forEach((p) => { const n = names.get(String(p.patientId).toLowerCase()); if (n) p.patient = n; });
+  return res;
+}
+
+// A calendar column and a rostered person: their "Name in the appointment book", or the same name words ("Dr Teh" / "Dr Joanna Teh")
+const staffWords = (s) => words(s).filter((w) => w !== "dr");
+function staffIs(col, w) {
+  if (w.appointmentBookName) return norm(col) === norm(w.appointmentBookName);
+  const x = staffWords(col), y = staffWords(w.name);
+  return !!x.length && !!y.length && (x.every((v) => y.includes(v)) || y.every((v) => x.includes(v)));
+}
+// When a booking ends (minutes after midnight)
+function endMin(a) {
+  const m = /[-–]\s*(.+)$/.exec(String(a.timeRange || ""));
+  const e = m ? clockToMin(m[1]) : null;
+  const s = Number(a.sortMinutes);
+  return e !== null && e > s ? e : s + (Number(a.durationMin) || 30);
+}
+
+const hoursCache = new Map();   // dateKey -> { at, p }, kept 5 minutes
+function hoursOn(dk) {
+  const hit = hoursCache.get(dk);
+  if (hit && Date.now() - hit.at < 300000) return hit.p;
+  const p = serverTool("hours", { date: dk });
+  hoursCache.set(dk, { at: Date.now(), p });
+  p.then((r) => { if (r && r.error) hoursCache.delete(dk); });
+  return p;
+}
+
+async function freeTime(inp = {}) {
+  const dk = String(inp.date || "");
+  if (!parseDateKey(dk)) return { error: "date must be written YYYY-MM-DD." };
+  const min = Math.max(5, Math.min(240, Math.round(Number(inp.min_minutes) || 15)));
+  const [h, d] = await Promise.all([hoursOn(dk), readDay(dk)]);
+  if (h.error) return h;
+  const appts = (d.appointments || []).filter((a) => !CANCELLED.test(String(a.status || "")) && Number.isFinite(Number(a.sortMinutes)));
+  const now = new Date();
+  const from = dk === toDateKey() ? Math.ceil((now.getHours() * 60 + now.getMinutes() + 15) / 5) * 5 : 0;   // today: from now on
+  const people = (h.working || []).filter((w) => !inp.clinician || hasAll(`${w.name} ${w.appointmentBookName}`, inp.clinician));
+  const matched = new Set();
+  const working = people.map((w) => {
+    const mine = appts.filter((a) => staffIs(a.staff, w));
+    mine.forEach((a) => matched.add(a));
+    const busy = mine.map((a) => ({ s: Number(a.sortMinutes), e: endMin(a) })).sort((a, b) => a.s - b.s);
+    const free = [];
+    const gap = (s, e) => { if (e - s >= min) free.push({ from: minToText(s), to: minToText(e), minutes: e - s }); };
+    let t = Math.max(w.start, from);
+    busy.forEach((b) => { if (b.e <= t) return; gap(t, Math.min(b.s, w.end)); t = Math.max(t, b.e); });
+    gap(t, w.end);
+    return { clinician: w.name, calendarColumn: w.appointmentBookName || w.name, hours: `${minToText(w.start)} to ${minToText(w.end)}`,
+      does: w.does, bookings: mine.length, free };
+  });
+  // Columns with bookings but nobody rostered to match (rooms, or someone without a schedule)
+  const other = {};
+  if (!inp.clinician) {
+    appts.filter((a) => !matched.has(a)).forEach((a) => {
+      (other[a.staff] = other[a.staff] || []).push(`${a.time}${a.timeRange ? ` (${a.timeRange})` : ""}`);
+    });
+  }
+  return {
+    date: dk, day: dayLabel(dk), ...(h.closed ? { clinicClosed: true } : {}), ...(from ? { note: "Today: free time from now on." } : {}),
+    working, off: h.off || [], noWorkSchedule: h.noSchedule || [],
+    otherColumns: Object.entries(other).map(([column, bookings]) => ({ column, bookings })),
+    daySheetUploaded: stamp(d.lastUpdated),
+  };
+}
+
 async function runTool(name, input) {
   if (name === "find_appointments") return findAppointments(input);
+  if (name === "find_packages") return findPackages(input);
+  if (name === "free_time") return freeTime(input);
   return { error: `There's no lookup called ${name}.` };
 }
 
@@ -143,10 +231,12 @@ function trim() {
 
 function statusOf(uses) {
   const u = uses[0];
+  const i = (u && u.input) || {};
   if (u && u.name === "find_appointments") {
-    const i = u.input || {};
     return `Looking up bookings, ${i.to && i.to !== i.from ? `${dayLabel(i.from)} to ${dayLabel(i.to)}` : dayLabel(i.from)}…`;
   }
+  if (u && u.name === "find_packages") return "Checking their packages…";
+  if (u && u.name === "free_time") return `Checking who's free, ${dayLabel(i.date)}…`;
   return "Looking it up…";
 }
 function setStatus(t) {
