@@ -708,6 +708,7 @@ export async function mountFormFill(container, param, { staff, embedded = null }
           <div class="ff-bar-title">
             <strong>${editing ? "Editing: " : ""}${esc(ver.name)}</strong>
             <span><b class="ff-bar-pt">${esc(patient.name)}</b> · ${esc(categoryLabel(tpl.category))} · Version ${ver.version}${editing ? ` · saved ${esc(niceDate(sub.recordDate))}` : ""}</span>
+            ${editing ? "" : '<div class="ff-appt" data-role="appt" hidden></div>'}
             ${showAlerts ? '<button type="button" class="ff-allergy" data-role="allergy-chip" hidden></button>' : ""}
           </div>
           <span class="ff-progress" data-role="progress" hidden></span>
@@ -1331,6 +1332,38 @@ export async function mountFormFill(container, param, { staff, embedded = null }
   const apptFields = editing ? [] : fields.filter(apptFillOn);
   const CANCELLED = /cancel|no.?show|\bdna\b|did not attend/i;
   const nameKeyOf = (s) => String(s || "").toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
+
+  // This patient's appointments today (not cancelled): read once, shared by the bar and the answers below
+  let todayJob = null;
+  function todayAppts() {
+    if (!todayJob) {
+      const ids = new Set([patient.id, ...patientIds(patient)].filter(Boolean).map(String));
+      const me = nameKeyOf(patient.name);
+      todayJob = fetchDayAppointments(todayIso())
+        .then((day) => (day.appointments || []).filter((a) => !CANCELLED.test(String(a.status || ""))
+          && (a.patientId ? ids.has(String(a.patientId)) : !!me && nameKeyOf(a.patientName) === me)))
+        .catch((err) => { todayJob = null; throw err; });   // a failed read can be tried again
+    }
+    return todayJob;
+  }
+
+  // The bar at the top: today's booking, so staff can see what the patient is in for
+  const apptEl = root.querySelector('[data-role="appt"]');
+  if (apptEl) {
+    todayAppts()
+      .then((list) => {
+        if (!root.isConnected || !list.length) return;
+        apptEl.innerHTML = `<span class="ff-appt-k">Today</span>${list.map((a) => {
+          const svc = (a.services || []).filter(Boolean).join(", ") || "Appointment";
+          const who = a.staff && !/^unassigned$/i.test(a.staff) ? String(a.staff) : "";
+          const tip = [a.time, svc, who && `with ${who}`].filter(Boolean).join(" · ");
+          return `<span class="ff-appt-i" title="${esc(tip)}">${a.time ? `<b>${esc(a.time)}</b>` : ""}<span>${esc(svc)}</span>${
+            who ? `<small>${esc(who)}</small>` : ""}</span>`;
+        }).join("")}`;
+        apptEl.hidden = false;
+      })
+      .catch((err) => console.warn("Today's appointment not shown:", err));
+  }
   function apptNote(w, html, warn = false) {
     const old = w.querySelector(".ff-apptnote");
     if (old) old.remove();
@@ -1339,9 +1372,9 @@ export async function mountFormFill(container, param, { staff, embedded = null }
   async function applyApptFill() {
     if (!apptFields.length || !root.isConnected) return;
     if (recordDateNow() !== todayIso()) return;   // backdated: today's booking isn't this record's
-    let day;
+    let mine;
     try {
-      day = await fetchDayAppointments(todayIso());
+      mine = await todayAppts();
     } catch (err) {
       console.warn("Today's appointments not loaded:", err);
       apptFields.forEach((f) => {
@@ -1351,10 +1384,6 @@ export async function mountFormFill(container, param, { staff, embedded = null }
       return;
     }
     if (!root.isConnected) return;
-    const ids = new Set([patient.id, ...patientIds(patient)].filter(Boolean).map(String));
-    const me = nameKeyOf(patient.name);
-    const mine = (day.appointments || []).filter((a) => !CANCELLED.test(String(a.status || ""))
-      && (a.patientId ? ids.has(String(a.patientId)) : !!me && nameKeyOf(a.patientName) === me));
     const services = mine.flatMap((a) => (a.services || []).map((s) => ({
       service: s,
       label: [s, a.time, a.staff && !/^unassigned$/i.test(a.staff) ? `with ${a.staff}` : ""].filter(Boolean).join(" · "),
