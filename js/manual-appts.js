@@ -180,7 +180,8 @@ function applyChanges(rows, changes, upAt) {
 }
 
 // The Day Sheet's appointments (with any portal changes), plus the portal bookings it doesn't have yet.
-// A booking is hidden once the Day Sheet has the same patient that day with the same clinician, or within an hour of it.
+// A booking is hidden once a Day Sheet uploaded after it was made has the same patient that day with the same clinician,
+// or within an hour of it.
 export function mergeDay(sheet, manual, sheetUpdatedAt) {
   const upAt = Date.parse(sheetUpdatedAt || "") || 0;
   const all = manual || [];
@@ -188,10 +189,13 @@ export function mergeDay(sheet, manual, sheetUpdatedAt) {
   const live = list.filter((a) => !CANCELLED.test(String(a.status || "")));
   const extra = [];
   all.filter((m) => m.kind !== "change").forEach((m) => {
-    const inSheet = live.some((a) => samePatient(a, m)
+    const made = m.createdAt ? m.createdAt.getTime() : 0;
+    // Only a Day Sheet uploaded after the booking was made can have it. Until then it always shows,
+    // even when the patient already has another booking that day.
+    const sheetNewer = !!upAt && (!made || upAt > made + 60000);
+    const inSheet = sheetNewer && live.some((a) => samePatient(a, m)
       && (sameStaff(a.staff, m.staff) || Math.abs((Number(a.sortMinutes) || 0) - m.sortMinutes) <= 60));
     if (inSheet) return;
-    const made = m.createdAt ? m.createdAt.getTime() : 0;
     extra.push({
       staff: m.staff, patientName: m.patientName, patientId: m.patientId || "",
       time: m.time, timeRange: m.timeRange, sortMinutes: m.sortMinutes, services: m.services || [],
