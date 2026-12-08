@@ -17633,3 +17633,41 @@ button.ph-tile:hover { border-color: #93c5fd; box-shadow: 0 4px 14px rgba(15, 23
   .tp-record-body { padding: .6rem; }
   .concern-head { padding: .75rem .8rem; }
 }
+
+/* ---------- Notes: Treatment plan table (same layout as the patient's Consultation plans) ---------- */
+.pe-ctx-wrap { container-type: inline-size; margin-top: .5rem; }
+.pe-ctx { width: 100%; border-collapse: collapse; table-layout: fixed; font-size: .88rem; }
+.pe-ctx .c-area { width: 16%; }
+.pe-ctx .c-tx { width: 22%; }
+.pe-ctx .c-freq { width: 20%; }
+.pe-ctx .c-quote { width: 21%; }
+.pe-ctx .c-note { width: 21%; }
+.pe-ctx th { padding: .5rem .7rem; border-bottom: 1px solid color-mix(in srgb, var(--c, #16a34a) 16%, #e2e8f0); text-align: left;
+  font-size: .68rem; font-weight: 700; letter-spacing: .06em; text-transform: uppercase; white-space: nowrap; overflow: hidden;
+  text-overflow: ellipsis; color: color-mix(in srgb, var(--c, #16a34a) 55%, #64748b); }
+.pe-ctx th svg { width: 12px; height: 12px; margin-right: .3rem; vertical-align: -1px; }
+.pe-ctx td { padding: .5rem .7rem; border-top: 1px solid #f1f5f9; vertical-align: top; line-height: 1.5; overflow-wrap: anywhere; }
+.pe-ctx tbody tr:first-child td { border-top: 0; }
+.pe-ctx td.pe-ctx-area { background: var(--cb, #f0fdf4); color: color-mix(in srgb, var(--c, #16a34a) 75%, #0f172a); font-weight: 600; }
+.pe-ctx td.pe-ctx-area.is-repeat { border-top-color: transparent; }
+.pe-ctx td.pe-ctx-area.is-repeat .pe-field { opacity: .45; }
+.pe-ctx td.pe-ctx-area.is-repeat .pe-field:hover, .pe-ctx td.pe-ctx-area.is-repeat .pe-field:focus { opacity: 1; }
+.pe-ctx .pe-ctx-area .pe-ph.is-inherit { color: inherit; font-style: normal; }
+.pe-ctx td.pe-ctx-tx { font-weight: 500; }
+.pe-ctx .pe-freq { max-width: 100%; }
+.pe-ctx textarea.pe-input { width: 100%; box-sizing: border-box; }
+.pe-ctx-add { padding: .45rem .7rem; }
+.pe-ctx-wrap + .pe-ctx-add { border-top: 1px solid #f1f5f9; }
+
+/* Narrow (the docked notes panel, phones, iPad portrait): each treatment stacks, its area on top */
+@container (max-width: 640px) {
+  .pe-ctx, .pe-ctx tbody, .pe-ctx tr, .pe-ctx td { display: block; width: auto; }
+  .pe-ctx colgroup, .pe-ctx thead { display: none; }
+  .pe-ctx tr { padding-bottom: .4rem; border-top: 1px solid #e2e8f0; }
+  .pe-ctx tbody tr:first-child { border-top: 0; }
+  .pe-ctx td { padding: .2rem .8rem; border: 0; }
+  .pe-ctx td.pe-ctx-area { margin-bottom: .2rem; padding: .45rem .8rem; }
+  .pe-ctx td.pe-ctx-area.is-repeat .pe-field { opacity: .7; }
+  .pe-ctx td[data-lbl]:not(.pe-ctx-area):not(.pe-ctx-tx)::before { content: attr(data-lbl); display: block; font-size: .66rem;
+    font-weight: 700; letter-spacing: .05em; text-transform: uppercase; color: color-mix(in srgb, var(--c, #16a34a) 55%, #64748b); }
+}

@@ -5,7 +5,7 @@ import { SECTIONS, parseSoap, assembleSoap, transcriptHtml, cleanPlaceholders, t
 import {
   readSidecar, buildSidecar, planFromSidecar, planToSidecarPlan, planToText, priorCategories,
   planCardHtml, planFieldHtml, getPlanValue, setPlanValue, refFrom, catKey, planFromText,
-  schedulesOf, setSchedule, treatmentLines,
+  schedulesOf, setSchedule, treatmentLines, areaRepeats,
 } from "./plan-editor.js";
 import { freqHtml, mountFreq, countOf } from "./plan-frequency.js";
 import { fetchTranscriptRecords, parseRecordDate } from "./transcripts.js";
@@ -967,6 +967,8 @@ function commitPlanEdit(ta) {
   const tpl = document.createElement("template");
   tpl.innerHTML = planFieldHtml(current.plan, ref).trim();   // as it's saved (e.g. "$198", not "Name - $198")
   if (ta.isConnected) ta.replaceWith(tpl.content.firstElementChild);
+  // A treatment's area changed: the concern's other area cells may now read differently
+  if (ref.pf === "row_area" && ref.ci !== undefined && after !== before) refreshAreaCells(ref.ci);
   // The concern's area shows on each treatment without its own: update those cells
   if (ref.pf === "area" && ref.ci !== undefined && after !== before) {
     panel.querySelectorAll(`.pe-field[data-pf="row_area"][data-ci="${ref.ci}"]`).forEach((el) => {
@@ -975,6 +977,24 @@ function commitPlanEdit(ta) {
       el.replaceWith(t.content.firstElementChild);
     });
   }
+}
+
+// The area cells of one concern, drawn again after a treatment's area changed (and which ones repeat the row above).
+// Updated in place rather than replaced, so a click that moved straight to another area cell still opens it.
+function refreshAreaCells(ci) {
+  const c = current && current.plan && current.plan.concerns[Number(ci)];
+  if (!c) return;
+  const repeat = areaRepeats(c);
+  panel.querySelectorAll(`td.pe-ctx-area[data-ci="${ci}"]`).forEach((td) => {
+    td.classList.toggle("is-repeat", !!repeat[Number(td.dataset.si)]);
+    const el = td.querySelector(".pe-field");
+    if (!el) return;   // being edited
+    const t = document.createElement("template");
+    t.innerHTML = planFieldHtml(current.plan, refFrom(el)).trim();
+    const fresh = t.content.firstElementChild;
+    el.innerHTML = fresh.innerHTML;
+    el.dataset.ph = fresh.dataset.ph;
+  });
 }
 
 async function planAction(btn) {

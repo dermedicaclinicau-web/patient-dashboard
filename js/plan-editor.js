@@ -104,6 +104,24 @@ export function rowAreas(c) {
   return treatmentLines(c).map((_, i) => str(own[i]).slice(0, 200));
 }
 const sameArea = (a, b) => str(a).toLowerCase().replace(/\s+/g, " ") === str(b).toLowerCase().replace(/\s+/g, " ");
+
+// Each row: is its area the same as the row above? (shown faintly, so same-area rows read as one group)
+export function areaRepeats(c) {
+  const eff = rowAreas(c).map((a) => a || str(c.area));
+  return eff.map((a, i) => i > 0 && !!a && sameArea(a, eff[i - 1]));
+}
+
+// The concern's area follows its treatments' areas ("Abdomen, Flanks"). A treatment on exactly that area stores none of
+// its own. Left alone while any treatment has no area at all, so nothing gets an area nobody gave it.
+function syncConcernArea(c) {
+  if (!treatmentLines(c).length) return;
+  const eff = rowAreas(c).map((a) => a || str(c.area));
+  if (eff.some((a) => !a)) return;
+  const list = [];
+  eff.forEach((a) => a.split(/\s*,\s*/).forEach((p) => { if (p && !list.some((x) => sameArea(x, p))) list.push(p); }));
+  c.area = list.join(", ");
+  c.areas = eff.map((a) => (sameArea(a, c.area) ? "" : a));
+}
 const cleanSched = (s = {}) => ({
   pattern: PATTERNS.includes(str(s.pattern)) ? str(s.pattern) : "unknown",
   sessions: whole(s.sessions),
@@ -244,6 +262,7 @@ function removeRow(c, i) {
   }
   const first = schedulesOf(c)[0];
   if (first) Object.assign(c, { pattern: first.pattern, sessions: first.sessions, interval_weeks: first.interval_weeks, interval_unit: first.interval_unit });
+  syncConcernArea(c);
 }
 
 function setRowValue(c, pf, i, value) {
@@ -276,6 +295,7 @@ function setRowValue(c, pf, i, value) {
     const a = v.replace(/\s*\n+\s*/g, " ").slice(0, 200);
     areas[i] = a && !sameArea(a, c.area) ? a : "";
     c.areas = areas;
+    syncConcernArea(c);
     return;
   }
   if (pf === "row_quote") {
@@ -287,32 +307,33 @@ function setRowValue(c, pf, i, value) {
   setSchedule(c, i, { ...schedulesOf(c)[i], note: v.replace(/\s*\n+\s*/g, " ") });   // row_note: the treatment's comment
 }
 
-// Treatment | Area | Frequency | Quote | Comment, one row each (stacked as small cards when the card is narrow)
+// Area | Treatment | Frequency | Quote | Comment, one row per treatment: the same layout as the patient's Consultation plans.
+// Rows stay in the order they were added; an area the same as the row above shows faintly (nothing moves while editing).
 function txTableHtml(c, ci) {
   const names = treatmentLines(c);
   const sch = schedulesOf(c);
   const quotes = quoteRows(c);
   const areas = rowAreas(c);
+  const repeat = areaRepeats(c);
   const rows = names.map((name, k) => {
     const s = sch[k] || {};
     const label = [schedLabel(s), afterText(s.after_n, s.after_unit, s.after_service), startText(s.start_month)].filter(Boolean).join(" · ");
-    return `<div class="pe-tx-row">
-      <div class="pe-tx-c" data-lbl="Treatment">${fieldHtml({ pf: "row_treatment", ci, si: k }, name)}</div>
-      <div class="pe-tx-c is-area" data-lbl="Area">${fieldHtml({ pf: "row_area", ci, si: k }, areas[k], c.area)}</div>
-      <div class="pe-tx-c" data-lbl="Frequency"><button type="button" class="pe-freq${label ? "" : " is-empty"}" data-pe="freq" data-ci="${ci}" data-si="${k}" title="Set how often">
-        <span class="pe-freq-v">${label ? escapeHtml(label) : "Set how often"}</span></button></div>
-      <div class="pe-tx-c" data-lbl="Quote">${fieldHtml({ pf: "row_quote", ci, si: k }, quoteShown(quotes[k] || "", name))}</div>
-      <div class="pe-tx-c is-note" data-lbl="Comment">${fieldHtml({ pf: "row_note", ci, si: k }, s.note)}</div>
-    </div>`;
+    return `<tr>
+      <td class="pe-ctx-area${repeat[k] ? " is-repeat" : ""}" data-ci="${ci}" data-si="${k}" data-lbl="Area">${fieldHtml({ pf: "row_area", ci, si: k }, areas[k], c.area)}</td>
+      <td class="pe-ctx-tx" data-lbl="Treatment">${fieldHtml({ pf: "row_treatment", ci, si: k }, name)}</td>
+      <td data-lbl="Frequency"><button type="button" class="pe-freq${label ? "" : " is-empty"}" data-pe="freq" data-ci="${ci}" data-si="${k}" title="Set how often">
+        <span class="pe-freq-v">${label ? escapeHtml(label) : "Set how often"}</span></button></td>
+      <td data-lbl="Quote">${fieldHtml({ pf: "row_quote", ci, si: k }, quoteShown(quotes[k] || "", name))}</td>
+      <td class="pe-ctx-note" data-lbl="Comment">${fieldHtml({ pf: "row_note", ci, si: k }, s.note)}</td>
+    </tr>`;
   }).join("");
-  return `<div class="pe-tx">
-    ${names.length ? `<div class="pe-tx-head" aria-hidden="true"><span>${I.syringe}Treatment</span><span>${I.pin}Area</span>
-      <span>${I.repeat}Frequency</span><span>${I.tag}Quote</span><span>${I.chat}Comment</span></div>` : ""}
-    ${rows}
-    <div class="pe-tx-row is-add">${fieldHtml({ pf: "row_treatment", ci, si: names.length }, "")}</div>
-  </div>`;
+  return `${names.length ? `<div class="pe-ctx-wrap"><table class="pe-ctx">
+      <colgroup><col class="c-area"><col class="c-tx"><col class="c-freq"><col class="c-quote"><col class="c-note"></colgroup>
+      <thead><tr><th>${I.pin}Area</th><th>${I.syringe}Treatment</th><th>${I.repeat}Frequency</th><th>${I.tag}Quote</th><th>${I.chat}Comment</th></tr></thead>
+      <tbody>${rows}</tbody>
+    </table></div>` : ""}
+    <div class="pe-ctx-add">${fieldHtml({ pf: "row_treatment", ci, si: names.length }, "")}</div>`;
 }
-
 
 function freqRowHtml(c, ci) {
   const names = treatmentLines(c);
@@ -561,7 +582,7 @@ export function fieldHtml(ref, value, inherit = "") {
   const inner = v
     ? (meta.view ? meta.view(v) : linesHtml(v))
     : from
-      ? `<span class="pe-ph is-inherit" title="Same as the concern's area. Click to give this treatment its own.">${escapeHtml(from)}</span>`
+      ? `<span class="pe-ph is-inherit" title="Click to change this treatment's area">${escapeHtml(from)}</span>`
       : `<span class="pe-ph">${escapeHtml(meta.ph || "Add…")}</span>`;
   return `<div class="pe-field ${meta.cls || ""}" ${attrs} tabindex="0" role="button" title="Click to edit">${inner}</div>`;
 }
@@ -598,7 +619,7 @@ function concernHtml(c, i, priorCats, showBadges) {
         </select>
         <span class="pe-c-tags">
           ${badge}
-          <span class="pe-chip">${I.pin}${fieldHtml({ pf: "area", ci: i }, c.area)}</span>
+          ${treatmentLines(c).length ? "" : `<span class="pe-chip">${I.pin}${fieldHtml({ pf: "area", ci: i }, c.area)}</span>`}
           <button type="button" class="pe-x" data-pe="remove-concern" data-ci="${i}" title="Remove this concern" aria-label="Remove concern ${letter}">${I.x}</button>
         </span>
       </div>
