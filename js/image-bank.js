@@ -370,7 +370,7 @@ function groupDialog({ items, ticked, front }) {
 
 // mode "manage": click an image to view it. mode "pick": click an image to choose it (onPick).
 // canEdit: upload, folders, rename, move, tags and delete.
-function createBank(host, { mode = "manage", canEdit = false, onPick = null } = {}) {
+function createBank(host, { mode = "manage", canEdit = false, onPick = null, start = "" } = {}) {
   const picking = mode === "pick";
   const selectable = canEdit && !picking;   // ticking several pictures
   const dragOk = canEdit;
@@ -2034,32 +2034,68 @@ function createBank(host, { mode = "manage", canEdit = false, onPick = null } = 
     });
   }
 
-  open("");
+  open(start || "");
   refreshTags();
   return { reload: () => { open(state.folderId); refreshTags(); } };
 }
 
 /* ===================== The Image Bank page ===================== */
 
+// Sidebar shortcuts into the Image Bank: #/image-bank/<shortcut>, or #/image-bank/<folder id>.
+// match: the start of the folder's name (capitals, spaces and punctuation don't matter)
+const SHORTCUTS = {
+  "patient-photos": {
+    title: "Patient Photos", match: "BEFORE and AFTER Photos",
+    blurb: "Before and after photos, kept in the Image Bank. Check the consent forms in Timely and Team App before using a photo.",
+  },
+};
+const folderKey = (s) => String(s || "").toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
+
+// Which folder to open first: { id, shortcut, missing }
+async function startFolder() {
+  const key = decodeURIComponent((String(location.hash || "").replace(/^#\/image-bank\/?/, "").split(/[/?]/)[0]) || "");
+  if (!key) return { id: "", shortcut: null, missing: false };
+  const sc = SHORTCUTS[key] || null;
+  try {
+    const tree = await bankFolders();   // every folder, top level first
+    if (sc) {
+      const want = folderKey(sc.match);
+      const hit = tree.filter((f) => folderKey(f.name).startsWith(want)).sort((a, b) => a.depth - b.depth)[0];
+      return { id: hit ? hit.id : "", shortcut: sc, missing: !hit };
+    }
+    const ok = tree.some((f) => f.id === key);
+    return { id: ok ? key : "", shortcut: null, missing: !ok };
+  } catch (err) {
+    console.warn("Image Bank: start folder not found:", err);
+    return { id: "", shortcut: sc, missing: true };
+  }
+}
+
 export async function mountImageBank(container, { isAdmin = false } = {}) {
-  const canEdit = isAdmin || (await bankCanEdit());
+  const [editOk, start] = await Promise.all([isAdmin ? true : bankCanEdit(), startFolder()]);
+  const canEdit = isAdmin || editOk;
+  const sc = start.shortcut;
   const root = document.createElement("section");
   root.className = "page wide";
   root.innerHTML = `
-    <a class="back-link" href="#/forms">← Form Builder</a>
+    ${sc ? '<a class="back-link" href="#/image-bank">← Image Bank</a>' : '<a class="back-link" href="#/forms">← Form Builder</a>'}
     <div class="fb-head">
       <div>
-        <h2>Image Bank</h2>
-        <p class="muted">Diagrams and model pictures for your forms and emails, stored securely in the portal.${
+        <h2>${sc ? esc(sc.title) : "Image Bank"}</h2>
+        <p class="muted">${sc ? esc(sc.blurb) : `Diagrams and model pictures for your forms and emails, stored securely in the portal.${
           canEdit ? " Drag images onto the page to upload them, and drag pictures onto folders to move them."
-            : " Only Admins and staff who build forms can add or change images."}</p>
+            : " Only Admins and staff who build forms can add or change images."}`}</p>
       </div>
     </div>
     <div data-role="move"></div>
     <div data-role="bank"></div>`;
   container.replaceChildren(root);
-  const bank = createBank(root.querySelector('[data-role="bank"]'), { mode: "manage", canEdit });
-  if (isAdmin) setupMove(root.querySelector('[data-role="move"]'), bank);
+  const bank = createBank(root.querySelector('[data-role="bank"]'), { mode: "manage", canEdit, start: start.id });
+  if (start.missing) {
+    showToast(sc ? `The ${sc.title} folder couldn't be found. It may have been renamed, so the whole Image Bank is showing.`
+      : "That folder couldn't be found, so the whole Image Bank is showing.");
+  }
+  if (isAdmin && !sc) setupMove(root.querySelector('[data-role="move"]'), bank);
 }
 
 // Admins: move pictures from the Google Drive Image Bank (safe to run again)
