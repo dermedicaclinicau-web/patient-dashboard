@@ -226,6 +226,73 @@ async function formPdf({ sub, ver, letterhead, blank = false }) {
   };
 }
 export const formPrintJob = formPdf;
+
+/* ---------- "Fit on one A4 page": how long a form is (Form Builder page note) ---------- */
+
+const FIT_PAGE_W = 703;    // A4 minus 12 mm margins, at 96 dpi (the same width the PDF is drawn at)
+const FIT_PAGE_H = 1032;   // one page's height at that width
+
+// Measures the blank version of a form, laid out exactly as the PDF is.
+// Resolves with { pages, scale, fits, shrinks }.
+export async function measureFormPages({ ver, letterhead }) {
+  const images = await preloadImages(ver.fields, {});
+  const sub = { answers: {}, signatures: {}, templateName: ver.name || "", patientName: "",
+    recordDate: "", version: ver.version || 0, createdBy: "" };
+  const doc = buildFormDocument({ sub, ver, letterhead, images, blank: true });
+  const host = document.createElement("div");
+  host.setAttribute("aria-hidden", "true");
+  host.style.cssText = `position:fixed;left:-10000px;top:0;width:${FIT_PAGE_W}px;visibility:hidden;pointer-events:none;`;
+  host.innerHTML = `<style>${doc.css}</style><div class="${doc.docClass || "pdfdoc"}">${doc.inner}</div>`;
+  document.body.appendChild(host);
+  try {
+    await waitForImages(host);
+    const h = host.lastElementChild.getBoundingClientRect().height || 0;
+    const pages = h / FIT_PAGE_H;
+    const scale = h ? Math.min(1, FIT_PAGE_H / h) : 1;
+    return { pages, scale, fits: scale === 1, shrinks: scale >= FIT_MIN };
+  } finally {
+    host.remove();
+  }
+}
+
+// The words for the note beside Draft / Live
+export function fitLabel(m, fitOn) {
+  if (!m) return "";
+  const n = Math.max(1, Math.round(m.pages * 10) / 10);
+  if (!fitOn) return n <= 1 ? "1 page" : `About ${n} pages`;
+  if (m.fits) return "Fits on 1 page";
+  if (m.shrinks) return `Fits on 1 page (at ${Math.floor(m.scale * 100)}%)`;
+  return `About ${n} pages, even at the smallest size`;
+}
+
+/* ---------- Print here: prints the same PDF as Download and Send to printer ---------- */
+
+export async function printFormHere({ sub, ver, letterhead }) {
+  const p = await formPdf({ sub, ver, letterhead });
+  // iPad and iPhone can't print a hidden PDF: show it, and print from the window (Open in new tab → Share → Print)
+  const ios = /iPad|iPhone|iPod/.test(navigator.userAgent) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
+  if (ios) return previewPdf(p);
+  let blob;
+  try { blob = await p.blob(); }
+  catch (err) { console.warn("Print here: PDF failed, showing the preview instead:", err); return previewPdf(p); }
+  const url = URL.createObjectURL(blob);
+  const frame = document.createElement("iframe");
+  frame.setAttribute("aria-hidden", "true");
+  frame.style.cssText = "position:fixed;right:0;bottom:0;width:0;height:0;border:0;";
+  await new Promise((resolve) => {
+    const done = setTimeout(resolve, 8000);
+    // The PDF goes in before the frame joins the page, so the only "loaded" is the PDF (Firefox also reports an empty frame)
+    frame.addEventListener("load", () => setTimeout(() => {
+      try { frame.contentWindow.focus(); frame.contentWindow.print(); }
+      catch (err) { console.warn("Print here: the browser wouldn't print, showing the preview instead:", err); previewPdf(p); }
+      clearTimeout(done);
+      resolve();
+    }, 300), { once: true });
+    frame.src = url;
+    document.body.appendChild(frame);
+  });
+  setTimeout(() => { frame.remove(); URL.revokeObjectURL(url); }, 60000);
+}
 // What gets sent to Apps Script: the finished PDF, or (if the browser couldn't
 // make one) the document, which the server then turns into a PDF itself
 export async function pdfPayload(p) {

@@ -105,6 +105,7 @@ export function formSnapshot({ name, fields, settings }) {
       titleAlign: settings && ["left", "center", "right"].includes(settings.titleAlign) ? settings.titleAlign : "left",
       titleSize: settings && ["small", "medium", "large"].includes(settings.titleSize) ? settings.titleSize : "medium",
       showMeta: !(settings && settings.showMeta === false),
+      fitPage: !!(settings && settings.fitPage === true),   // Form settings → Fit on one A4 page
       blocks: cleanBlockLinks(settings && settings.blocks),
     },
   };

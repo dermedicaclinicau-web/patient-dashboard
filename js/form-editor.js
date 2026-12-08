@@ -13,7 +13,7 @@ import {
 } from "./form-fields.js";
 import { evaluateCalcs, formatCalc, calcRefs } from "./form-calc.js";
 import { DEFAULT_LETTERHEAD, letterheadHtml, openLetterheadDialog } from "./form-letterhead.js";
-import { openPrinterDialog } from "./form-delivery.js";
+import { openPrinterDialog, measureFormPages, fitLabel } from "./form-delivery.js";
 import { conditionSettingsHtml, applyConditionInput, applyConditionClick, conditionSummary, conditionProblem } from "./form-conditions.js";
 import { applyVisibility, fieldTagValues } from "./form-fill.js";
 import { CATEGORIES, categorize, OTHER_CATEGORY, loadGroups } from "./records.js";
@@ -168,6 +168,7 @@ export async function mountFormEditor(container, { templateId, staff }) {
           <span data-role="cat">${esc(categoryLabel(tpl.category))}</span>
           <span data-role="grp"></span>
           <span class="fb-pill" data-role="pill"></span>
+          <span class="fe-pages" data-role="pages" hidden></span>
           <span class="fe-state" data-role="state">All changes saved</span>
         </div>
       </div>
@@ -707,8 +708,39 @@ export async function mountFormEditor(container, { templateId, staff }) {
     fullTimer = setTimeout(() => { if (root.isConnected) renderStage(); }, 400);   // other questions that use this one catch up
   }
 
+  /* ---------- How many pages it prints on (the note beside Draft / Live) ---------- */
+  // Measured a second after the last change, on the blank version, laid out exactly as the PDF is
+  let pagesTimer = 0, pagesRun = 0, fitText = "";
+  function schedulePages() {
+    clearTimeout(pagesTimer);
+    pagesTimer = setTimeout(async () => {
+      if (!root.isConnected) return;
+      const run = ++pagesRun;
+      try {
+        const m = await measureFormPages({ ver: { name, version, fields, settings }, letterhead });
+        if (run !== pagesRun || !root.isConnected) return;   // a newer change is being measured
+        const on = !!settings.fitPage;
+        fitText = fitLabel(m, on);
+        const el = $('[data-role="pages"]');
+        if (el) {
+          el.textContent = fitText;
+          el.className = `fe-pages${on ? (m.shrinks ? " is-ok" : " is-warn") : ""}`;
+          el.title = on && !m.shrinks
+            ? "Too long for one page, even shrunk to 85%, so it prints on two. Shorten it, or put some questions side by side."
+            : "How many A4 pages the blank form prints on. A filled-in copy can be a little longer or shorter.";
+          el.hidden = !fitText;
+        }
+        const note = insp.querySelector('[data-role="fitnote"]');
+        if (note) note.textContent = fitText ? `This form now: ${fitText}.` : "";
+      } catch (err) {
+        console.warn("Couldn't measure the pages:", err);
+      }
+    }, 1000);
+  }
+
   function renderStage() {
     clearTimeout(fullTimer);
+    schedulePages();
     for (const id of [...picked]) if (!fields.some((f) => f.id === id)) picked.delete(id);   // removed, or undone
     blockIdx = blockIndex();
     const build = mode === "build";
@@ -925,6 +957,13 @@ export async function mountFormEditor(container, { templateId, staff }) {
         <label class="fe-check"><input type="checkbox" data-s="showMeta"${settings.showMeta !== false ? " checked" : ""} /> Show the patient's name and date under the title on saved forms and PDFs</label>
       </div>
       <label class="fe-check"><input type="checkbox" data-s="showLetterhead"${settings.showLetterhead !== false ? " checked" : ""} /> Show the letterhead at the top</label>
+      <div class="fe-insp-field">
+        <span class="fe-insp-label">Printing</span>
+        <label class="fe-check"><input type="checkbox" data-s="fitPage"${settings.fitPage ? " checked" : ""} /> Fit on one A4 page</label>
+        <small class="fe-note">The PDF and printouts use tighter spacing, then shrink evenly (no smaller than 85%) to fit one sheet.
+          A form longer than that still prints on two pages. Publish to apply it.</small>
+        <small class="fe-note" data-role="fitnote">${fitText ? `This form now: ${esc(fitText)}.` : ""}</small>
+      </div>
       <div class="fe-insp-field">
         <span class="fe-insp-label">Letterhead</span>
         <button type="button" class="lh-btn" data-act="edit-lh">Edit letterhead and logo</button>
@@ -2429,6 +2468,7 @@ export async function mountFormEditor(container, { templateId, staff }) {
 
   nameInput.addEventListener("input", () => {
     name = nameInput.value;
+    schedulePages();
     const title = stage.querySelector(".fe-title");
     if (title) title.textContent = name || "Untitled form";
     changed("name");

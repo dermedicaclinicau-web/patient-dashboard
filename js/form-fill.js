@@ -16,7 +16,7 @@ import { saveSubmission, getSubmission, listSubmissionsForPatient } from "./form
 import { confirmDialog } from "./dialog.js";
 import { showToast, formatDobLong, formatMobile } from "./utils.js";
 import { refreshPrinterStatus } from "./printer-status.js";
-import { queueDelivery, takeDelivery, openEmailComposer, sendToPrinter, deliveriesHtml, deliveryError, downloadFormPdf } from "./form-delivery.js";
+import { queueDelivery, takeDelivery, openEmailComposer, sendToPrinter, deliveriesHtml, deliveryError, downloadFormPdf, printFormHere } from "./form-delivery.js";
 import { conditionPasses, visibleIds } from "./form-conditions.js";
 import { formGroup } from "./form-templates.js";
 import { highlightRecord, openDeleteRecordDialog } from "./records-view.js";
@@ -2370,10 +2370,29 @@ export async function mountFormRecord(container, submissionId, { staff } = {}) {
     }
   };
 
+  // Print here: the same PDF as Download and Send to printer (so "Fit on one A4 page" applies here too)
+  const printBtn = root.querySelector('[data-act="print"]');
+  const printFlow = async () => {
+    if (!printBtn || printBtn.disabled) return;
+    printBtn.disabled = true;
+    printBtn.querySelector("span").textContent = "Preparing…";
+    try {
+      await printFormHere({ sub, ver, letterhead });
+    } catch (err) {
+      console.error("Print here failed:", err);
+      showToast("Couldn't make the PDF to print. Try again, or use Download PDF.");
+    } finally {
+      if (printBtn.isConnected) {
+        printBtn.disabled = false;
+        printBtn.querySelector("span").textContent = "Print here";
+      }
+    }
+  };
+
   root.addEventListener("click", (e) => {
     if (e.target.closest('[data-act="email"]')) emailFlow();
     else if (e.target.closest('[data-act="printer"]')) printerFlow();
-    else if (e.target.closest('[data-act="print"]')) window.print();
+    else if (e.target.closest('[data-act="print"]')) printFlow();
     else if (e.target.closest('[data-act="download"]')) downloadFlow();
     else if (e.target.closest('[data-act="delete"], [data-act="restore"]')) {
       openDeleteRecordDialog({ sub, restore: !!sub.deleted, staff }).then((done) => {
