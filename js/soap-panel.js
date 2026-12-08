@@ -410,6 +410,9 @@ function updateSecBar() {
 // Each text section shows as tidy paragraphs. Clicking it opens the usual box; clicking away shows the tidy view again.
 
 const READ_LONG = 300;                              // a longer paragraph is split into shorter ones
+const READ_COLS = 600;                              // a full-width section longer than this is shown in columns
+const READ_HEAD_RE = /^(?:\d{1,2}\.\s.{2,80}[^.]|[^.!?:]{2,50}:|[A-Z][A-Z0-9 &/'()-]{2,40})$/;   // "Objective:", "MOTIVATION", "1. Lip volume"
+const readCols = (v) => String(v || "").trim().length > READ_COLS;
 const LABEL_RE = /^([A-Z][^:.!?]{1,40}):\s+(.+)$/;  // "Personal life events: …" gets a bold label
 const BULLET_RE = /^\s*[-•*]\s+/;
 
@@ -463,6 +466,7 @@ function readHtml(text) {
     if (!line) return;
     if (BULLET_RE.test(line)) { list.push(line.replace(BULLET_RE, "")); return; }
     flush();
+    if (READ_HEAD_RE.test(line)) { out.push(`<p class="sp-read-h">${escapeHtml(line)}</p>`); return; }
     splitLong(line).forEach((p, i) => out.push(`<p>${i ? escapeHtml(p) : lineHtml(p)}</p>`));
   });
   flush();
@@ -481,7 +485,7 @@ function readBodyHtml(value) {
 
 // One text section: the tidy view, and the box it's edited in (hidden until clicked)
 function readBlockHtml(attr, title, value) {
-  return `<div class="sp-read" tabindex="0" title="Click to edit" aria-label="${escapeHtml(title)}. Press Enter to edit">${readBodyHtml(value)}</div>
+  return `<div class="sp-read${readCols(value) ? " is-cols" : ""}" tabindex="0" title="Click to edit" aria-label="${escapeHtml(title)}. Press Enter to edit">${readBodyHtml(value)}</div>
     <textarea ${attr} placeholder="Nothing recorded." hidden>${escapeHtml(value || "")}</textarea>`;
 }
 
@@ -501,6 +505,7 @@ function closeEdit(ta) {
   const rd = card && card.querySelector(":scope > .sp-read");
   if (!rd) return;
   rd.innerHTML = readBodyHtml(ta.value);
+  rd.classList.toggle("is-cols", readCols(ta.value));
   ta.hidden = true;
   rd.hidden = false;
 }

@@ -17774,8 +17774,13 @@ button.ph-tile:hover { border-color: #93c5fd; box-shadow: 0 4px 14px rgba(15, 23
 }
 
 /* Consultation notes: sections read like a document; click to edit */
-.sp-card > .sp-read { padding: 2px 22px 16px 58px; max-width: calc(72ch + 80px); font-size: 15px; line-height: 1.65;
+.sp-card > .sp-read { padding: 2px 22px 16px 58px; font-size: 15px; line-height: 1.65;
   color: #1e293b; cursor: text; border-radius: 10px; outline: none; }
+.sp-read p.sp-read-h { margin: 16px 0 6px; font-weight: 600; color: #0f172a; break-after: avoid; }
+.sp-read > p.sp-read-h:first-child { margin-top: 0; }
+.sp-read li, .sp-read > p, .sp-read > .sp-garble { break-inside: avoid; }
+/* A long full-width section: newspaper columns on wide screens, so it fills the card and lines stay easy to read */
+.sp-card.full > .sp-read.is-cols { columns: 3 30em; column-gap: 48px; column-rule: 1px solid #eef2f7; }
 .sp-card > .sp-read:hover { background: #f8fafc; }
 .sp-card > .sp-read:focus-visible { box-shadow: inset 0 0 0 2px #99f6e4; }
 .sp-card > .sp-read[hidden], .sp-card > textarea[hidden] { display: none !important; }
