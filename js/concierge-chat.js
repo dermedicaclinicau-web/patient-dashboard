@@ -1,0 +1,347 @@
+// Calendar → Concierge: ask about the clinic's appointments in your own words, e.g. "Who's having Wrinkle Relaxer today?"
+// Claude (Apps Script: Concierge.gs → ccChat_) works out what to look up. The lookups run here, reading each day the same
+// way the calendar does (the Day Sheet plus bookings added or changed in the portal), with the person's own access.
+import { auth } from "./firebase-config.js";
+import { callApi, fetchDayAppointments } from "./appointments.js";
+import { loadCheckRules } from "./treatment-check.js";
+import { escapeHtml as esc, toDateKey, parseDateKey, addDays } from "./utils.js";
+
+const MAX_DAYS = 92;          // days one lookup reads
+const MAX_ROWS = 250;         // bookings one lookup sends back
+const MAX_TURNS = 8;          // lookups for one question
+const KEEP_CHARS = 250000;    // the chat sent each time: older questions drop off past this
+const CANCELLED = /cancel|no.?show|\bdna\b|did not attend/i;
+const EXAMPLES = ["Who's having Wrinkle Relaxer today?", "What has Dr Teh got tomorrow?",
+  "When is Jane Smith next booked?", "How many peels are booked this week?"];
+const SPARK = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3l1.9 5.8L20 10l-6.1 1.2L12 17l-1.9-5.8L4 10l6.1-1.2z"/><path d="M19 17l.7 2.1L22 20l-2.3.9L19 23l-.7-2.1L16 20l2.3-.9z"/></svg>';
+
+const norm = (s) => String(s || "").toLowerCase().replace(/&/g, " and ").replace(/[^a-z0-9]+/g, " ").trim();
+const words = (s) => norm(s).split(" ").filter(Boolean);
+// Every word asked for starts a word in the text: "teh" finds "Dr Joanna Teh", "relax" finds "Wrinkle Relaxer"
+const hasAll = (text, q) => { const h = ` ${norm(text)} `; return words(q).every((w) => h.includes(` ${w}`)); };
+const dayLabel = (k) => {
+  const d = parseDateKey(k);
+  return d ? d.toLocaleDateString("en-AU", { weekday: "short", day: "numeric", month: "short" }) : String(k || "");
+};
+const stamp = (v) => {
+  const d = v ? new Date(v) : null;
+  return d && !isNaN(d) ? d.toLocaleString("en-AU", { weekday: "short", day: "numeric", month: "short", hour: "numeric", minute: "2-digit" }) : "unknown";
+};
+// The day the calendar is showing (the calendar keeps it in the address)
+const viewingNow = () => { const m = /^#\/calendar\/(\d{4}-\d{2}-\d{2})/.exec(location.hash); return m ? m[1] : toDateKey(); };
+
+/* ---------- Reading the calendar ---------- */
+
+const dayCache = new Map();   // dateKey -> { at, p }, kept 2 minutes
+function readDay(k) {
+  const hit = dayCache.get(k);
+  if (hit && Date.now() - hit.at < 120000) return hit.p;
+  const p = fetchDayAppointments(k);
+  dayCache.set(k, { at: Date.now(), p });
+  p.catch(() => dayCache.delete(k));
+  return p;
+}
+async function eachLimit(list, n, fn) {
+  const out = new Array(list.length);
+  let i = 0;
+  await Promise.all(Array.from({ length: Math.min(n, list.length) }, async () => {
+    while (i < list.length) { const j = i++; out[j] = await fn(list[j]); }
+  }));
+  return out;
+}
+
+// Each booking Claude sees gets a short ref ("a12"), so its answer can say which cards to show
+const refs = new Map();    // ref -> the booking
+const refOf = new Map();   // a booking's identity -> its ref
+function rowOf(k, a) {
+  const id = `${k}|${a.staff}|${a.sortMinutes}|${a.patientId || a.patientName}|${(a.services || []).join(",")}`;
+  let ref = refOf.get(id);
+  if (!ref) { ref = `a${refOf.size + 1}`; refOf.set(id, ref); }
+  const row = { ...a, ref, dateKey: k };
+  refs.set(ref, row);
+  return row;
+}
+// What Claude is told about a booking
+function brief(r) {
+  const bal = Number(String(r.balance || "").replace(/[^0-9.-]/g, "")) || 0;
+  const end = /[-–]\s*(.+)$/.exec(String(r.timeRange || ""));
+  const out = {
+    ref: r.ref, date: r.dateKey, day: dayLabel(r.dateKey), time: r.time || "", until: end ? end[1].trim() : "",
+    clinician: r.staff || "", patient: r.patientName || "", patientId: r.patientId || "", services: r.services || [],
+  };
+  if (r.status) out.status = r.status;
+  if (bal > 0) out.owing = `$${bal.toFixed(2)}`;
+  if (r.manual) out.addedInPortal = true;
+  if (r.portalChange) {
+    const c = r.portalChange;
+    out.changedInPortal = c.cancel ? `marked ${c.cancel}` : `moved from ${c.fromTime} with ${c.fromStaff}`;
+  }
+  return out;
+}
+
+async function findAppointments(inp = {}) {
+  const from = String(inp.from || "");
+  const to = String(inp.to || inp.from || "");
+  if (!parseDateKey(from) || !parseDateKey(to)) return { error: "from and to must be dates written YYYY-MM-DD." };
+  if (to < from) return { error: "to is before from." };
+  const list = [];
+  for (let k = from; k <= to; k = addDays(k, 1)) {
+    list.push(k);
+    if (list.length > MAX_DAYS) return { error: `That's more than ${MAX_DAYS} days. Look up a shorter range, or make several lookups.` };
+  }
+  const look = inp.treatment ? await loadCheckRules().catch(() => null) : null;
+  const catName = (s) => { try { const r = look && look.resolve(s); return (r && r.cat && r.cat.name) || ""; } catch { return ""; } };
+  const read = await eachLimit(list, 8, (k) => readDay(k).then((d) => ({ k, d }), (err) => ({ k, err })));
+
+  const rows = [];
+  const failed = [];
+  let updated = "";
+  read.forEach(({ k, d, err }) => {
+    if (err) { console.warn("Concierge: day not read", k, err); failed.push(k); return; }
+    if (!updated && d.lastUpdated) updated = d.lastUpdated;
+    (d.appointments || []).forEach((a) => {
+      if (!inp.include_cancelled && CANCELLED.test(String(a.status || ""))) return;
+      if (inp.clinician && !hasAll(a.staff, inp.clinician)) return;
+      if (inp.patient) {
+        const id = String(a.patientId || "").trim().toLowerCase();
+        if (id !== String(inp.patient).trim().toLowerCase() && !hasAll(a.patientName, inp.patient)) return;
+      }
+      if (inp.treatment && !(a.services || []).some((s) => hasAll(s, inp.treatment) || hasAll(catName(s), inp.treatment))) return;
+      rows.push(rowOf(k, a));
+    });
+  });
+  rows.sort((a, b) => a.dateKey.localeCompare(b.dateKey) || (Number(a.sortMinutes) || 0) - (Number(b.sortMinutes) || 0));
+  return {
+    from, to, daysRead: list.length - failed.length, total: rows.length,
+    bookings: rows.slice(0, MAX_ROWS).map(brief),
+    ...(rows.length > MAX_ROWS ? { note: `Only the first ${MAX_ROWS} are listed. Narrow the search to see the rest.` } : {}),
+    ...(failed.length ? { couldNotRead: failed } : {}),
+    daySheetUploaded: stamp(updated),
+  };
+}
+
+async function runTool(name, input) {
+  if (name === "find_appointments") return findAppointments(input);
+  return { error: `There's no lookup called ${name}.` };
+}
+
+/* ---------- The conversation ---------- */
+
+let convo = [];     // what Claude has seen: questions, its replies, the lookups
+let shown = [];     // what's drawn: [{ who: "me" | "cc", text, cards, error }]
+let busy = false;
+let status = "";
+let panel = null;
+
+function trim() {
+  while (JSON.stringify(convo).length > KEEP_CHARS) {
+    const next = convo.findIndex((m, i) => i > 0 && m.role === "user" && typeof m.content === "string");
+    if (next <= 0) break;
+    convo = convo.slice(next);   // whole earlier questions drop off, so every lookup still has its answer
+  }
+}
+
+function statusOf(uses) {
+  const u = uses[0];
+  if (u && u.name === "find_appointments") {
+    const i = u.input || {};
+    return `Looking up bookings, ${i.to && i.to !== i.from ? `${dayLabel(i.from)} to ${dayLabel(i.to)}` : dayLabel(i.from)}…`;
+  }
+  return "Looking it up…";
+}
+function setStatus(t) {
+  status = t;
+  const el = panel && panel.querySelector('[data-role="status"]');
+  if (el) el.textContent = t;
+}
+
+// The reply's text, and the cards it asks for: [[cards: a3, a7]]
+function finalOf(content) {
+  const text = content.filter((b) => b && b.type === "text").map((b) => b.text).join("\n").trim();
+  const m = /\[\[\s*cards\s*:\s*([^\]]*)\]\]/i.exec(text);
+  const cards = m ? [...new Set(m[1].split(/[\s,]+/).filter((r) => refs.has(r)))].slice(0, 30) : [];
+  return { text: text.replace(/\[\[\s*cards\s*:[^\]]*\]\]/gi, "").trim() || (cards.length ? "" : "Nothing found."), cards };
+}
+
+async function askClaude(q) {
+  convo.push({ role: "user", content: q });
+  trim();
+  const viewing = viewingNow();
+  for (let turn = 0; turn < MAX_TURNS; turn++) {
+    let r;
+    try { r = await callApi({ action: "concierge", op: "chat", viewing, messages: convo }); }
+    catch (err) {
+      throw new Error(err.code === "FORBIDDEN" ? "The Concierge needs Calendar access."
+        : err.code === "BAD_REQUEST" || err.code === "INVALID_PIN" ? "The server hasn't been updated yet. In Apps Script, deploy a new version."
+        : err.message || "Couldn't reach the server. Try again.");
+    }
+    if (r.problem) throw new Error(r.problem);
+    const content = Array.isArray(r.content) ? r.content : [];
+    convo.push({ role: "assistant", content });
+    const uses = content.filter((b) => b && b.type === "tool_use");
+    if (r.stop !== "tool_use" || !uses.length) return finalOf(content);
+    setStatus(statusOf(uses));
+    const results = await Promise.all(uses.map(async (u) => {
+      let out;
+      try { out = await runTool(u.name, u.input || {}); }
+      catch (err) { console.warn("Concierge lookup failed:", err); out = { error: "That lookup failed. Try a shorter range." }; }
+      return { type: "tool_result", tool_use_id: u.id, content: JSON.stringify(out), ...(out && out.error ? { is_error: true } : {}) };
+    }));
+    convo.push({ role: "user", content: results });
+    setStatus("Thinking…");
+  }
+  throw new Error("That needed too many lookups. Try a narrower question.");
+}
+
+async function send(q) {
+  q = String(q || "").trim();
+  if (busy || !q) return;
+  const saved = convo.slice();
+  busy = true;
+  shown.push({ who: "me", text: q });
+  status = "Thinking…";
+  draw();
+  try {
+    shown.push({ who: "cc", ...(await askClaude(q)) });
+  } catch (err) {
+    console.error("Concierge chat failed:", err);
+    convo = saved;   // a question that didn't finish is left out, so the next one starts clean
+    shown.push({ who: "cc", text: err.message || "Something went wrong. Try again.", error: true });
+  } finally {
+    busy = false;
+    status = "";
+    draw();
+  }
+}
+
+/* ---------- Drawing ---------- */
+
+function textHtml(t) {
+  const inline = (s) => esc(s).replace(/\*\*(.+?)\*\*/g, "<b>$1</b>");
+  const out = [];
+  let list = [];
+  const flush = () => { if (list.length) { out.push(`<ul>${list.map((l) => `<li>${inline(l)}</li>`).join("")}</ul>`); list = []; } };
+  String(t || "").split("\n").forEach((line) => {
+    const li = /^\s*[-•*]\s+(.*)$/.exec(line);
+    if (li) { list.push(li[1]); return; }
+    flush();
+    if (line.trim()) out.push(`<p>${inline(line.trim())}</p>`);
+  });
+  flush();
+  return out.join("");
+}
+
+function cardHtml(r, manyDays, viewing) {
+  const off = CANCELLED.test(String(r.status || ""));
+  const name = esc(r.patientName || "Unknown patient");
+  return `<div class="ccc-card${off ? " is-off" : ""}">
+    <div class="ccc-when"><b>${esc(r.time || "—")}</b>${manyDays ? `<small>${esc(dayLabel(r.dateKey))}</small>` : ""}</div>
+    <div class="ccc-what">
+      ${r.patientId ? `<a href="#/patient/${encodeURIComponent(r.patientId)}" target="_blank" rel="noopener">${name}</a>` : `<span>${name}</span>`}
+      <small>${esc((r.services || []).join(", ") || "Appointment")}</small>
+      <small class="ccc-who">${esc(r.staff || "")}${r.status ? ` · ${esc(r.status)}` : ""}${r.manual ? " · Added in portal" : ""}</small>
+    </div>
+    ${r.dateKey !== viewing ? `<a class="ccc-go" href="#/calendar/${esc(r.dateKey)}" title="Show this day on the calendar">Show day ›</a>` : ""}
+  </div>`;
+}
+
+function msgHtml(m, viewing) {
+  if (m.who === "me") return `<div class="ccc-msg is-me">${esc(m.text)}</div>`;
+  const rows = (m.cards || []).map((r) => refs.get(r)).filter(Boolean);
+  const manyDays = new Set(rows.map((r) => r.dateKey)).size > 1;
+  return `<div class="ccc-msg is-cc${m.error ? " is-error" : ""}">${textHtml(m.text)}${
+    rows.length ? `<div class="ccc-cards">${rows.map((r) => cardHtml(r, manyDays, viewing)).join("")}</div>` : ""}</div>`;
+}
+
+function draw() {
+  if (!panel) return;
+  const log = panel.querySelector('[data-role="log"]');
+  if (!shown.length && !busy) {
+    log.innerHTML = `<div class="ccc-empty"><p>Ask about bookings on any day, for example:</p>
+      <div class="ccc-ex">${EXAMPLES.map((q) => `<button type="button" data-ex="${esc(q)}">${esc(q)}</button>`).join("")}</div></div>`;
+  } else {
+    const viewing = viewingNow();
+    log.innerHTML = shown.map((m) => msgHtml(m, viewing)).join("")
+      + (busy ? `<div class="ccc-wait"><span class="ccc-dot"></span><span data-role="status">${esc(status)}</span></div>` : "");
+    log.scrollTop = log.scrollHeight;
+  }
+  const btn = panel.querySelector('[data-role="send"]');
+  if (btn) btn.disabled = busy;
+}
+
+function reset(remove = false) {
+  convo = [];
+  shown = [];
+  refs.clear();
+  refOf.clear();
+  dayCache.clear();
+  if (remove && panel) { panel.remove(); panel = null; document.body.classList.remove("ccc-open"); }
+  else draw();
+}
+
+function close() {
+  if (!panel) return;
+  panel.hidden = true;
+  document.body.classList.remove("ccc-open");
+}
+
+function build() {
+  panel = document.createElement("aside");
+  panel.className = "ccc";
+  panel.setAttribute("aria-label", "Concierge");
+  panel.innerHTML = `
+    <div class="ccc-head">
+      <div class="ccc-title"><span class="ccc-spark">${SPARK}</span>
+        <div><h3>Concierge</h3><p>Ask about bookings, in your own words</p></div></div>
+      <div class="ccc-acts">
+        <button type="button" class="btn-ghost sm" data-cc="new">New chat</button>
+        <button type="button" class="btn-ghost sm icon-only" data-cc="close" aria-label="Close" title="Close">×</button>
+      </div>
+    </div>
+    <div class="ccc-log" data-role="log" aria-live="polite"></div>
+    <form class="ccc-ask" data-role="ask">
+      <textarea rows="1" maxlength="600" placeholder="Ask about bookings…" aria-label="Your question"></textarea>
+      <button type="submit" class="btn-primary sm" data-role="send">Ask</button>
+    </form>
+    <p class="ccc-foot">From the Day Sheet as last uploaded, plus bookings added in the portal. Bookings and patient names are sent to Claude to answer.</p>`;
+  document.body.appendChild(panel);
+  const ta = panel.querySelector("textarea");
+  const grow = () => { ta.style.height = "auto"; ta.style.height = `${Math.min(ta.scrollHeight, 140)}px`; };
+  ta.addEventListener("input", grow);
+  ta.addEventListener("keydown", (e) => {
+    if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); panel.querySelector('[data-role="ask"]').requestSubmit(); }
+  });
+  panel.querySelector('[data-role="ask"]').addEventListener("submit", (e) => {
+    e.preventDefault();
+    if (busy || !ta.value.trim()) return;
+    const q = ta.value;
+    ta.value = "";
+    grow();
+    send(q);
+  });
+  panel.addEventListener("click", (e) => {
+    const ex = e.target.closest("[data-ex]");
+    if (ex) { send(ex.dataset.ex); return; }
+    const b = e.target.closest("[data-cc]");
+    if (!b) return;
+    if (b.dataset.cc === "close") close();
+    else if (b.dataset.cc === "new" && !busy) { reset(); ta.focus(); }
+  });
+  panel.addEventListener("keydown", (e) => { if (e.key === "Escape") { e.preventDefault(); close(); } });
+}
+
+// Opened from the calendar's Concierge button. The chat stays while you're on the calendar, even if it's closed and opened again.
+export function openConciergeChat() {
+  if (!panel) build();
+  const tb = document.querySelector(".topbar");
+  const top = tb && getComputedStyle(tb).position !== "static" ? Math.round(tb.getBoundingClientRect().bottom) : 0;
+  panel.style.top = `${Math.max(0, top)}px`;   // under the portal's top bar
+  panel.hidden = false;
+  document.body.classList.add("ccc-open");
+  draw();
+  panel.querySelector("textarea").focus();
+}
+
+// Leaving the calendar closes it; logging out forgets the chat (it has patient names in it)
+window.addEventListener("hashchange", () => { if (panel && !panel.hidden && !/^#\/calendar(\/|$)/.test(location.hash)) close(); });
+auth.onAuthStateChanged((u) => { if (!u) reset(true); });
