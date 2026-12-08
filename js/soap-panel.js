@@ -167,6 +167,8 @@ function ensureDom() {
     // Treatment Plan card: finish an inline edit, category drop-down, keyboard
   panel.addEventListener("focusout", (e) => {
     if (e.target.matches && e.target.matches("textarea.pe-input")) commitPlanEdit(e.target);
+    // Finished editing a section: back to the tidy view
+    if (e.target.matches && e.target.matches("textarea[data-key], textarea[data-extra]")) closeEdit(e.target);
   });
   // Enable "Draft Email" only when at least one treatment is ticked
   panel.addEventListener("change", (e) => {
@@ -181,6 +183,15 @@ function ensureDom() {
     if (c) { c.concern_category = e.target.value; markDirty(); rerenderPlan(); }
   });
   panel.addEventListener("keydown", (e) => {
+    if ((e.key === "Enter" || e.key === " ") && e.target.matches && e.target.matches(".sp-read")) {
+      e.preventDefault();
+      openEdit(e.target);
+      return;
+    }
+    if (e.key === "Escape" && e.target.matches && e.target.matches("textarea[data-key], textarea[data-extra]")) {
+      e.target.blur();   // keeps the changes, shows the tidy view
+      return;
+    }
     if (e.target.matches && e.target.matches("textarea.pe-input") && e.key === "Escape") {
       e.target.value = getPlanValue(current.plan, refFrom(e.target)); // cancel
       e.target.blur();
@@ -395,6 +406,123 @@ function updateSecBar() {
   el.textContent = `${cards.length} section${cards.length === 1 ? "" : "s"}${empty ? ` · ${empty} empty` : ""}`;
 }
 
+/* ===================== Easy-to-read sections (click to edit) ===================== */
+// Each text section shows as tidy paragraphs. Clicking it opens the usual box; clicking away shows the tidy view again.
+
+const READ_LONG = 300;                              // a longer paragraph is split into shorter ones
+const LABEL_RE = /^([A-Z][^:.!?]{1,40}):\s+(.+)$/;  // "Personal life events: …" gets a bold label
+const BULLET_RE = /^\s*[-•*]\s+/;
+
+// Where a runaway stretch starts (the AI repeating itself, e.g. "nicely properly faithfully…"), or -1.
+// Cut back to the start of that sentence, so the good text before it stays.
+function garbledAt(text) {
+  const t = String(text || "");
+  const words = [...t.matchAll(/[A-Za-z']+/g)];
+  const W = 40;
+  for (let i = 0; i + W <= words.length; i += 5) {
+    const win = words.slice(i, i + W);
+    const ly = win.filter((m) => /ly$/i.test(m[0])).length;
+    const uniq = new Set(win.map((m) => m[0].toLowerCase())).size;
+    if (ly / W > 0.35 || uniq / W < 0.4) {
+      const at = win[0].index;
+      const cut = Math.max(t.lastIndexOf(". ", at), t.lastIndexOf("\n", at));
+      return cut < 0 ? 0 : cut + 1;
+    }
+  }
+  return -1;
+}
+
+function splitLong(t) {
+  if (t.length <= READ_LONG) return [t];
+  const sents = t.match(/[^.!?]+[.!?]+["')\]]*(?:\s+|$)|[^.!?]+$/g) || [t];
+  const out = [];
+  let cur = "";
+  sents.forEach((s) => {
+    if (cur && (cur + s).length > READ_LONG) { out.push(cur.trim()); cur = ""; }
+    cur += s;
+  });
+  if (cur.trim()) out.push(cur.trim());
+  return out;
+}
+
+const lineHtml = (s) => {
+  const m = LABEL_RE.exec(s);
+  return m ? `<strong>${escapeHtml(m[1])}:</strong> ${escapeHtml(m[2])}` : escapeHtml(s);
+};
+
+function readHtml(text) {
+  const t = String(text || "").trim();
+  if (!t) return '<p class="sp-read-empty">Nothing recorded.</p>';
+  const out = [];
+  let list = [];
+  const flush = () => {
+    if (list.length) { out.push(`<ul>${list.map((x) => `<li>${lineHtml(x)}</li>`).join("")}</ul>`); list = []; }
+  };
+  t.split(/\n+/).forEach((raw) => {
+    const line = raw.trim();
+    if (!line) return;
+    if (BULLET_RE.test(line)) { list.push(line.replace(BULLET_RE, "")); return; }
+    flush();
+    splitLong(line).forEach((p, i) => out.push(`<p>${i ? escapeHtml(p) : lineHtml(p)}</p>`));
+  });
+  flush();
+  return out.join("");
+}
+
+// The tidy view, with any runaway text hidden behind a note
+function readBodyHtml(value) {
+  const v = String(value || "");
+  const g = garbledAt(v);
+  if (g < 0) return readHtml(v);
+  return readHtml(v.slice(0, g)) + `<div class="sp-garble" role="note">${ICONS.alert}
+    <span><strong>The rest of this section is garbled.</strong> The AI repeated itself, so it's hidden here. Remove it, or press Regenerate.</span>
+    <button type="button" class="sp-mini" data-sp="trim-garble">Remove it</button></div>`;
+}
+
+// One text section: the tidy view, and the box it's edited in (hidden until clicked)
+function readBlockHtml(attr, title, value) {
+  return `<div class="sp-read" tabindex="0" title="Click to edit" aria-label="${escapeHtml(title)}. Press Enter to edit">${readBodyHtml(value)}</div>
+    <textarea ${attr} placeholder="Nothing recorded." hidden>${escapeHtml(value || "")}</textarea>`;
+}
+
+function openEdit(rd) {
+  const card = rd.closest(".sp-card");
+  const ta = card && card.querySelector(":scope > textarea");
+  if (!ta) return;
+  rd.hidden = true;
+  ta.hidden = false;
+  autosize(ta);
+  ta.focus();
+  ta.setSelectionRange(ta.value.length, ta.value.length);
+}
+
+function closeEdit(ta) {
+  const card = ta.closest(".sp-card");
+  const rd = card && card.querySelector(":scope > .sp-read");
+  if (!rd) return;
+  rd.innerHTML = readBodyHtml(ta.value);
+  ta.hidden = true;
+  rd.hidden = false;
+}
+
+// "Remove it": keeps the good text before the runaway part
+function trimGarble(btn) {
+  const card = btn.closest(".sp-card");
+  const ta = card && card.querySelector(":scope > textarea");
+  if (!ta) return;
+  const g = garbledAt(ta.value);
+  if (g < 0) return;
+  ta.value = ta.value.slice(0, g).trim();
+  markDirty();
+  closeEdit(ta);
+  const info = cardInfo(card);
+  const peek = card.querySelector(":scope > header .sp-peek");
+  if (peek) peek.textContent = info.peek;
+  card.classList.toggle("is-empty", info.empty);
+  updateSecBar();
+  showToast("Garbled text removed. Save to keep the change.");
+}
+
 /* ===================== Rendering ===================== */
 
 function render() {
@@ -460,7 +588,7 @@ function render() {
         ${current.extras.map((x, i) => `
           <section class="sp-card sp-tone-slate full" data-sec="extra">
             <header>${ICONS.note}<span>${escapeHtml(x.heading)}</span></header>
-            <textarea data-extra="${i}" placeholder="Nothing recorded.">${escapeHtml(x.text)}</textarea>
+            ${readBlockHtml(`data-extra="${i}"`, x.heading, x.text)}
           </section>`).join("")}
 
         <section class="sp-card sp-tone-pink full sp-pn" data-sec="pn">
@@ -537,7 +665,7 @@ function sectionHtml(s, value) {
   return `
     <section class="sp-card sp-tone-${s.tone} ${s.full ? "full" : ""}" data-sec="${escapeHtml(s.key)}">
       <header>${ICONS[s.icon]}<span>${escapeHtml(s.title)}</span>${planActions}</header>
-      <textarea data-key="${s.key}" placeholder="Nothing recorded.">${escapeHtml(value || "")}</textarea>
+      ${readBlockHtml(`data-key="${s.key}"`, s.title, value)}
     </section>`;
 }
 
@@ -583,6 +711,9 @@ async function onClick(e) {
     toggleCard(hd.parentElement);
     return;
   }
+  // A section's text: click it to edit
+  const rd = e.target.closest(".sp-read");
+  if (rd && !e.target.closest("button, a")) { openEdit(rd); return; }
   // Treatment Plan card: click a line to edit, or add/remove items
   if (current && current.plan) {
     const field = e.target.closest(".pe-field");
@@ -629,6 +760,7 @@ async function onClick(e) {
   else if (action === "delete-cancel") hideDeleteConfirm();
   else if (action === "delete-confirm") doDelete(btn);
   else if (action === "to-master") applyToMaster();
+  else if (action === "trim-garble") trimGarble(btn);
   else if (action === "expand-all") setAllCards(true);
   else if (action === "collapse-all") setAllCards(false);
 }
@@ -648,6 +780,18 @@ async function save(status, btn) {
   if (!current || !current.data) return;
   const user = auth.currentUser;
   if (!user || !staff) { showToast("Please log in again to save."); return; }
+  // Reviewed notes shouldn't keep garbled text by accident
+  if (status === "Reviewed") {
+    const bad = [...panel.querySelectorAll("textarea[data-key], textarea[data-extra]")]
+      .filter((ta) => garbledAt(ta.value) >= 0)
+      .map((ta) => (ta.closest(".sp-card").querySelector(":scope > header span") || {}).textContent || "A section");
+    if (bad.length && !(await confirmDialog({
+      title: "Some text looks garbled",
+      message: `${bad.join(", ")} still ${bad.length === 1 ? "has" : "have"} garbled text. Remove it first, or save as Reviewed anyway?`,
+      confirmLabel: "Save anyway",
+      tone: "warning",
+    }))) return;
+  }
 
   const values = {};
   panel.querySelectorAll("textarea[data-key]").forEach((ta) => { values[ta.dataset.key] = ta.value; });
