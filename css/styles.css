@@ -17589,7 +17589,7 @@ button.ph-tile:hover { border-color: #93c5fd; box-shadow: 0 4px 14px rgba(15, 23
 .concern-note svg { width: 15px; height: 15px; flex: none; margin-top: .2rem; color: color-mix(in srgb, var(--c) 60%, #64748b); }
 
 /* A narrow card (phone, iPad portrait): each area is a heading, its treatments stacked under it */
-@container (max-width: 640px) {
+@container (max-width: 700px) {
   .concern-tx, .concern-tx tbody, .concern-tx tr, .concern-tx td { display: block; width: auto; }
   .concern-tx colgroup, .concern-tx thead { display: none; }
   .concern-tx td { padding: .15rem 1rem; border: 0; }
@@ -17601,4 +17601,35 @@ button.ph-tile:hover { border-color: #93c5fd; box-shadow: 0 4px 14px rgba(15, 23
   .concern-tx tr > td:last-child { padding-bottom: .6rem; }
   .concern-tx td[data-lbl]:not(.ctx-tx)::before { content: attr(data-lbl); display: block; font-size: .68rem; font-style: normal;
     font-weight: 700; letter-spacing: .05em; text-transform: uppercase; color: color-mix(in srgb, var(--c) 55%, #64748b); }
+}
+
+/* Consultation plans: no Comment column, wider columns for the rest */
+.concern-tx.no-note .c-area { width: 18%; }
+.concern-tx.no-note .c-tx { width: 27%; }
+.concern-tx.no-note .c-freq { width: 24%; }
+.concern-tx.no-note .c-quote { width: 31%; }
+
+/* Suggested timeline: steps keep a sensible width (one visit no longer stretches across the page) */
+.tp-timeline { container-type: inline-size; }
+.tp-timeline .tl-steps { width: min(100%, calc(var(--steps) * 260px));
+  min-width: calc(var(--steps) * 170px + (var(--steps) - 1) * .75rem); }
+.tl-tx.is-loose { border-style: dashed; border-color: #fcd34d; background: #fffdf5; }
+.tl-tx .tl-con.is-loose { color: #b45309; }
+
+/* Narrow: the timeline runs down the page, one visit under the other */
+@container (max-width: 560px) {
+  .tp-timeline .tl-scroll { overflow: visible; }
+  .tp-timeline .tl-steps { display: flex; flex-direction: column; gap: .75rem; width: auto; min-width: 0; }
+  .tp-timeline .tl-steps::before { top: 14px; bottom: 14px; left: 14px; right: auto; width: 2px; height: auto; }
+  .tp-timeline .tl-step { display: grid; grid-template-columns: 30px minmax(0, 1fr); column-gap: .75rem; align-items: start; }
+  .tp-timeline .tl-num { grid-row: 1 / span 2; }
+  .tp-timeline .tl-mon { justify-self: start; padding-top: .3rem; }
+  .tp-timeline .tl-card { grid-column: 2; }
+}
+
+/* Phones: less padding around the consultation */
+@media (max-width: 640px) {
+  .tp-history .tp-body { padding: 0 .5rem .6rem; }
+  .tp-record-body { padding: .6rem; }
+  .concern-head { padding: .75rem .8rem; }
 }

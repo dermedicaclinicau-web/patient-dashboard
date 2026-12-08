@@ -2110,12 +2110,23 @@ const priceHtml = (s) => escapeHtml(s)
   .replace(/\n/g, "<br>");
 const ctxNone = (t) => `<span class="ctx-none">${t}</span>`;
 
+// The concern's colour from Treatment plan settings ("" = not known: the card keeps its A/B/C colour)
+function concernColour(cat) {
+  if (!cat) return "";
+  const k = conLook.get(cat) || conLook.get(canonicalCategory(cat));
+  const col = (k && k.colour) || CONCERN_COLOURS[cat] || CONCERN_COLOURS[canonicalCategory(cat)] || "";
+  return /^#[0-9a-f]{3,8}$/i.test(col) ? col : "";
+}
+const toneStyle = (col) => (col ? ` style="--c:${col};--cb:color-mix(in srgb, ${col} 7%, #fff)"` : "");
+
 function concernHtml(c, i) {
   const cat = c.concern_category || "";
   const heading = cat ? conLookOf(cat).label : (c.title || c.description || "Concern");
   const sub = cat || c.title ? c.description : "";
-  const groups = areaGroups(concernRows(c));
+  const rows = concernRows(c);
+  const groups = areaGroups(rows);
   const named = groups.filter((g) => g.area).length;
+  const hasNote = rows.some((r) => r.note);   // no comments in this concern: the Comment column is left out
 
   const body = groups.map((g) => `<tbody class="ctx-grp">${g.rows.map((r, k) => `
     <tr>
@@ -2124,11 +2135,11 @@ function concernHtml(c, i) {
       <td class="ctx-tx" data-lbl="Treatment">${r.name ? escapeHtml(r.name) : ctxNone("Not recorded")}</td>
       <td data-lbl="Frequency"${r.freq ? "" : ' class="is-empty"'}>${r.freq ? escapeHtml(r.freq).replace(/\n/g, "<br>") : ctxNone("Not discussed")}</td>
       <td data-lbl="Quote"${r.quote ? "" : ' class="is-empty"'}>${r.quote ? priceHtml(r.quote) : ctxNone("Not discussed")}</td>
-      <td class="ctx-note${r.note ? "" : " is-empty"}" data-lbl="Comment">${r.note ? escapeHtml(r.note) : ctxNone("—")}</td>
+      ${hasNote ? `<td class="ctx-note${r.note ? "" : " is-empty"}" data-lbl="Comment">${r.note ? escapeHtml(r.note) : ctxNone("—")}</td>` : ""}
     </tr>`).join("")}</tbody>`).join("");
 
   return `
-    <article class="concern"${cat ? ` data-con="${escapeHtml(cat)}"` : ""}>
+    <article class="concern"${cat ? ` data-con="${escapeHtml(cat)}"` : ""}${toneStyle(concernColour(cat))}>
       <header class="concern-head">
         <span class="concern-badge">${String.fromCharCode(65 + i)}</span>
         <div class="concern-titles">
@@ -2137,14 +2148,15 @@ function concernHtml(c, i) {
         </div>
         ${named ? `<span class="concern-count">${named} ${named === 1 ? "area" : "areas"}</span>` : ""}
       </header>
-      <table class="concern-tx">
-        <colgroup><col class="c-area"><col class="c-tx"><col class="c-freq"><col class="c-quote"><col class="c-note"></colgroup>
-        <thead><tr><th>${ICONS.mapPin}Area</th><th>Treatment</th><th>Frequency</th><th>Quote</th><th>Comment</th></tr></thead>
+      <table class="concern-tx${hasNote ? "" : " no-note"}">
+        <colgroup><col class="c-area"><col class="c-tx"><col class="c-freq"><col class="c-quote">${hasNote ? '<col class="c-note">' : ""}</colgroup>
+        <thead><tr><th>${ICONS.mapPin}Area</th><th>Treatment</th><th>Frequency</th><th>Quote</th>${hasNote ? "<th>Comment</th>" : ""}</tr></thead>
         ${body}
       </table>
       ${c.comments ? `<div class="concern-note">${ICONS.sms}<span>${escapeHtml(c.comments).replace(/\n/g, "<br>")}</span></div>` : ""}
     </article>`;
 }
+
 // "August 2026" -> "Aug 2026" (other labels unchanged)
 function shortMonth(label) {
   const m = /^([A-Za-z]{3})[a-z]*\.?\s+(\d{4})$/.exec(label || "");
@@ -2216,7 +2228,14 @@ const conLookOf = (name) => conLook.get(name) || conLook.get(canonicalCategory(n
 function paintConcerns(root) {
   root.querySelectorAll(".tl-tx[data-con], .concern[data-con]").forEach((n) => {
     const k = conLookOf(n.dataset.con);
-    if (n.classList.contains("tl-tx")) n.style.setProperty("--c", k.colour);   // concern cards keep their A/B/C colours
+    if (n.classList.contains("tl-tx")) n.style.setProperty("--c", k.colour);
+    else {
+      const col = concernColour(n.dataset.con);
+      if (col) {
+        n.style.setProperty("--c", col);
+        n.style.setProperty("--cb", `color-mix(in srgb, ${col} 7%, #fff)`);
+      }
+    }
     const label = n.querySelector("[data-con-label]");
     if (label) label.textContent = k.label;
   });
@@ -2225,6 +2244,13 @@ function paintConcerns(root) {
 // consult = the plan model (planFromSidecar / planFromText): steps grouped by month, each treatment tagged with its concern
 function planTimelineHtml(consult) {
   const cons = new Map(consult.concerns.filter((c) => c.key).map((c) => [c.key, c]));
+  // A step not linked to a concern: the concern whose treatments share a word with it (older plans), else none
+  const SKIP = new Set(["full", "face", "area", "areas", "session", "sessions", "treatment", "with"]);
+  const words = (s) => String(s || "").toLowerCase().split(/[^a-z0-9]+/).filter((w) => w.length > 3 && !SKIP.has(w));
+  const guess = (name) => {
+    const w = new Set(words(name));
+    return w.size ? consult.concerns.find((x) => words(x.treatment).some((y) => w.has(y))) || null : null;
+  };
   const groups = new Map();
   consult.timeline.forEach((t, i) => {
     if (!t.date && !t.treatment) return;
@@ -2234,7 +2260,7 @@ function planTimelineHtml(consult) {
     const g = groups.get(id);
     const c = cons.get(t.concern) || null;
     String(t.treatment || "").split(/\n+/).map((s) => s.replace(/^[-•*]\s*/, "").trim()).filter(Boolean)
-      .forEach((name) => g.items.push({ name, c }));
+      .forEach((name) => g.items.push({ name, c: c || guess(name) }));
     if (t.pretreatment_instructions) g.notes.push(t.pretreatment_instructions);
   });
   // Months in order; steps without a readable month keep their place at the end
@@ -2262,7 +2288,10 @@ function planTimelineHtml(consult) {
     </div>`).join("");
 
   const txHtml = ({ name, c }) => {
-    if (!c) return `<div class="tl-tx"><b>${escapeHtml(name)}</b></div>`;
+    if (!c) {
+      return `<div class="tl-tx is-loose"><b>${escapeHtml(name)}</b>
+        <span class="tl-con is-loose" title="This treatment isn't listed under any concern in this plan">Not in a concern above</span></div>`;
+    }
     const cat = c.concern_category;
     const look = conLookOf(cat);
     return `<div class="tl-tx has-con"${cat ? ` data-con="${escapeHtml(cat)}"` : ""} style="--c:${escapeHtml(cat ? look.colour : "#94a3b8")}">
