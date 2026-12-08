@@ -113,6 +113,9 @@ const waitForImages = (el) => Promise.all([...el.querySelectorAll("img")].map((i
 // The document is handed to the PDF maker as its own piece of HTML (the same way as the treatment plan's patient copy),
 // so the portal page behind it can't change the layout or end up in the picture.
 const A4_PX = 794;   // A4 width at 96 dpi
+// "Fit on one A4 page": shrink evenly to fit one sheet, but never below this size
+const FIT_MIN = 0.85;
+const PAGE_MM = { w: 210, h: 297 };
 
 async function renderPdf(doc, opts = {}) {
   const html2pdf = await loadHtml2Pdf();
@@ -128,7 +131,7 @@ async function renderPdf(doc, opts = {}) {
     jsPDF: { unit: "mm", format: "a4", orientation: "portrait" },
     pagebreak: { mode: ["css", "legacy"], avoid: [".q", ".block", "tr", ".sig"] },
   };
-  const body = `<style>${doc.css}</style><div class="pdfdoc">${doc.inner}</div>`;
+  const body = `<style>${doc.css}</style><div class="${doc.docClass || "pdfdoc"}">${doc.inner}</div>`;
   // The PDF tool centres its page box on the screen, and the scrollbar can make that centring differ
   // between the screen and the copy it takes the picture from. Pinned to the left edge, both match.
   const pin = "<style>.html2pdf__container{left:0 !important;right:auto !important;margin:0 !important;}</style>";
@@ -136,18 +139,50 @@ async function renderPdf(doc, opts = {}) {
     ? `${pin}<div style="width:${A4_PX}px;margin:0;padding:0;background:#fff;">
         <div style="width:${Math.round(Number(opts.width))}px;margin:0 auto;">${body}</div></div>`
     : body;
-  const sx = window.scrollX, sy = window.scrollY;
-  try {
-    if (document.fonts && document.fonts.ready) await document.fonts.ready.catch(() => {});
-    window.scrollTo(0, 0); // the PDF tool can draw a blank page when the window is scrolled down
+
+  // Draws the document. Tries a second time if the picture comes out blank.
+  const draw = async (set) => {
     for (let attempt = 1; attempt <= 2; attempt++) {
-      const job = html2pdf().set(settings).from(source, "string").toCanvas();
+      const job = html2pdf().set(set).from(source, "string").toCanvas();
       const canvas = await job.get("canvas");
-      if (!isBlankCanvas(canvas)) return await job.toPdf().output("blob");
+      if (!isBlankCanvas(canvas)) return { job, canvas };
       console.warn(`PDF "${doc.fileName}" came out blank (try ${attempt}, ${canvas && canvas.width}×${canvas && canvas.height})`);
       await new Promise((r) => setTimeout(r, 400));
     }
     throw new Error("The PDF came out blank");
+  };
+
+  const sx = window.scrollX, sy = window.scrollY;
+  try {
+    if (document.fonts && document.fonts.ready) await document.fonts.ready.catch(() => {});
+    window.scrollTo(0, 0); // the PDF tool can draw a blank page when the window is scrolled down
+
+    if (doc.fit && !ownSides) {
+      // Drawn as one long strip (no page breaks), then measured against one A4 page
+      const { job, canvas } = await draw({ ...settings, pagebreak: { mode: [], avoid: [] } });
+      const innerW = PAGE_MM.w - margin * 2;
+      const innerH = PAGE_MM.h - margin * 2;
+      const pagePx = canvas.width * (innerH / innerW);       // one page's height, in the picture's pixels
+      const scale = Math.min(1, pagePx / canvas.height);
+      if (scale >= FIT_MIN) {
+        const pdf = await job.toPdf().get("pdf");
+        // Swap whatever pages the PDF tool made for one clean page
+        const made = pdf.internal.getNumberOfPages();
+        pdf.addPage();
+        for (let i = 0; i < made; i++) pdf.deletePage(1);
+        pdf.setPage(1);
+        const w = innerW * scale;
+        const h = canvas.height * (innerW / canvas.width) * scale;
+        pdf.addImage(canvas.toDataURL("image/jpeg", 0.92), "JPEG", margin + (innerW - w) / 2, margin, w, h);
+        if (scale < 1) console.info(`"${doc.fileName}" shrunk to ${Math.round(scale * 100)}% to fit one page`);
+        return pdf.output("blob");
+      }
+      console.info(`"${doc.fileName}" is too long for one page even at ${Math.round(FIT_MIN * 100)}%, so it prints on two`);
+      // Falls through: drawn again the normal way, with page breaks
+    }
+
+    const { job } = await draw(settings);
+    return await job.toPdf().output("blob");
   } finally {
     if (window.scrollX !== sx || window.scrollY !== sy) window.scrollTo(sx, sy);
   }

@@ -77,11 +77,23 @@ const CSS = `
   .pdfdoc .box { display: inline-block; width: 12px; height: 12px; margin-right: 6px; border: 1.3px solid #1a1a1a; vertical-align: -1px; }
   .pdfdoc .box.round { border-radius: 50%; }
   .pdfdoc .sig-box { height: 64px; border-bottom: 1px solid #1a1a1a; }
+  /* "Fit on one A4 page": the same document, laid out more tightly (text sizes unchanged) */
+  .pdfdoc.is-fit h1 { margin: 0 0 2px; }
+  .pdfdoc.is-fit .meta { margin: 0 0 8px; }
+  .pdfdoc.is-fit .q { padding: 5px 0; }
+  .pdfdoc.is-fit .block { padding: 6px 0; }
+  .pdfdoc.is-fit .block p, .pdfdoc.is-fit .fe-rich p { line-height: 1.45; }
+  .pdfdoc.is-fit .bl { height: 20px; }
+  .pdfdoc.is-fit .bo-wrap, .pdfdoc.is-fit .bo-subs { line-height: 1.7; }
+  .pdfdoc.is-fit .bo-row { padding: 2px 0; }
+  .pdfdoc.is-fit table.grid th, .pdfdoc.is-fit table.grid td { padding: 4px 8px; }
+  .pdfdoc.is-fit .sig img { height: 56px; }
+  .pdfdoc.is-fit .sig-box { height: 48px; }
 `;
 
 // Alignment is set directly on each element so the portal's own page styles
 // (which are present while the PDF is drawn) can't move anything.
-function letterhead(lh) {
+function letterhead(lh, tight = false) {
   if (!lh) return "";
   const h = { small: 36, medium: 56, large: 80 }[lh.logoSize] || 56;
   const img = LOGO_RE.test(lh.logo || "")
@@ -90,7 +102,7 @@ function letterhead(lh) {
   const name = lh.showName !== false && lh.name
     ? `<span class="lh-name" style="vertical-align:middle">${esc(lh.name)}</span>` : "";
   const lines = [lh.line1, lh.line2].filter(Boolean).map(esc).join("<br>");
-  const rule = "border-bottom:2px solid #0f766e;margin:0 0 16px 0;";
+  const rule = `border-bottom:2px solid #0f766e;margin:0 0 ${tight ? 8 : 16}px 0;`;
 
   if (lh.layout === "centre") {
     return `<div class="lh-c" style="${rule}padding:0 0 12px 0;text-align:center !important;">
@@ -194,14 +206,16 @@ function pdfInv(f, s) {
 }
 
 // Empty lines, tick-boxes and a signature box, for filling in by hand
-function blankAnswer(f) {
+function blankAnswer(f, fit = false) {
   const line = '<div class="bl"></div>';
   const opts = Array.isArray(f.options) ? f.options : [];
   const otherLbl = esc(String(f.otherLabel || "").trim() || "Other");
   const tick = (label, round) => `<span class="bo"><span class="box${round ? " round" : ""}"></span>${label}</span>`;
   switch (f.type) {
     case "long_text": case "rich_text":
-      return line.repeat({ small: 3, medium: 5, large: f.type === "rich_text" ? 12 : 8 }[f.size] || 5);
+      return line.repeat((fit
+        ? { small: 2, medium: 3, large: f.type === "rich_text" ? 7 : 5 }
+        : { small: 3, medium: 5, large: f.type === "rich_text" ? 12 : 8 })[f.size] || (fit ? 3 : 5));
     case "number":
       return `<span class="bl-in" style="width:120px"></span>${f.unit ? ` ${esc(f.unit)}` : ""}`;
     case "date": case "record_date":
@@ -255,8 +269,8 @@ function blankAnswer(f) {
   }
 }
 
-function answer(f, v, sig, inline, x, blank = false) {
-  if (blank && isUnanswered(f, v, sig)) return blankAnswer(f);
+function answer(f, v, sig, inline, x, blank = false, fit = false) {
+  if (blank && isUnanswered(f, v, sig)) return blankAnswer(f, fit);
   const none = '<span class="none">Not answered</span>';
   switch (f.type) {
     case "short_text": case "long_text": case "email":
@@ -401,14 +415,16 @@ export function buildFormDocument({ sub, ver, letterhead: lh, images = {}, blank
     html: f.html ? fillTagsHtml(f.html, tags, missing) : f.html,
   }));
   const showLh = !(ver.settings && ver.settings.showLetterhead === false);
+  const fit = !!(ver.settings && ver.settings.fitPage);   // Form settings → Fit on one A4 page
+  const docClass = fit ? "pdfdoc is-fit" : "pdfdoc";
   const shown = blank ? new Set(fields.map((f) => f.id)) : visibleIds(fields, sub.answers);
 
     const parts = fields.map((f) => {
     if (!shown.has(f.id)) return "";
     if (f.liveHide ? !f.liveHideShow : f.pdfHide) return ""; // hidden from staff (unless kept for the PDF), or live form only
     if (f.type === "watermark" || f.type === "photo") return "";
-    if (f.type === "space") return `<div style="height:${{ small: 8, medium: 20, large: 40 }[f.size] || 20}px"></div>`;
-    if (f.type === "letterhead") return letterhead(lh);
+    if (f.type === "space") return `<div style="height:${(fit ? { small: 6, medium: 12, large: 24 } : { small: 8, medium: 20, large: 40 })[f.size] || (fit ? 12 : 20)}px"></div>`;
+    if (f.type === "letterhead") return letterhead(lh, fit);
 
     const st = fieldStyle(f);
     const after = { normal: 0, more: 12, most: 24 }[st.space] || 0;
@@ -515,10 +531,10 @@ export function buildFormDocument({ sub, ver, letterhead: lh, images = {}, blank
       const qw = { narrow: "25%", medium: "40%", wide: "55%" }[st.qWidth]; // "Fit" = as wide as the question
       return `<div class="q" style="${box}"><table class="qi"><tr>` +
         `<td class="ql" style="${qw ? `width:${qw};` : "width:1%;white-space:nowrap;"}padding-right:${gap * 4}px;text-align:${st.align} !important;">${label}</td>` +
-                `<td class="qa" style="text-align:${st.align} !important;">${answer(f, v, sig, true, xx, blank)}</td></tr></table></div>`;
+                `<td class="qa" style="text-align:${st.align} !important;">${answer(f, v, sig, true, xx, blank, fit)}</td></tr></table></div>`;
     }
     return `<div class="q" style="${box}">${label ? `<div class="ql" style="margin-bottom:${gap}px;">${label}</div>` : ""}` +
-           `<div class="qa">${answer(f, v, sig, false, xx, blank)}</div></div>`;
+           `<div class="qa">${answer(f, v, sig, false, xx, blank, fit)}</div></div>`;
   });
   const body = pdfRows(fields, parts);
 
@@ -529,7 +545,7 @@ export function buildFormDocument({ sub, ver, letterhead: lh, images = {}, blank
   const align = ["left", "center", "right"].includes(s.titleAlign) ? s.titleAlign : "left";
   const pt = { small: 15, medium: 19, large: 24 }[s.titleSize] || 19;
   const inner = `
-    ${showLh ? letterhead(lh) : ""}
+    ${showLh ? letterhead(lh, fit) : ""}
     ${s.showTitle !== false
       ? `<h1 style="text-align:${align} !important;font-size:${pt}pt;">${esc(fillTags(ver.name, tags, missing))}</h1>` : ""}
     ${s.showMeta !== false
@@ -548,12 +564,12 @@ export function buildFormDocument({ sub, ver, letterhead: lh, images = {}, blank
     body { margin: 0; background: #e2e8f0; overflow-x: hidden; }
     .page { width: 703px; margin: 24px auto; padding: 45px; background: #fff; box-shadow: 0 4px 24px rgba(15, 23, 42, .15); }
     ${CSS}
-  </style></head><body><div class="page"><div class="pdfdoc">${inner}</div></div></body></html>`;
+  </style></head><body><div class="page"><div class="${docClass}">${inner}</div></div></body></html>`;
 
   const printHtml = `<!DOCTYPE html><html><head><meta charset="utf-8"><title>${esc(fileName)}</title><style>
     body { margin: 0; }
     ${CSS}
-  </style></head><body><div class="pdfdoc">${inner}</div></body></html>`;
+  </style></head><body><div class="${docClass}">${inner}</div></body></html>`;
 
-  return { inner, css: CSS, previewHtml, printHtml, fileName };
+  return { inner, css: CSS, previewHtml, printHtml, fileName, fit, docClass };
 }
