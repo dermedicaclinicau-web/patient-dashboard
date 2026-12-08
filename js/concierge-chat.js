@@ -275,24 +275,42 @@ function reset(remove = false) {
   refs.clear();
   refOf.clear();
   dayCache.clear();
-  if (remove && panel) { panel.remove(); panel = null; document.body.classList.remove("ccc-open"); }
+  if (remove && panel) { panel.remove(); panel = null; document.body.classList.remove("ccc-open"); nudgeCorner(false); }
   else draw();
+}
+
+// Anything fixed in the bottom-right corner (the staff chat button) moves to the left of the panel while it's open
+let nudged = [];
+function nudgeCorner(on) {
+  nudged.forEach((el) => el.classList.remove("ccc-nudged"));
+  nudged = [];
+  if (!on) return;
+  [[innerWidth - 40, innerHeight - 40], [innerWidth - 40, innerHeight - 100]].forEach(([x, y]) => {
+    let el = document.elementFromPoint(x, y);
+    while (el && el !== document.body && getComputedStyle(el).position !== "fixed") el = el.parentElement;
+    if (!el || el === document.body || el === panel || nudged.includes(el)) return;
+    if (el.getBoundingClientRect().width > innerWidth / 2) return;   // a bar across the screen, not a button
+    el.classList.add("ccc-nudged");
+    nudged.push(el);
+  });
 }
 
 function close() {
   if (!panel) return;
   panel.hidden = true;
   document.body.classList.remove("ccc-open");
+  nudgeCorner(false);
 }
 
 function build() {
   panel = document.createElement("aside");
   panel.className = "ccc";
+  panel.hidden = true;   // shown by openConciergeChat, once the corner has been checked
   panel.setAttribute("aria-label", "Concierge");
   panel.innerHTML = `
     <div class="ccc-head">
       <div class="ccc-title"><span class="ccc-spark">${SPARK}</span>
-        <div><h3>Concierge</h3><p>Ask about bookings, in your own words</p></div></div>
+        <div><h3>Concierge</h3><p>Ask about bookings</p></div></div>
       <div class="ccc-acts">
         <button type="button" class="btn-ghost sm" data-cc="new">New chat</button>
         <button type="button" class="btn-ghost sm icon-only" data-cc="close" aria-label="Close" title="Close">×</button>
@@ -336,6 +354,7 @@ export function openConciergeChat() {
   const tb = document.querySelector(".topbar");
   const top = tb && getComputedStyle(tb).position !== "static" ? Math.round(tb.getBoundingClientRect().bottom) : 0;
   panel.style.top = `${Math.max(0, top)}px`;   // under the portal's top bar
+  if (panel.hidden) nudgeCorner(true);         // checked before the panel covers the corner
   panel.hidden = false;
   document.body.classList.add("ccc-open");
   draw();

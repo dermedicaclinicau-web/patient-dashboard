@@ -17736,3 +17736,8 @@ button.ph-tile:hover { border-color: #93c5fd; box-shadow: 0 4px 14px rgba(15, 23
 .ccc-foot { margin: 0; padding: 0 12px 10px; background: #fff; font-size: 11px; color: #94a3b8; }
 @media (min-width: 1200px) { body.ccc-open .page.wide { margin-right: 430px; } }   /* the calendar makes room beside it */
 @media (max-width: 700px) { .ccc { width: 100vw; } }
+
+/* Concierge open: the staff chat button sits at the panel's left edge (hidden on a phone, where the panel fills the screen) */
+.ccc-nudged { right: 444px !important; transition: right .2s ease; }
+.ccc-title p { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+@media (max-width: 700px) { .ccc-nudged { display: none !important; } }
