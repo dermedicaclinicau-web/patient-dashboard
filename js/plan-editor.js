@@ -200,7 +200,7 @@ export function quoteRows(c) {
 }
 
 // "Add on Collagen Activator $198" beside "Add on Collagen activator Face" shows as "$198"
-function quoteShown(q, name) {
+export function quoteShown(q, name) {
   const tw = new Set(allWords(name));
   return String(q || "").split("\n").map((line) => {
     const m = /^(.*?)\s*[-–—:]?\s*(\$.*)$/.exec(line);

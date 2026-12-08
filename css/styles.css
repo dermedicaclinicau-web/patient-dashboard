@@ -17561,3 +17561,44 @@ button.ph-tile:hover { border-color: #93c5fd; box-shadow: 0 4px 14px rgba(15, 23
 
 /* Patient page → Consultation plans: a long area line wraps */
 .concern-area { max-width: 45%; white-space: normal; text-align: right; }
+
+/* ---------- Consultation plans: treatments grouped by area ---------- */
+.tp-record-body article.concern { container-type: inline-size; }
+.concern-count { flex: none; padding: .15rem .6rem; border: 1px solid color-mix(in srgb, var(--c) 30%, #fff); border-radius: 999px;
+  background: #fff; color: color-mix(in srgb, var(--c) 75%, #0f172a); font-size: .72rem; font-weight: 600; white-space: nowrap; }
+.concern-tx { width: 100%; border-collapse: collapse; table-layout: fixed; font-size: .88rem; }
+.concern-tx .c-area { width: 16%; }
+.concern-tx .c-tx { width: 21%; }
+.concern-tx .c-freq { width: 19%; }
+.concern-tx .c-quote { width: 22%; }
+.concern-tx .c-note { width: 22%; }
+.concern-tx th { padding: .55rem .8rem; border-bottom: 1px solid color-mix(in srgb, var(--c) 16%, #e2e8f0); text-align: left;
+  font-size: .7rem; font-weight: 700; letter-spacing: .06em; text-transform: uppercase; color: color-mix(in srgb, var(--c) 55%, #64748b); }
+.concern-tx th svg { width: 12px; height: 12px; margin-right: .3rem; vertical-align: -1px; }
+.concern-tx td { padding: .65rem .8rem; border-top: 1px solid #f1f5f9; vertical-align: top; line-height: 1.5; color: #1e293b; overflow-wrap: anywhere; }
+.concern-tx .ctx-grp + .ctx-grp > tr:first-child > td { border-top-color: color-mix(in srgb, var(--c) 18%, #e2e8f0); }
+.concern-tx td.ctx-area { background: var(--cb); color: color-mix(in srgb, var(--c) 75%, #0f172a); font-weight: 600; }
+.ctx-area span { display: flex; align-items: flex-start; gap: .35rem; }
+.ctx-area svg { width: 14px; height: 14px; flex: none; margin-top: .2rem; }
+.ctx-area em { font-weight: 400; color: #94a3b8; }
+.concern-tx td.ctx-tx { font-weight: 500; }
+.concern-tx td.ctx-note { font-style: italic; color: #475569; }
+.ctx-none { color: #94a3b8; font-style: italic; font-weight: 400; }
+.concern-note { display: flex; align-items: flex-start; gap: .5rem; margin: 0; padding: .75rem 1rem;
+  border-top: 1px solid color-mix(in srgb, var(--c) 14%, #fff); background: var(--cb); color: #334155; font-size: .86rem; line-height: 1.55; }
+.concern-note svg { width: 15px; height: 15px; flex: none; margin-top: .2rem; color: color-mix(in srgb, var(--c) 60%, #64748b); }
+
+/* A narrow card (phone, iPad portrait): each area is a heading, its treatments stacked under it */
+@container (max-width: 640px) {
+  .concern-tx, .concern-tx tbody, .concern-tx tr, .concern-tx td { display: block; width: auto; }
+  .concern-tx colgroup, .concern-tx thead { display: none; }
+  .concern-tx td { padding: .15rem 1rem; border: 0; }
+  .concern-tx td.is-empty { display: none; }
+  .concern-tx td.ctx-area { padding: .55rem 1rem; border-top: 1px solid color-mix(in srgb, var(--c) 18%, #e2e8f0); }
+  .concern-tx td.ctx-area + td, .concern-tx tr + tr > td:first-child { padding-top: .55rem; }
+  .concern-tx tr + tr { border-top: 1px dashed #e2e8f0; margin: 0 1rem; }
+  .concern-tx tr + tr > td { padding-left: 0; padding-right: 0; }
+  .concern-tx tr > td:last-child { padding-bottom: .6rem; }
+  .concern-tx td[data-lbl]:not(.ctx-tx)::before { content: attr(data-lbl); display: block; font-size: .68rem; font-style: normal;
+    font-weight: 700; letter-spacing: .05em; text-transform: uppercase; color: color-mix(in srgb, var(--c) 55%, #64748b); }
+}

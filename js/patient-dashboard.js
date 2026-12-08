@@ -22,7 +22,10 @@ import {
   fetchTranscriptRecords, socialHistoryEntries, toBullets, allTreatmentPlans,
   parseTimeline, extractSection,
 } from "./transcripts.js";
-import { readSidecar, planFromSidecar, planFromText, canonicalCategory } from "./plan-editor.js";
+import {
+  readSidecar, planFromSidecar, planFromText, canonicalCategory,
+  treatmentLines, rowAreas, scheduleLabels, schedulesOf, quoteRows, quoteShown,
+} from "./plan-editor.js";
 import { createPlanOverview } from "./plan-overview.js";
 import { monthKey, monthLabel } from "./master-plan-api.js";
 import { CONCERN_COLOURS } from "./plan-api.js";
@@ -1965,7 +1968,9 @@ function planGroupHtml(group, isLatest) {
   const first = group[0];
   const dateText = first.date ? formatShortDate(first.date) : (first.dateText || "Undated");
   const staff = [...new Set(group.map((p) => p.staff).filter(Boolean))].join(", ");
-  const concerns = group.reduce((n, p) => n + p.parsed.concerns.length, 0);
+  const shown = group.map(planConcerns);
+  const concerns = shown.reduce((n, list) => n + list.length, 0);
+  const areas = shown.reduce((n, list) => n + list.reduce((m, c) => m + areaCount(c), 0), 0);
   // Consultations here whose plan can go into the master plan
   const addable = group.filter((p) => { const c = consultPlanOf(p); return c && c.intent !== "reviewing_existing" && c.concerns.length; });
   const kind = addable.length ? "plan" : concerns ? "manual" : "review";
@@ -1982,7 +1987,8 @@ function planGroupHtml(group, isLatest) {
         <span class="sum-left">
           <span class="tp-date">${escapeHtml(dateText)}</span>
           ${staff ? `<span class="tp-by">${escapeHtml(staff)}</span>` : ""}
-          ${concerns ? `<span class="hint">${concerns} ${concerns === 1 ? "concern" : "concerns"}</span>` : ""}
+          ${concerns ? `<span class="hint">${concerns} ${concerns === 1 ? "concern" : "concerns"}${
+            areas ? ` · ${areas} ${areas === 1 ? "area" : "areas"}` : ""}</span>` : ""}
           ${state}
           ${isLatest ? `<span class="tp-latest">Latest</span>` : ""}
           ${group.some((p) => p.matchedByName) ? `<span class="task-flag neutral">Matched by name</span>` : ""}
@@ -2020,7 +2026,8 @@ function markPlanStates(root, sources) {
 
 
 function planBodyHtml(p) {
-  const { intro, concerns, timeline } = p.parsed;
+  const { intro, timeline } = p.parsed;
+  const concerns = planConcerns(p);
 
   // Unstructured plans (e.g. "REVIEW OF EXISTING PLAN") show as a clean note
   if (!concerns.length && !timeline.length) {
@@ -2037,40 +2044,107 @@ function planBodyHtml(p) {
     ${steps ? planTimelineHtml(consult) : timeline.length ? timelineHtml(timeline) : ""}`;
 }
 
-function fieldHtml(lines) {
-  if (!lines.length) return `<span class="missing">—</span>`;
-  if (lines.length === 1) return escapeHtml(lines[0]);
-  return `<ul class="pc-list">${lines.map((l) => `<li>${escapeHtml(l)}</li>`).join("")}</ul>`;
+// The concerns to show for one consultation: the structured plan when there is one, otherwise what the plan text gives
+function planConcerns(p) {
+  const consult = consultPlanOf(p);
+  if (consult && consult.intent !== "reviewing_existing" && consult.concerns.length) return consult.concerns;
+  return p.parsed.concerns.map((c) => {
+    const cat = canonicalCategory(c.title);
+    return {
+      concern_category: cat,
+      title: cat ? "" : c.title,
+      description: c.description.join(" "),
+      area: c.area.join(", "),
+      treatment: c.treatment.join("\n"),
+      frequency_interval: c.frequency.join("\n"),
+      quote: c.quote.join("\n"),
+      comments: c.comments.join("\n"),
+    };
+  });
 }
 
-function concernHtml(c) {
+const areaKey = (s) => String(s || "").trim().toLowerCase().replace(/\s+/g, " ");
+
+// One row per treatment: its area (the concern's area when it has none of its own), how often, quote and comment
+function concernRows(c) {
+  const names = treatmentLines(c);
+  if (!names.length) {
+    return [{ area: String(c.area || "").trim(), name: "", freq: String(c.frequency_interval || "").trim(),
+      quote: String(c.quote || "").trim(), note: "" }];
+  }
+  const areas = rowAreas(c);
+  const labels = scheduleLabels(c);
+  const sch = schedulesOf(c);
+  const quotes = quoteRows(c);
+  const rows = names.map((name, i) => {
+    let freq = labels[i] || "";
+    let note = (sch[i] && sch[i].note) || "";
+    if (note && freq === note) note = "";                                   // couldn't be read as a schedule: it's the frequency
+    else if (note && freq.endsWith(` · ${note}`)) freq = freq.slice(0, -(note.length + 3));
+    return { area: String(areas[i] || c.area || "").trim(), name, freq, quote: quoteShown(quotes[i] || "", name), note };
+  });
+  // One frequency written for several treatments (older plans) applies to all of them
+  const freqs = String(c.frequency_interval || "").split(/\n+/).map((s) => s.trim()).filter((s) => s && s !== "—");
+  if (rows.length > 1 && freqs.length === 1 && !Array.isArray(c.schedules)) {
+    rows.forEach((r) => { if (!r.freq) r.freq = rows[0].freq; });
+  }
+  return rows;
+}
+
+// Same-area rows sit together, in the order their area first appears
+function areaGroups(rows) {
+  const map = new Map();
+  rows.forEach((r) => {
+    const k = areaKey(r.area);
+    if (!map.has(k)) map.set(k, { area: r.area, rows: [] });
+    map.get(k).rows.push(r);
+  });
+  return [...map.values()];
+}
+
+const areaCount = (c) => new Set(concernRows(c).map((r) => areaKey(r.area)).filter(Boolean)).size;
+
+// Quote with the dollar amounts in bold: "$998 for 2 applicators"
+const priceHtml = (s) => escapeHtml(s)
+  .replace(/\$\s?\d[\d,]*(?:\.\d{1,2})?/g, (m) => `<b class="concern-price">${m}</b>`)
+  .replace(/\n/g, "<br>");
+const ctxNone = (t) => `<span class="ctx-none">${t}</span>`;
+
+function concernHtml(c, i) {
+  const cat = c.concern_category || "";
+  const heading = cat ? conLookOf(cat).label : (c.title || c.description || "Concern");
+  const sub = cat || c.title ? c.description : "";
+  const groups = areaGroups(concernRows(c));
+  const named = groups.filter((g) => g.area).length;
+
+  const body = groups.map((g) => `<tbody class="ctx-grp">${g.rows.map((r, k) => `
+    <tr>
+      ${k ? "" : `<td class="ctx-area"${g.rows.length > 1 ? ` rowspan="${g.rows.length}"` : ""}><span>${ICONS.mapPin}${
+        g.area ? escapeHtml(g.area) : "<em>Area not set</em>"}</span></td>`}
+      <td class="ctx-tx" data-lbl="Treatment">${r.name ? escapeHtml(r.name) : ctxNone("Not recorded")}</td>
+      <td data-lbl="Frequency"${r.freq ? "" : ' class="is-empty"'}>${r.freq ? escapeHtml(r.freq).replace(/\n/g, "<br>") : ctxNone("Not discussed")}</td>
+      <td data-lbl="Quote"${r.quote ? "" : ' class="is-empty"'}>${r.quote ? priceHtml(r.quote) : ctxNone("Not discussed")}</td>
+      <td class="ctx-note${r.note ? "" : " is-empty"}" data-lbl="Comment">${r.note ? escapeHtml(r.note) : ctxNone("—")}</td>
+    </tr>`).join("")}</tbody>`).join("");
+
   return `
-    <article class="concern">
+    <article class="concern"${cat ? ` data-con="${escapeHtml(cat)}"` : ""}>
       <header class="concern-head">
-        ${c.letter ? `<span class="concern-badge">${escapeHtml(c.letter)}</span>` : ""}
+        <span class="concern-badge">${String.fromCharCode(65 + i)}</span>
         <div class="concern-titles">
-          <h4>${escapeHtml(c.title || "Concern")}</h4>
-          ${c.description.length ? `<p>${c.description.map(escapeHtml).join(" ")}</p>` : ""}
+          <h4${cat ? " data-con-label" : ""}>${escapeHtml(heading)}</h4>
+          ${sub ? `<p>${escapeHtml(sub)}</p>` : ""}
         </div>
-        ${c.area.length ? `<span class="concern-area">${escapeHtml(c.area.join(", "))}</span>` : ""}
+        ${named ? `<span class="concern-count">${named} ${named === 1 ? "area" : "areas"}</span>` : ""}
       </header>
-      <dl class="concern-grid">
-        <div><dt>Treatment</dt><dd>${fieldHtml(c.treatment)}</dd></div>
-        <div><dt>Frequency / interval</dt><dd>${fieldHtml(c.frequency)}</dd></div>
-        <div><dt>Quote</dt><dd>${quoteHtml(c.quote)}</dd></div>
-        <div class="full"><dt>Comments</dt><dd>${fieldHtml(c.comments)}</dd></div>
-      </dl>
+      <table class="concern-tx">
+        <colgroup><col class="c-area"><col class="c-tx"><col class="c-freq"><col class="c-quote"><col class="c-note"></colgroup>
+        <thead><tr><th>${ICONS.mapPin}Area</th><th>Treatment</th><th>Frequency</th><th>Quote</th><th>Comment</th></tr></thead>
+        ${body}
+      </table>
+      ${c.comments ? `<div class="concern-note">${ICONS.sms}<span>${escapeHtml(c.comments).replace(/\n/g, "<br>")}</span></div>` : ""}
     </article>`;
 }
-
-// Quote lines with the dollar amounts in bold: "Hyalase - $195 per session"
-function quoteHtml(lines) {
-  if (!lines.length) return `<span class="missing">—</span>`;
-  const one = (l) => escapeHtml(l).replace(/\$\s?\d[\d,]*(?:\.\d{1,2})?/g, (m) => `<b class="concern-price">${m}</b>`);
-  if (lines.length === 1) return one(lines[0]);
-  return `<ul class="pc-list">${lines.map((l) => `<li>${one(l)}</li>`).join("")}</ul>`;
-}
-
 // "August 2026" -> "Aug 2026" (other labels unchanged)
 function shortMonth(label) {
   const m = /^([A-Za-z]{3})[a-z]*\.?\s+(\d{4})$/.exec(label || "");
@@ -2140,9 +2214,9 @@ const conLookOf = (name) => conLook.get(name) || conLook.get(canonicalCategory(n
 
 // The settings arrived after the timelines were drawn: put the clinic's names and colours on them
 function paintConcerns(root) {
-  root.querySelectorAll(".tl-tx[data-con]").forEach((n) => {
+  root.querySelectorAll(".tl-tx[data-con], .concern[data-con]").forEach((n) => {
     const k = conLookOf(n.dataset.con);
-    n.style.setProperty("--c", k.colour);
+    if (n.classList.contains("tl-tx")) n.style.setProperty("--c", k.colour);   // concern cards keep their A/B/C colours
     const label = n.querySelector("[data-con-label]");
     if (label) label.textContent = k.label;
   });
