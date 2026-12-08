@@ -129,7 +129,9 @@ async function renderPdf(doc, opts = {}) {
     image: { type: "jpeg", quality: 0.92 },
     html2canvas: { scale: 2, backgroundColor: "#ffffff", logging: false, scrollX: 0, scrollY: 0 },
     jsPDF: { unit: "mm", format: "a4", orientation: "portrait" },
-    pagebreak: { mode: ["css", "legacy"], avoid: [".q", ".block", "tr", ".sig"] },
+    // A long Text block may split, but only between its paragraphs, list items and headings
+    pagebreak: { mode: ["css", "legacy"], avoid: [".q", ".block:not(.is-long)", "tr", ".sig",
+      ".block.is-long p", ".block.is-long li", ".block.is-long h1", ".block.is-long h2", ".block.is-long h3"] },
   };
   const body = `<style>${doc.css}</style><div class="${doc.docClass || "pdfdoc"}">${doc.inner}</div>`;
   // The PDF tool centres its page box on the screen, and the scrollbar can make that centring differ

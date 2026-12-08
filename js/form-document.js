@@ -93,6 +93,13 @@ const CSS = `
   .pdfdoc.is-fit table.grid th, .pdfdoc.is-fit table.grid td { padding: 4px 8px; }
   .pdfdoc.is-fit .sig img { height: 56px; }
   .pdfdoc.is-fit .sig-box { height: 48px; }
+  .pdfdoc.is-fit .fe-rich p { margin: 0 0 4px; }
+  .pdfdoc.is-fit .fe-rich ul, .pdfdoc.is-fit .fe-rich ol { margin: 0 0 4px; }
+  .pdfdoc.is-fit .fe-rich li { margin: 0 0 1px; }
+  .pdfdoc.is-fit .fe-rich h2 { margin: 5px 0 3px; }
+  .pdfdoc.is-fit .fe-rich hr { margin: 6px 0; }
+  /* A long Text block can carry on to the next page (it's split between paragraphs, never through a line) */
+  .pdfdoc .block.is-long { page-break-inside: auto; }
 `;
 
 // Alignment is set directly on each element so the portal's own page styles
@@ -462,9 +469,11 @@ export function buildFormDocument({ sub, ver, letterhead: lh, images = {}, blank
           (cap ? `<div style="margin-top:4px;font-size:8.5pt;line-height:1.35;color:#475569;text-align:center !important;">${esc(cap)}</div>` : "") +
           "</div>"
         : "";
-      return `<div class="block${src ? ` tbp tbp-${pic.side}` : ""}" style="${box}${src ? "overflow:hidden;" : ""}">${img}${
+      // Long text (about a third of a page or more) may split between pages, so it doesn't leave a gap
+      const long = content.replace(/<[^>]*>/g, "").length > 700;
+      return `<div class="block${src ? ` tbp tbp-${pic.side}` : ""}${long ? " is-long" : ""}" style="${box}${src ? "overflow:hidden;" : ""}">${img}${
         f.label ? `<h2>${esc(f.label)}</h2>` : ""}${
-        content ? `<div style="font-size:${fs}pt;line-height:1.55;">${content}</div>` : ""}</div>`;
+        content ? `<div style="font-size:${fs}pt;line-height:${fit ? 1.4 : 1.55};">${content}</div>` : ""}</div>`;
     }
 
     const raw = sub.answers[f.id];
