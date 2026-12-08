@@ -509,11 +509,12 @@ function router() {
   }
 
   const navKey = ["patient", "fill", "form-record", "ssp", "consult", "notes", "email"].includes(page) ? "patients"
+    : page === "image-bank" && param.split("/")[0] === "patient-photos" ? "patient-photos"   // the Patient Photos shortcut
     : ["image-bank", "aftercare-bank", "ssp-products", "specialist-bank"].includes(page) ? "forms"
     : page === "prescriptions" ? "tasks"
     : page === "settings" && param.split("/")[0] === "recall" ? "recall" : page;
     els.navItems.forEach((a) => {
-    const active = a.dataset.page === navKey;
+    const active = (a.dataset.nav || a.dataset.page) === navKey;   // data-nav: a shortcut into another page
     a.classList.toggle("active", active);
     if (active) a.setAttribute("aria-current", "page");
     else a.removeAttribute("aria-current");
