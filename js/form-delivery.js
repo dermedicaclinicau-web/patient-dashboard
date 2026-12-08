@@ -198,7 +198,7 @@ const blobToBase64 = (blob) => new Promise((resolve, reject) => {
 // Image Bank pictures and photos used by the form, ready to go into the PDF
 async function preloadImages(fields, answers = {}) {
   const ids = [...new Set((fields || [])
-    .filter((f) => f.type === "image" && f.source !== "staff" && f.fileId)
+    .filter((f) => ((f.type === "image" && f.source !== "staff") || f.type === "text_block") && f.fileId)
     .map((f) => f.fileId))];
   const out = {};
   await Promise.all(ids.map((id) => bankImage(id).then((src) => { out[id] = src; }).catch(() => {})));

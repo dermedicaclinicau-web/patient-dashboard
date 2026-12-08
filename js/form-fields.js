@@ -982,7 +982,7 @@ export function createField(type, id) {
     case "rich_text": f.size = "medium"; f.starter = ""; break;
     case "date": f.range = "any"; break;
     case "signature": f.signer = "patient"; f.showNameDate = true; break;
-    case "text_block": f.text = ""; f.html = ""; break;
+    case "text_block": f.text = ""; f.html = ""; f.fileId = ""; f.fileName = ""; f.alt = ""; f.picSide = "right"; f.picSize = "medium"; break;
     case "space": f.size = "medium"; break;
     case "number": f.min = null; f.max = null; f.unit = ""; break;
     case "sub_checks":
@@ -1097,6 +1097,13 @@ export function cleanField(f) {
     case "text_block":
       out.text = clip(f.text, 5000);
       out.html = f.html ? cleanRichHtml(f.html).slice(0, 30000) : "";
+      out.fileId = DRIVE_ID.test(f.fileId || "") ? f.fileId : "";   // Picture beside the text
+      if (out.fileId) {
+        out.fileName = clip(f.fileName, 120);
+        out.alt = clip(f.alt, 200);
+        out.picSide = pick(f.picSide, ["right", "left"], "right");
+        out.picSize = pick(f.picSize, ["small", "medium", "large"], "medium");
+      }
       break;
     case "space": out.size = pick(f.size, ["small", "medium", "large"], "medium"); break;
     case "number": out.min = numOrNull(f.min); out.max = numOrNull(f.max); out.unit = clip(f.unit, 20); break;
@@ -1357,6 +1364,13 @@ export function textBlockHtml(f) {
   return f.text ? `<p>${esc(f.text).replace(/\n/g, "<br>")}</p>` : "";
 }
 
+// A Text block's picture beside the text: which side, and its width as a % of the block. null if none.
+export const TB_PIC_SIZES = { small: 25, medium: 33, large: 45 };
+export function textBlockPic(f) {
+  if (!f || f.type !== "text_block" || !f.fileId) return null;
+  return { side: f.picSide === "left" ? "left" : "right", pct: TB_PIC_SIZES[f.picSize] || 33 };
+}
+
 // ctx: { live, fields, consentForms, letterhead, calcValues }
 export function renderField(f, ctx = {}) {
   const live = !!ctx.live;
@@ -1566,7 +1580,12 @@ export function renderField(f, ctx = {}) {
         (live ? "" : '<div class="fe-help fe-help-after">Filled in from the patient\'s record.</div>');
     case "text_block": {
       const body = textBlockHtml(f);
-      return `<div class="fe-block">${f.label ? `<div class="fe-block-h">${esc(f.label)}</div>` : ""}${
+      // The picture comes first, so it sits in the top corner and the heading and text flow around it
+      const pic = textBlockPic(f);
+      const img = pic
+        ? `<span class="fe-tb-pic${pic.side === "left" ? " is-left" : ""}" style="width:${pic.pct}%" data-bank-img="${esc(f.fileId)}" data-alt="${esc(f.alt || "")}"><span class="fe-img-loading">${svg(ICONS.image)}</span></span>`
+        : "";
+      return `<div class="fe-block${pic ? ` has-pic pic-${pic.side}` : ""}">${img}${f.label ? `<div class="fe-block-h">${esc(f.label)}</div>` : ""}${
         body || (live ? "" : '<p class="fe-ph">Click to write the information patients need to read.</p>')}</div>`;
     }
     case "consumables": {
@@ -1789,7 +1808,20 @@ function typeSettings(f, ctx = {}) {
 
     case "text_block":
       return `<div class="fe-insp-field"><span class="fe-insp-label">Text</span><div data-role="tb-editor"></div>
-        <small class="fe-note">Use the toolbar for headings, sizes, colours and lists.</small></div>`;
+        <small class="fe-note">Use the toolbar for headings, sizes, colours and lists.</small></div>` +
+        `<div class="fe-insp-field"><span class="fe-insp-label">Picture beside the text (optional)</span>
+          ${f.fileId ? `<div class="fe-img-pick"><span class="fe-img-thumb" data-bank-img="${esc(f.fileId)}"></span>
+            <span class="fe-img-name" title="${esc(f.fileName || "")}">${esc(f.fileName || "Chosen picture")}</span></div>` : ""}
+          <div class="fe-img-btns">
+            <button type="button" class="lh-btn" data-act="img-pick">${f.fileId ? "Change" : "Choose from Image Bank"}</button>
+            <label class="lh-btn">Upload from computer<input type="file" data-img-upload accept="image/png,image/jpeg,image/webp,image/gif" hidden /></label>
+            ${f.fileId ? '<button type="button" class="lh-btn is-quiet" data-act="img-clear">Remove</button>' : ""}
+          </div>
+          <small class="fe-note">It sits in the top corner and the text flows around it, then carries on underneath. On phones it goes above the text.
+            Uploads are saved into the Image Bank.</small></div>` +
+        (f.fileId ? `<div class="fe-two">${
+          setting("Side", choose("picSide", [["right", "Right"], ["left", "Left"]], f.picSide || "right"))}${
+          setting("Size", choose("picSize", [["small", "Small"], ["medium", "Medium"], ["large", "Large"]], f.picSize || "medium"))}</div>` : "");
 
     case "space":
       return setting("Height", choose("size", [["small", "Small"], ["medium", "Medium"], ["large", "Large"]], f.size || "medium"));

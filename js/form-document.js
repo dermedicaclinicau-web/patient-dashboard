@@ -6,6 +6,7 @@ import { formatCalc } from "./form-calc.js";
 import { visibleIds } from "./form-conditions.js";
 import { esc, normaliseField, patientParts, INLINE_TYPES, fieldStyle, imageSizing, textBlockHtml, clinicianParts, tableCols, tableHeadAlign,
 specialistParts, specialistBlockHtml, spanUnits, tableColWidths, tableSums, fmtCol, fmtInv, isNumCol, tableInvoice, buttonHref, payStatus, tableCellAlign,
+textBlockPic,
  } from "./form-fields.js";
 import { cleanRichHtml, richText } from "./rich-html.js";
 import { markSummary } from "./marking-sets.js";
@@ -77,6 +78,9 @@ const CSS = `
   .pdfdoc .box { display: inline-block; width: 12px; height: 12px; margin-right: 6px; border: 1.3px solid #1a1a1a; vertical-align: -1px; }
   .pdfdoc .box.round { border-radius: 50%; }
   .pdfdoc .sig-box { height: 64px; border-bottom: 1px solid #1a1a1a; }
+  /* Text block with a picture beside the text: a dividing line starts below the picture, and lists stay clear of a left picture */
+  .pdfdoc .tbp hr { clear: both; }
+  .pdfdoc .tbp-left ul, .pdfdoc .tbp-left ol { overflow: hidden; }
   /* "Fit on one A4 page": the same document, laid out more tightly (text sizes unchanged) */
   .pdfdoc.is-fit h1 { margin: 0 0 2px; }
   .pdfdoc.is-fit .meta { margin: 0 0 8px; }
@@ -447,7 +451,15 @@ export function buildFormDocument({ sub, ver, letterhead: lh, images = {}, blank
     if (f.type === "text_block") {
       const fs = { small: 9, normal: 10, large: 11.5 }[st.textSize] || 10;
       const content = textBlockHtml(f);
-      return `<div class="block" style="${box}">${f.label ? `<h2>${esc(f.label)}</h2>` : ""}${
+      // Picture beside the text: floated into the top corner, so the heading and text flow around it
+      const pic = textBlockPic(f);
+      const src = pic && images[f.fileId];
+      const img = src
+        ? `<img src="${src}" alt="" style="float:${pic.side} !important;width:${pic.pct}%;height:auto;margin:${
+            pic.side === "left" ? "2px 14px 8px 0" : "2px 0 8px 14px"};border-radius:4px;">`
+        : "";
+      return `<div class="block${src ? ` tbp tbp-${pic.side}` : ""}" style="${box}${src ? "overflow:hidden;" : ""}">${img}${
+        f.label ? `<h2>${esc(f.label)}</h2>` : ""}${
         content ? `<div style="font-size:${fs}pt;line-height:1.55;">${content}</div>` : ""}</div>`;
     }
 
