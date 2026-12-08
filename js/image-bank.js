@@ -2045,11 +2045,23 @@ function createBank(host, { mode = "manage", canEdit = false, onPick = null, sta
 // match: the start of the folder's name (capitals, spaces and punctuation don't matter)
 const SHORTCUTS = {
   "patient-photos": {
-    title: "Patient Photos", match: "BEFORE and AFTER Photos",
+    title: "Patient Photos", match: "BEFORE and AFTER Photos", nav: "#/image-bank/patient-photos",
     blurb: "Before and after photos, kept in the Image Bank. Check the consent forms in Timely and Team App before using a photo.",
   },
 };
 const folderKey = (s) => String(s || "").toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
+
+// The sidebar: the shortcut's own link is the page you're on (the router highlights Form Builder for every Image Bank page)
+function markNav(href) {
+  const items = [...document.querySelectorAll(".nav-item")];
+  const mine = items.filter((a) => a.getAttribute("href") === href);
+  if (!mine.length) return;
+  items.forEach((a) => {
+    const on = mine.includes(a);
+    a.classList.toggle("active", on);
+    if (on) a.setAttribute("aria-current", "page"); else a.removeAttribute("aria-current");
+  });
+}
 
 // Which folder to open first: { id, shortcut, missing }
 async function startFolder() {
@@ -2090,6 +2102,10 @@ export async function mountImageBank(container, { isAdmin = false } = {}) {
     <div data-role="move"></div>
     <div data-role="bank"></div>`;
   container.replaceChildren(root);
+  if (sc && sc.nav) {
+    markNav(sc.nav);
+    requestAnimationFrame(() => { if (root.isConnected) markNav(sc.nav); });   // in case the router marks the menu after the page opens
+  }
   const bank = createBank(root.querySelector('[data-role="bank"]'), { mode: "manage", canEdit, start: start.id });
   if (start.missing) {
     showToast(sc ? `The ${sc.title} folder couldn't be found. It may have been renamed, so the whole Image Bank is showing.`
