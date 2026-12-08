@@ -4,7 +4,7 @@
 import { escapeHtml } from "./utils.js";
 import { toBullets } from "./transcripts.js";
 
-const LABEL_RE = /^([A-Za-z][A-Za-z0-9 /&'(),-]{0,40}?)\s*:\s+([\s\S]+)$/;   // "Occupation: Airbnb host"
+const LABEL_RE = /^([A-Za-z][A-Za-z0-9 /&'(),-]{0,40}?)\s*:\s+([\s\S]+)$/;   // "Occupation: Airbnb host" (first colon)
 const SHORT = 60;   // an answer up to this long goes in a box; longer ones get their own list
 
 const tidy = (s) => {
@@ -19,24 +19,47 @@ export function socialPoints(text) {
     .map(tidy).filter(Boolean);
 }
 
-export function socialHistoryBodyHtml(text) {
+// One short line per point, each keeping its heading ("Personal life events: Lives alone").
+// Used to start the Edit list and for "New from consultations", so no line is a whole paragraph.
+export function socialLines(text) {
+  return toBullets(text).flatMap((b) => {
+    const m = LABEL_RE.exec(String(b || "").trim());
+    if (!m) return socialPoints(b);
+    const label = m[1].trim();
+    return socialPoints(m[2]).map((p) => `${label}: ${p}`);
+  });
+}
+
+// items: [{ text, title?, tag? }] (tag = HTML, e.g. a "New" tag). Lines with the same heading sit together.
+export function socialListHtml(items) {
+  const groups = new Map();   // heading -> { label, points }
+  const loose = [];
+  (items || []).forEach((it) => {
+    const raw = String(it.text || "").trim();
+    const m = LABEL_RE.exec(raw);
+    const pts = socialPoints(m ? m[2] : raw).map((p) => ({ text: p, title: it.title || "", tag: it.tag || "" }));
+    if (!pts.length) return;
+    if (!m) { loose.push(...pts); return; }
+    const k = m[1].trim().toLowerCase();
+    if (!groups.has(k)) groups.set(k, { label: m[1].trim(), points: [] });
+    groups.get(k).points.push(...pts);
+  });
   const facts = [];
   const blocks = [];
-  const loose = [];
-  toBullets(text).forEach((b) => {
-    const m = LABEL_RE.exec(String(b || "").trim());
-    if (!m) { loose.push(...socialPoints(b)); return; }
-    const label = m[1].trim();
-    const points = socialPoints(m[2]);
-    if (!points.length) return;
-    if (points.length === 1 && points[0].length <= SHORT) facts.push([label, points[0]]);
-    else blocks.push([label, points]);
-  });
-  const list = (items) => `<ul class="shx-points">${items.map((p) => `<li>${escapeHtml(p)}</li>`).join("")}</ul>`;
+  groups.forEach((g) => (g.points.length === 1 && g.points[0].text.length <= SHORT ? facts : blocks).push(g));
+  const tip = (p) => (p.title ? ` title="${escapeHtml(p.title)}"` : "");
+  const list = (ps) => `<ul class="shx-points">${ps.map((p) => `<li${tip(p)}>${escapeHtml(p.text)}${p.tag}</li>`).join("")}</ul>`;
   return [
-    facts.length ? `<dl class="shx-facts">${facts.map(([k, v]) =>
-      `<div><dt>${escapeHtml(k)}</dt><dd>${escapeHtml(v)}</dd></div>`).join("")}</dl>` : "",
-    ...blocks.map(([k, items]) => `<div class="shx-block"><p class="shx-label">${escapeHtml(k)}</p>${list(items)}</div>`),
+    facts.length ? `<dl class="shx-facts">${facts.map((g) => {
+      const p = g.points[0];
+      return `<div${tip(p)}><dt>${escapeHtml(g.label)}</dt><dd>${escapeHtml(p.text)}${p.tag}</dd></div>`;
+    }).join("")}</dl>` : "",
+    ...blocks.map((g) => `<div class="shx-block"><p class="shx-label">${escapeHtml(g.label)}</p>${list(g.points)}</div>`),
     loose.length ? list(loose) : "",
-  ].join("") || '<p class="empty-note">Nothing recorded.</p>';
+  ].join("");
+}
+
+// A consultation's Social History text
+export function socialHistoryBodyHtml(text) {
+  return socialListHtml(toBullets(text).map((t) => ({ text: t }))) || '<p class="empty-note">Nothing recorded.</p>';
 }

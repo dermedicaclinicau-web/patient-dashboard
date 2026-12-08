@@ -2,6 +2,7 @@ import { extractAny, toBullets } from "./transcripts.js";
 import { fetchClinicalProfile, saveClinicalSection } from "./clinical-profile.js";
 import { escapeHtml, showToast } from "./utils.js";
 import { confirmDialog } from "./dialog.js";
+import { socialListHtml, socialLines } from "./social-history-format.js";
 
 const svg = (p, cls = "") =>
   `<svg ${cls ? `class="${cls}" ` : ""}viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${p}</svg>`;
@@ -306,7 +307,7 @@ function renderCard(root, card) {
   }
 
   if (section) {
-    const sugs = suggestionsFor(section, list);
+    const sugs = suggestionsFor(section, list, key);
     st.suggestions[key] = sugs;
     countEl.textContent = section.items.length;
     body.innerHTML = suggestionsHtml(sugs) + curatedHtml(key, section) + (list.length ? consultHistoryHtml(key, list) : "");
@@ -318,7 +319,7 @@ function renderCard(root, card) {
 }
 
 // New items in consultations AFTER the list was last reconciled
-function suggestionsFor(section, list) {
+function suggestionsFor(section, list, key) {
   const since = Number(section.syncedThrough || 0);
   const have = new Set(section.items.map((i) => normItem(i.text)));
   const dismissed = new Set((section.dismissed || []).map(normItem));
@@ -328,7 +329,7 @@ function suggestionsFor(section, list) {
   list.forEach((r) => {
     const t = r.date ? r.date.getTime() : 0;
     if (!t || t <= since) return;
-    toBullets(r.text).forEach((b) => {
+    (key === "social" ? socialLines(r.text) : toBullets(r.text)).forEach((b) => {
       const k = normItem(b);
       if (!k || NONE_RE.test(b) || have.has(k) || dismissed.has(k) || seen.has(k)) return;
       seen.add(k);
@@ -389,12 +390,15 @@ async function startEdit(root, key, card) {
   const list = entriesFor(st, key);
 
   if (section) {
-    st.draft = section.items.map((it) => it.text);
+    // Social History: a long saved line ("Personal life events: …") opens as one line per point
+    st.draft = section.items.flatMap((it) => (key === "social" && it.text.length > 120 ? socialLines(it.text) : [it.text]));
     st.seed = null;
   } else {
-    // First edit: start from the latest consultation
+    // First edit: start from the latest consultation (Social History one point per line)
     const latest = list[0];
-    st.draft = latest ? toBullets(latest.text).map((b) => b.replace(/[.;,\s]+$/, "")) : [];
+    st.draft = !latest ? []
+      : key === "social" ? socialLines(latest.text)
+      : toBullets(latest.text).map((b) => b.replace(/[.;,\s]+$/, ""));
     st.seed = {
       through: latest && latest.date ? latest.date.getTime() : 0,
       texts: new Set(st.draft.map(normItem)),
@@ -560,8 +564,7 @@ function syncPreconsultSocial(root) {
       <strong>Updated ${escapeHtml(fmtDate(d))}</strong>
       ${ageHtml(d)}
       ${section.updatedBy ? `<span>· ${escapeHtml(section.updatedBy)}</span>` : ""}</p>
-    ${n ? `<ul class="hx-list">${section.items.map((it) => `<li>${labelled(it.text)}</li>`).join("")}</ul>`
-        : `<p class="empty-note">No social history recorded.</p>`}
+    ${n ? curatedItemsHtml("social", section.items) : `<p class="empty-note">No social history recorded.</p>`}
     <p class="hx-foot-note">Edit in the Social History section below.</p>`;
 }
 
@@ -595,6 +598,7 @@ function itemsHtml(key, text) {
   const bullets = toBullets(text);
   if (!bullets.length) return "";
   if (bullets.length === 1 && NONE_RE.test(bullets[0])) return noneHtml(key, bullets[0]);
+  if (key === "social") return socialListHtml(bullets.map((b) => ({ text: b })));
 
   if (key === "allergies") {
     return `<div class="hx-chips">${bullets.map((b) => NONE_RE.test(b)
@@ -608,6 +612,7 @@ function itemsHtml(key, text) {
 function curatedItemsHtml(key, items) {
   if (items.length === 1 && NONE_RE.test(items[0].text)) return noneHtml(key, items[0].text);
   const tag = (it) => (isNewItem(it) ? `<span class="hx-new">New</span>` : "");
+  if (key === "social") return socialListHtml(items.map((it) => ({ text: it.text, title: addedTitle(it), tag: tag(it) })));
 
   if (key === "allergies") {
     return `<div class="hx-chips">${items.map((it) => {
