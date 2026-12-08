@@ -27,6 +27,7 @@ import {
   treatmentLines, rowAreas, scheduleLabels, schedulesOf, quoteRows, quoteShown,
 } from "./plan-editor.js";
 import { createPlanOverview } from "./plan-overview.js";
+import { socialHistoryBodyHtml } from "./social-history-format.js";
 import { monthKey, monthLabel } from "./master-plan-api.js";
 import { CONCERN_COLOURS } from "./plan-api.js";
 import { openPlanReview } from "./master-plan-review.js";
@@ -1862,20 +1863,15 @@ function shortDate(r) {
 }
 
 function socialHistoryHtml(entries) {
-  return `<div class="sh-list">${entries.map((e) => {
-    const bullets = toBullets(e.text);
-    return `
+  return `<div class="sh-list">${entries.map((e) => `
       <div class="sh-entry">
         <p class="sh-head">
           <span class="sh-date">${escapeHtml(shortDate(e))}</span>
-          <span class="sh-sep">—</span>
-          <span>Social history</span>
           ${e.staff ? `<span class="sh-staff">· ${escapeHtml(e.staff)}</span>` : ""}
           ${e.matchedByName ? `<span class="task-flag neutral">Matched by name</span>` : ""}
         </p>
-        <ul class="pc-list">${bullets.map((b) => `<li>${escapeHtml(b)}</li>`).join("")}</ul>
-      </div>`;
-  }).join("")}</div>`;
+        ${socialHistoryBodyHtml(e.text)}
+      </div>`).join("")}</div>`;
 }
 
 /* ===================== Master plan ===================== */
