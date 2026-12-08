@@ -17686,3 +17686,8 @@ button.ph-tile:hover { border-color: #93c5fd; box-shadow: 0 4px 14px rgba(15, 23
 @media (max-width: 640px) {
   .ff-bar .ff-appt .ff-appt-i small { display: none; }   /* phones: time and services only; the full line is in the tooltip */
 }
+
+/* Privacy copy: the photo being edited (dragging on an iPad doesn't scroll the page) */
+.pm-canvas { touch-action: none; }
+.pm-canvas:focus { outline: none; }
+.pm-canvas:focus-visible { outline: 2px solid #38bdf8; outline-offset: 2px; }

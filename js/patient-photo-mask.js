@@ -304,6 +304,24 @@ const tidy = (b) => ({
 });
 const pos = (v) => (v && Number.isFinite(v.x) && Number.isFinite(v.y) ? { x: +v.x.toFixed(4), y: +v.y.toFixed(4) } : null);
 
+// Handles on a selected cover or logo: the 4 corners first, then the middle of each side
+const HANDLES = [[-1, -1], [1, -1], [-1, 1], [1, 1], [0, -1], [0, 1], [-1, 0], [1, 0]];
+const ROT_GAP = 30;   // how far above the frame the round turning handle sits (screen pixels)
+// A point in a shape's own frame (its centre at 0,0, turned with it), and back. g: { cx, cy, w, h, r }
+const local = (g, q) => {
+  const dx = q.x - g.cx;
+  const dy = q.y - g.cy;
+  const c = Math.cos(g.r || 0);
+  const sn = Math.sin(g.r || 0);
+  return { x: dx * c + dy * sn, y: -dx * sn + dy * c };
+};
+const world = (g, lx, ly) => {
+  const c = Math.cos(g.r || 0);
+  const sn = Math.sin(g.r || 0);
+  return { x: g.cx + lx * c - ly * sn, y: g.cy + lx * sn + ly * c };
+};
+const inside = (g, q) => { const l = local(g, q); return Math.abs(l.x) <= g.w / 2 && Math.abs(l.y) <= g.h / 2; };
+
 // Resolves true when a privacy copy was saved or removed, false when nothing changed
 export function openMaskEditor(p) {
   return new Promise((resolve) => {
@@ -327,8 +345,9 @@ export function openMaskEditor(p) {
     const gs = md.logo || st.logo || {};
     const logo = {
       on: !!gs.on, src: gs.src === "bank" ? "bank" : "clinic", id: String(gs.id || ""), name: String(gs.name || ""),
-      size: num(gs.size, 0.18, 0.05, 0.5), opacity: num(gs.opacity, 0.85, 0.2, 1), white: !!gs.white,
+      size: num(gs.size, 0.18, 0.05, 0.6), opacity: num(gs.opacity, 0.85, 0.2, 1), white: !!gs.white,
       x: Number.isFinite(gs.x) ? gs.x : null, y: Number.isFinite(gs.y) ? gs.y : null,   // null: bottom-right corner
+      r: num(gs.r, 0, -Math.PI, Math.PI),   // turned (radians)
     };
     let eyesOn = "eyes" in md ? !!md.eyes : true;
     let kind = md.kind === "pixel" ? "pixel" : "bar";
@@ -366,6 +385,10 @@ export function openMaskEditor(p) {
     let ctx = null;
     let s = 1;
     let drag = null;
+    let sel = null;            // the eye cover or logo being changed: { kind: "box", i } or { kind: "logo" }
+    let boxesEdited = false;   // covers moved, resized, turned, added or removed by hand (Look again asks first)
+    let rafId = 0;
+    let coarse = false;        // a finger: bigger handles to grab
     let logoImg = null;
     let logoWhite = null;
     let logoErr = "";
@@ -479,7 +502,7 @@ export function openMaskEditor(p) {
       else if (phase === "fin" && cropping) {
         text = "<b>Crop:</b> drag the box to move it, or a corner to resize it. Press <b>Done</b> when it's right.";
       } else if (phase === "fin") {
-        text = "<b>Step 3:</b> check the eyes are covered, and that Before, After and the logo are where you want them (drag them to move them). Then tick <b>I've checked the whole photo</b> and press <b>Save privacy copy</b>.";
+        text = "<b>Step 3:</b> check the eyes are covered, and that Before, After and the logo are where you want them. Drag them to move them; tap a cover or the logo to resize or turn it. Then tick <b>I've checked the whole photo</b> and press <b>Save privacy copy</b>.";
       } else if (results.length && cur < 0) {
         text = "You're looking at the original. <b>Tap a version</b> to use it, or describe a change to make a new one.";
       } else if (results.length) {
@@ -640,7 +663,7 @@ export function openMaskEditor(p) {
       const pad = Math.min(W, H) * 0.03;
       return {
         cx: logo.x == null ? W - pad - w / 2 : logo.x * W,
-        cy: logo.y == null ? H - pad - h / 2 : logo.y * H, w, h,
+        cy: logo.y == null ? H - pad - h / 2 : logo.y * H, w, h, r: logo.r || 0,
       };
     }
     function logoSrc() {
@@ -677,6 +700,44 @@ export function openMaskEditor(p) {
       const { pw, ph, gap } = pieces();
       W = layout === "side" ? pw * 2 + gap : pw;
       H = layout === "stacked" ? ph * 2 + gap : ph;
+    }
+    // The photo as taken ⇄ the finished picture (after the crop, both halves). Eye covers are kept on the photo as taken.
+    function outScale() {
+      if (!crop) return 1;
+      const { c, pw } = pieces();
+      return pw / Math.max(1e-6, crop.w * c.cw);
+    }
+    function toOut(px, py) {
+      if (!crop) return { x: px, y: py };
+      const { c, pw, ph, gap } = pieces();
+      const k = pw / Math.max(1e-6, crop.w * c.cw);
+      const second = (layout === "side" && px >= c.dx) || (layout === "stacked" && py >= c.dy);
+      const lx = px - (second ? c.dx : 0);
+      const ly = py - (second ? c.dy : 0);
+      return {
+        x: (lx - crop.x * c.cw) * k + (second && layout === "side" ? pw + gap : 0),
+        y: (ly - crop.y * c.ch) * k + (second && layout === "stacked" ? ph + gap : 0),
+      };
+    }
+    function toPhoto(ox, oy) {
+      if (!crop) return { x: ox, y: oy };
+      const { c, pw, ph, gap } = pieces();
+      const k = pw / Math.max(1e-6, crop.w * c.cw);
+      const second = (layout === "side" && ox >= pw + gap / 2) || (layout === "stacked" && oy >= ph + gap / 2);
+      const lx = ox - (second && layout === "side" ? pw + gap : 0);
+      const ly = oy - (second && layout === "stacked" ? ph + gap : 0);
+      return { x: lx / k + crop.x * c.cw + (second ? c.dx : 0), y: ly / k + crop.y * c.ch + (second ? c.dy : 0) };
+    }
+    // An eye cover where it shows on the finished picture, and back
+    function boxRect(b) {
+      const k = outScale();
+      const o = toOut(b.x * IW, b.y * IH);
+      return { cx: o.x, cy: o.y, w: b.w * IW * k, h: b.h * IW * k, r: b.r || 0 };
+    }
+    function setBox(b, g) {
+      const k = outScale();
+      const p0 = toPhoto(clamp(g.cx, 0, W), clamp(g.cy, 0, H));
+      Object.assign(b, { x: p0.x / IW, y: p0.y / IH, w: g.w / k / IW, h: g.h / k / IW, r: g.r || 0 });
     }
     // The photo (or AI version) with the eyes covered, as taken
     function covered() {
@@ -826,6 +887,7 @@ export function openMaskEditor(p) {
       if (!crop) crop = { x: 0.05, y: 0.05, w: 0.9, h: 0.9 };
       cropping = true;
       drag = null;
+      sel = null;
       drawSide();
       drawNext();
       syncSave();
@@ -857,17 +919,52 @@ export function openMaskEditor(p) {
         const r = logoRect();
         g.save();
         g.globalAlpha = logo.opacity;
-        g.drawImage(logoSrc(), r.cx - r.w / 2, r.cy - r.h / 2, r.w, r.h);
+        g.translate(r.cx, r.cy);
+        g.rotate(r.r);
+        g.drawImage(logoSrc(), -r.w / 2, -r.h / 2, r.w, r.h);
         g.restore();
       }
+    }
+    // The selected cover or logo, where it shows now (null if it's gone, e.g. the logo turned off)
+    function selRect() {
+      if (!sel) return null;
+      if (sel.kind === "logo") return logo.on && logoImg ? logoRect() : null;
+      return eyesOn && boxes && boxes[sel.i] ? boxRect(boxes[sel.i]) : null;
+    }
+    // A frame with handles round a selected cover (sides too) or the logo (corners only)
+    function drawFrame(g, sides) {
+      const hs = (coarse ? 14 : 10) / s;
+      const top = -g.h / 2 - ROT_GAP / s;
+      ctx.save();
+      ctx.translate(g.cx, g.cy);
+      ctx.rotate(g.r || 0);
+      ctx.lineWidth = 2 / s;
+      ctx.strokeStyle = "#38bdf8";
+      ctx.setLineDash([6 / s, 4 / s]);
+      ctx.strokeRect(-g.w / 2, -g.h / 2, g.w, g.h);
+      ctx.setLineDash([]);
+      ctx.beginPath();
+      ctx.moveTo(0, -g.h / 2);
+      ctx.lineTo(0, top);
+      ctx.stroke();
+      ctx.fillStyle = "#fff";
+      HANDLES.slice(0, sides ? 8 : 4).forEach(([sx, sy]) => {
+        ctx.fillRect((sx * g.w) / 2 - hs / 2, (sy * g.h) / 2 - hs / 2, hs, hs);
+        ctx.strokeRect((sx * g.w) / 2 - hs / 2, (sy * g.h) / 2 - hs / 2, hs, hs);
+      });
+      ctx.beginPath();
+      ctx.arc(0, top, hs * 0.7, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+      ctx.restore();
     }
     function redraw() {
       if (!ctx || !img || phase !== "fin") return;
       ctx.clearRect(0, 0, cropping ? IW : W, cropping ? IH : H);
       paint(ctx);
       if (cropping) { drawCropBox(); return; }
-      if (drag) {
-        const r = drag.kind === "logo" ? logoRect() : lblRect(drag.key);
+      if (drag && drag.kind === "label") {
+        const r = lblRect(drag.key);
         ctx.save();
         ctx.lineWidth = 2 / s;
         ctx.strokeStyle = "#38bdf8";
@@ -875,7 +972,12 @@ export function openMaskEditor(p) {
         ctx.strokeRect(r.cx - r.w / 2, r.cy - r.h / 2, r.w, r.h);
         ctx.restore();
       }
+      const g = selRect();
+      if (g) drawFrame(g, sel.kind === "box");
+      else sel = null;
     }
+    // While dragging: at most once a frame
+    function soon() { if (!rafId) rafId = requestAnimationFrame(() => { rafId = 0; redraw(); }); }
     function fit() {
       if (!img || !canvas || phase !== "fin") return;
       const stage = $('[data-role="stage"]');
@@ -902,7 +1004,10 @@ export function openMaskEditor(p) {
         <label class="pm-sw"><input type="checkbox" data-sc="eyes"${eyesOn ? " checked" : ""} /><span>Cover the eyes</span></label>
         ${eyesOn ? `<div class="pm-row"><small>How</small>${chip("data-kind", "bar", kind === "bar", "Black bar")}${chip("data-kind", "pixel", kind === "pixel", "Pixelate")}
           <button type="button" class="pm-link" data-pc="refind"${eyesBusy ? " disabled" : ""}>Look again</button></div>
-          <p class="pm-tip">${eyesBusy ? "Looking for eyes…" : esc(eyeMsg)}</p>` : ""}</div>`;
+          <p class="pm-tip">${eyesBusy ? "Looking for eyes…" : esc(eyeMsg)}</p>
+          <div class="pm-row"><button type="button" class="pm-chip" data-pc="addbox">+ Add cover</button>${
+            sel && sel.kind === "box" ? '<button type="button" class="pm-chip" data-pc="delbox">Remove this cover</button>' : ""}</div>
+          <p class="pm-tip">Tap a cover on the photo to change it: drag it to move it, a corner or side to resize it, the round handle to turn it.</p>` : ""}</div>`;
       const lays = `<div class="pm-row"><small>This photo is</small>${chip("data-lay", "single", layout === "single", "One photo")}${
         chip("data-lay", "side", layout === "side", "Side by side")}${chip("data-lay", "stacked", layout === "stacked", "One above the other")}</div>`;
       const lbl = lays + (layout === "single"
@@ -930,11 +1035,11 @@ export function openMaskEditor(p) {
             fromBank && logo.name ? esc(logo.name) : "From Image Bank…"}</button></div>
         ${logo.on ? `<div class="pm-opts">
           ${logoErr ? `<p class="pm-note is-bad">${esc(logoErr)}</p>` : !logoImg ? '<p class="pm-note">Loading the logo…</p>' : ""}
-          <label class="pm-row"><small>Size</small><input type="range" data-pr="logosize" min="0.05" max="0.5" step="0.01" value="${logo.size}" /></label>
+          <label class="pm-row"><small>Size</small><input type="range" data-pr="logosize" min="0.05" max="0.6" step="0.01" value="${logo.size}" /></label>
           <label class="pm-row"><small>Strength</small><input type="range" data-pr="logoop" min="0.2" max="1" step="0.05" value="${logo.opacity}" /></label>
           <label class="pm-sw"><input type="checkbox" data-sc="white"${logo.white ? " checked" : ""} /><span>Make it white (for dark photos)</span></label>
-          <p class="pm-tip">Drag the logo on the photo to move it.${logo.x != null
-            ? ' <button type="button" class="pm-link" data-pc="logohome">Back to the corner</button>' : ""}</p>
+          <p class="pm-tip">Tap the logo on the photo, then drag it to move it, a corner to resize it, or the round handle to turn it.${
+            logo.x != null || logo.r ? ' <button type="button" class="pm-link" data-pc="logohome">Back to the corner</button>' : ""}</p>
         </div>` : ""}`;
       const SHAPES = [["free", "Free"], ["photo", "As taken"], ["square", "Square"], ["portrait", "Portrait 4:5"], ["landscape", "Landscape 4:3"]];
       const two = layout !== "single";
@@ -994,6 +1099,8 @@ export function openMaskEditor(p) {
         const faces = (lm.detect(base()) || {}).faceLandmarks || [];
         if (!dlg.isConnected) return;
         boxes = faces.map((f) => eyeBar(f, IW, IH, kind));
+        boxesEdited = false;
+        if (sel && sel.kind === "box") sel = null;
         fresh();
         eyesFor = cur;
         eyeMsg = faces.length ? `${faces.length === 1 ? "1 face" : `${faces.length} faces`} found, eyes covered.`
@@ -1006,6 +1113,39 @@ export function openMaskEditor(p) {
         eyesBusy = false;
         if (dlg.isConnected) drawFin();
       }
+    }
+    // Look again: asks first when covers were changed by hand, as they're replaced
+    async function refind() {
+      if (boxesEdited && boxes && boxes.length && !(await confirmDialog({
+        title: "Look for the eyes again?",
+        message: "The covers you moved, resized, turned or added are replaced with new ones.",
+        confirmLabel: "Look again", tone: "warning",
+      }))) return;
+      findEyes();
+    }
+    // + Add cover: a new bar in the middle of the (first) photo, selected so it can be moved straight away
+    function addBox() {
+      if (!boxes) boxes = [];
+      if (boxes.length >= 40) { showToast("That's the most covers one photo can have (40)."); return; }
+      const g = layout === "side" ? { cx: W * 0.25, cy: H * 0.4, w: W * 0.15 }
+        : layout === "stacked" ? { cx: W / 2, cy: H * 0.2, w: W * 0.3 } : { cx: W / 2, cy: H * 0.4, w: W * 0.3 };
+      g.h = g.w * 0.3;
+      g.r = 0;
+      const b = { x: 0, y: 0, w: 0, h: 0, r: 0, k: kind, a: true };
+      setBox(b, g);
+      boxes.push(b);
+      sel = { kind: "box", i: boxes.length - 1 };
+      boxesEdited = true;
+      fresh();
+      changed();
+    }
+    function removeBox() {
+      if (!sel || sel.kind !== "box" || !boxes || !boxes[sel.i]) return;
+      boxes.splice(sel.i, 1);
+      sel = null;
+      boxesEdited = true;
+      fresh();
+      changed();
     }
 
     async function loadLogo() {
@@ -1042,47 +1182,126 @@ export function openMaskEditor(p) {
       loadLogo();
     }
 
-    /* --- dragging Before, After and the logo --- */
+    /* --- on the photo: drag Before and After; select, move, resize and turn the eye covers and the logo --- */
     const at = (e) => { const r = canvas.getBoundingClientRect(); return { x: (e.clientX - r.left) / s, y: (e.clientY - r.top) / s }; };
-    function overlayAt(q) {
-      const hit = (r) => Math.abs(q.x - r.cx) <= r.w / 2 && Math.abs(q.y - r.cy) <= r.h / 2;
-      if (logo.on && logoImg) { const r = logoRect(); if (hit(r)) return { kind: "logo", r }; }
-      if (labelsOn()) {
-        for (const k of ["a", "b"]) { const r = lblRect(k); if (hit(r)) return { kind: "label", key: k, r }; }
+    // A handle of shape g under the pointer: { type: "rot" } or { type: "size", sx, sy }
+    function handleAt(g, q, sides) {
+      const t = (coarse ? 22 : 12) / s;
+      const l = local(g, q);
+      if (Math.hypot(l.x, l.y + g.h / 2 + ROT_GAP / s) <= t) return { type: "rot" };
+      for (const [sx, sy] of HANDLES.slice(0, sides ? 8 : 4)) {
+        if (Math.abs(l.x - (sx * g.w) / 2) <= t && Math.abs(l.y - (sy * g.h) / 2) <= t) return { type: "size", sx, sy };
       }
       return null;
     }
+    // What's under the pointer: the selected item's handles first, then the logo, Before and After, the covers
+    function pickAt(q) {
+      const sg = selRect();
+      if (sg) {
+        const h = handleAt(sg, q, sel.kind === "box");
+        if (h) return { ...sel, ...h, g: sg };
+      }
+      if (logo.on && logoImg) { const r = logoRect(); if (inside(r, q)) return { kind: "logo", type: "move", g: r }; }
+      if (labelsOn()) {
+        for (const k of ["a", "b"]) {
+          const r = { ...lblRect(k), r: 0 };
+          if (inside(r, q)) return { kind: "label", key: k, type: "move", g: r };
+        }
+      }
+      if (eyesOn && boxes) {
+        for (let i = boxes.length - 1; i >= 0; i--) {
+          const r = boxRect(boxes[i]);
+          if (inside(r, q)) return { kind: "box", i, type: "move", g: r };
+        }
+      }
+      return null;
+    }
+    // The resize cursor that points the way the handle pulls
+    function sizeCursor(h) {
+      const a = (((Math.atan2(h.sy, h.sx) + (h.g.r || 0)) * 180) / Math.PI + 360) % 180;
+      return a < 22.5 || a >= 157.5 ? "ew-resize" : a < 67.5 ? "nwse-resize" : a < 112.5 ? "ns-resize" : "nesw-resize";
+    }
     function down(e) {
       if (saving || !img || e.button > 0) return;
+      coarse = e.pointerType === "touch";
       const q = at(e);
       if (cropping) { cropDown(e, q); return; }
-      const ov = overlayAt(q);
-      if (!ov) return;
+      const hit = pickAt(q);
+      const was = JSON.stringify(sel);
+      sel = !hit || hit.kind === "label" ? null : hit.kind === "box" ? { kind: "box", i: hit.i } : { kind: "logo" };
+      if (JSON.stringify(sel) !== was) drawSide();
+      if (!hit) { redraw(); return; }
       e.preventDefault();
       canvas.setPointerCapture(e.pointerId);
-      drag = { kind: ov.kind, key: ov.key, id: e.pointerId, ox: q.x - ov.r.cx, oy: q.y - ov.r.cy };
+      canvas.focus({ preventScroll: true });   // so the arrow keys move it
+      drag = { kind: hit.kind, key: hit.key, i: hit.i, type: hit.type, sx: hit.sx, sy: hit.sy, id: e.pointerId,
+        g: { ...hit.g }, ox: q.x - hit.g.cx, oy: q.y - hit.g.cy };
       redraw();
     }
     function move(e) {
       if (!img) return;
       const q = at(e);
       if (cropping) { cropMove(e, q); return; }
-      if (!drag) { canvas.style.cursor = overlayAt(q) ? "move" : "default"; return; }
+      if (!drag) {
+        const hit = pickAt(q);
+        canvas.style.cursor = !hit ? "default" : hit.type === "rot" ? "grab" : hit.type === "size" ? sizeCursor(hit) : "move";
+        return;
+      }
       if (e.pointerId !== drag.id) return;
-      const r = drag.kind === "logo" ? logoRect() : lblRect(drag.key);
-      const cx = clamp(q.x - drag.ox, r.w / 2, W - r.w / 2);
-      const cy = clamp(q.y - drag.oy, r.h / 2, H - r.h / 2);
-      if (drag.kind === "logo") { logo.x = cx / W; logo.y = cy / H; } else labels[drag.key] = { x: cx / W, y: cy / H };
+      const g0 = drag.g;
+      const g = { ...g0 };
+      if (drag.type === "move") {
+        const hw = drag.kind === "label" ? g0.w / 2 : 0;   // Before and After stay fully on the photo
+        const hh = drag.kind === "label" ? g0.h / 2 : 0;
+        g.cx = clamp(q.x - drag.ox, hw, W - hw);
+        g.cy = clamp(q.y - drag.oy, hh, H - hh);
+      } else if (drag.type === "rot") {
+        let r = Math.atan2(q.y - g0.cy, q.x - g0.cx) + Math.PI / 2;
+        r = Math.atan2(Math.sin(r), Math.cos(r));                     // between -180° and 180°
+        const level = Math.round(r / (Math.PI / 2)) * (Math.PI / 2);
+        if (Math.abs(r - level) < 0.06) r = level;                    // straight, within about 3°
+        if (e.shiftKey) r = Math.round(r / (Math.PI / 12)) * (Math.PI / 12);   // Shift: 15° steps
+        g.r = r;
+      } else {
+        // The opposite corner (or side) stays where it is
+        const { sx, sy } = drag;
+        const a0 = world(g0, (-sx * g0.w) / 2, (-sy * g0.h) / 2);
+        const fr = { ...g0, cx: a0.x, cy: a0.y };
+        const l = local(fr, q);
+        const min = 16 / s;
+        let w = sx ? Math.max(min, sx * l.x) : g0.w;
+        let h = sy ? Math.max(min, sy * l.y) : g0.h;
+        if (drag.kind === "logo") {   // the logo keeps its shape
+          const ar = g0.h / Math.max(1e-6, g0.w);
+          w = Math.max(min, sx * l.x, (sy * l.y) / ar);
+          h = w * ar;
+        }
+        const c = world(fr, (sx * w) / 2, (sy * h) / 2);
+        Object.assign(g, { w, h, cx: c.x, cy: c.y });
+      }
+      if (drag.kind === "label") labels[drag.key] = { x: g.cx / W, y: g.cy / H };
+      else if (drag.kind === "logo") {
+        logo.x = clamp(g.cx, 0, W) / W;
+        logo.y = clamp(g.cy, 0, H) / H;
+        logo.size = clamp(g.w / W, 0.05, 0.6);
+        logo.r = g.r || 0;
+      } else if (boxes && boxes[drag.i]) {
+        setBox(boxes[drag.i], g);
+        boxesEdited = true;
+        fresh();
+      }
       dirty = true;
-      redraw();
+      soon();
     }
     function up(e) {
       if (!drag || e.pointerId !== drag.id) return;
       const wasCrop = drag.kind === "crop";
       drag = null;
-      drawSide();
+      drawSide();   // e.g. the logo's Size slider follows a resize
       if (!wasCrop) redraw();
+      syncSave();
     }
+
 
     /* --- saving --- */
     async function save() {
@@ -1116,6 +1335,7 @@ export function openMaskEditor(p) {
             on: !!(logo.on && logoImg), src: logo.src, id: logo.src === "bank" ? logo.id : "", name: logo.src === "bank" ? logo.name : "",
             size: +logo.size.toFixed(3), opacity: +logo.opacity.toFixed(2), white: logo.white,
             x: logo.x == null ? null : +logo.x.toFixed(4), y: logo.y == null ? null : +logo.y.toFixed(4),
+            r: +(logo.r || 0).toFixed(4),
           },
           ai: r ? {
             what: r.steps.join("; ").slice(0, 300), steps: r.steps.slice(-10).map((x) => String(x).slice(0, 300)),
@@ -1238,7 +1458,9 @@ export function openMaskEditor(p) {
       else if (a === "back") goBack();
       else if (a === "again" && results[cur]) { const r = results[cur]; run(r.prompt, r.parent); }
       else if (a === "more") { askOpen = true; drawAi(); ta.focus(); }
-      else if (a === "refind") findEyes();
+      else if (a === "refind") refind();
+      else if (a === "addbox") addBox();
+      else if (a === "delbox") removeBox();
       else if (a === "crop") startCrop();
       else if (a === "cropdone") endCrop(true);
       else if (a === "cropcancel") endCrop(false);
@@ -1255,7 +1477,7 @@ export function openMaskEditor(p) {
       else if (a === "pick") pickLogo();
       else if (a === "afttime") { labels.after = aft; changed(); }
       else if (a === "lblhome") { labels.a = null; labels.b = null; changed(); }
-      else if (a === "logohome") { logo.x = null; logo.y = null; changed(); }
+      else if (a === "logohome") { logo.x = null; logo.y = null; logo.r = 0; changed(); }
       else if (a === "save") save();
       else if (a === "remove") removeCopy();
     });
@@ -1282,10 +1504,27 @@ export function openMaskEditor(p) {
       const d = e.target.dataset || {};
       if (d.pt) { labels[d.pt] = e.target.value; changed(false); return; }
       if (d.pr === "lblsize") labels.size = num(e.target.value, 0.05, 0.02, 0.12);
-      else if (d.pr === "logosize") logo.size = num(e.target.value, 0.18, 0.05, 0.5);
+      else if (d.pr === "logosize") logo.size = num(e.target.value, 0.18, 0.05, 0.6);
       else if (d.pr === "logoop") logo.opacity = num(e.target.value, 0.85, 0.2, 1);
       else return;
       changed(false);
+    });
+    // The selected cover or logo: arrows nudge it (Shift: further), Delete removes a cover, Esc lets go of it
+    dlg.addEventListener("keydown", (e) => {
+      if (phase !== "fin" || cropping || !sel || /^(INPUT|TEXTAREA|SELECT)$/.test(e.target.tagName)) return;
+      const g = selRect();
+      if (!g) return;
+      if (e.key === "Escape") { e.preventDefault(); sel = null; drawSide(); redraw(); return; }
+      if ((e.key === "Delete" || e.key === "Backspace") && sel.kind === "box") { e.preventDefault(); removeBox(); return; }
+      const d = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] }[e.key];
+      if (!d) return;
+      e.preventDefault();
+      const step = (e.shiftKey ? 10 : 1) / s;
+      const n = { ...g, cx: clamp(g.cx + d[0] * step, 0, W), cy: clamp(g.cy + d[1] * step, 0, H) };
+      if (sel.kind === "logo") { logo.x = n.cx / W; logo.y = n.cy / H; }
+      else { setBox(boxes[sel.i], n); boxesEdited = true; fresh(); }
+      dirty = true;
+      soon();
     });
     dlg.addEventListener("cancel", (e) => { e.preventDefault(); leave(); });
     const onResize = () => fit();
@@ -1311,6 +1550,8 @@ export function openMaskEditor(p) {
         const stage = $('[data-role="stage"]');
         stage.innerHTML = '<canvas class="pm-canvas"></canvas>';
         canvas = stage.querySelector("canvas");
+        canvas.tabIndex = 0;   // so the arrow keys can move a selected cover or the logo
+        canvas.setAttribute("aria-label", "The privacy copy. Tap an eye cover or the logo to move, resize or turn it.");
         ctx = canvas.getContext("2d");
         canvas.addEventListener("pointerdown", down);
         canvas.addEventListener("pointermove", move);
