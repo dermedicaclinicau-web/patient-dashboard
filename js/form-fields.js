@@ -982,7 +982,7 @@ export function createField(type, id) {
     case "rich_text": f.size = "medium"; f.starter = ""; break;
     case "date": f.range = "any"; break;
     case "signature": f.signer = "patient"; f.showNameDate = true; break;
-    case "text_block": f.text = ""; f.html = ""; f.fileId = ""; f.fileName = ""; f.alt = ""; f.picSide = "right"; f.picSize = "medium"; break;
+    case "text_block": f.text = ""; f.html = ""; f.fileId = ""; f.fileName = ""; f.alt = ""; f.picSide = "right"; f.picSize = "medium"; f.picCaption = ""; break;
     case "space": f.size = "medium"; break;
     case "number": f.min = null; f.max = null; f.unit = ""; break;
     case "sub_checks":
@@ -1103,6 +1103,7 @@ export function cleanField(f) {
         out.alt = clip(f.alt, 200);
         out.picSide = pick(f.picSide, ["right", "left"], "right");
         out.picSize = pick(f.picSize, ["small", "medium", "large"], "medium");
+        out.picCaption = clip(f.picCaption, 150).trim();
       }
       break;
     case "space": out.size = pick(f.size, ["small", "medium", "large"], "medium"); break;
@@ -1582,8 +1583,12 @@ export function renderField(f, ctx = {}) {
       const body = textBlockHtml(f);
       // The picture comes first, so it sits in the top corner and the heading and text flow around it
       const pic = textBlockPic(f);
+      // The caption sits outside the picture's box, because the box's contents are swapped for the picture once it loads
+      const cap = pic ? String(f.picCaption || "").trim() : "";
       const img = pic
-        ? `<span class="fe-tb-pic${pic.side === "left" ? " is-left" : ""}" style="width:${pic.pct}%" data-bank-img="${esc(f.fileId)}" data-alt="${esc(f.alt || "")}"><span class="fe-img-loading">${svg(ICONS.image)}</span></span>`
+        ? `<figure class="fe-tb-pic${pic.side === "left" ? " is-left" : ""}" style="width:${pic.pct}%">` +
+          `<span class="fe-tb-img" data-bank-img="${esc(f.fileId)}" data-alt="${esc(f.alt || "")}"><span class="fe-img-loading">${svg(ICONS.image)}</span></span>` +
+          `${cap ? `<figcaption class="fe-tb-cap">${esc(cap)}</figcaption>` : ""}</figure>`
         : "";
       return `<div class="fe-block${pic ? ` has-pic pic-${pic.side}` : ""}">${img}${f.label ? `<div class="fe-block-h">${esc(f.label)}</div>` : ""}${
         body || (live ? "" : '<p class="fe-ph">Click to write the information patients need to read.</p>')}</div>`;
@@ -1821,7 +1826,9 @@ function typeSettings(f, ctx = {}) {
             Uploads are saved into the Image Bank.</small></div>` +
         (f.fileId ? `<div class="fe-two">${
           setting("Side", choose("picSide", [["right", "Right"], ["left", "Left"]], f.picSide || "right"))}${
-          setting("Size", choose("picSize", [["small", "Small"], ["medium", "Medium"], ["large", "Large"]], f.picSize || "medium"))}</div>` : "");
+          setting("Size", choose("picSize", [["small", "Small"], ["medium", "Medium"], ["large", "Large"]], f.picSize || "medium"))}</div>` +
+          setting("Text under the picture", `<input class="fe-input" data-k="picCaption" maxlength="150" placeholder="e.g. Scan to book online" value="${esc(f.picCaption || "")}" />`,
+            "Optional. Small text, centred under the picture.") : "");
 
     case "space":
       return setting("Height", choose("size", [["small", "Small"], ["medium", "Medium"], ["large", "Large"]], f.size || "medium"));

@@ -454,9 +454,13 @@ export function buildFormDocument({ sub, ver, letterhead: lh, images = {}, blank
       // Picture beside the text: floated into the top corner, so the heading and text flow around it
       const pic = textBlockPic(f);
       const src = pic && images[f.fileId];
+      const cap = src ? String(f.picCaption || "").trim() : "";
       const img = src
-        ? `<img src="${src}" alt="" style="float:${pic.side} !important;width:${pic.pct}%;height:auto;margin:${
-            pic.side === "left" ? "2px 14px 8px 0" : "2px 0 8px 14px"};border-radius:4px;">`
+        ? `<div style="float:${pic.side} !important;width:${pic.pct}%;margin:${
+            pic.side === "left" ? "2px 14px 8px 0" : "2px 0 8px 14px"};text-align:center !important;">` +
+          `<img src="${src}" alt="" style="display:block !important;width:100%;height:auto;border-radius:4px;">` +
+          (cap ? `<div style="margin-top:4px;font-size:8.5pt;line-height:1.35;color:#475569;text-align:center !important;">${esc(cap)}</div>` : "") +
+          "</div>"
         : "";
       return `<div class="block${src ? ` tbp tbp-${pic.side}` : ""}" style="${box}${src ? "overflow:hidden;" : ""}">${img}${
         f.label ? `<h2>${esc(f.label)}</h2>` : ""}${
