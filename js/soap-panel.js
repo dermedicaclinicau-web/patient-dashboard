@@ -1095,6 +1095,11 @@ function startPlanEdit(field) {
   if (ref.si !== undefined) ta.dataset.si = ref.si;   // which treatment row
   ta.placeholder = field.dataset.ph || "";
   ta.value = getPlanValue(current.plan, ref);
+  // A treatment with no area of its own shows the concern's area: start from that text, so a word can be fixed
+  if (ref.pf === "row_area" && !String(ta.value).trim() && ref.ci !== undefined) {
+    const inherited = String(getPlanValue(current.plan, { pf: "area", ci: ref.ci }) || "").trim();
+    if (inherited) { ta.value = inherited; ta.dataset.inherit = inherited; }
+  }
   field.replaceWith(ta);
   autosize(ta);
   ta.focus();
@@ -1107,7 +1112,9 @@ function commitPlanEdit(ta) {
   const ref = refFrom(ta);
   const before = String(getPlanValue(current.plan, ref)).trim();
   const after = ta.value.trim();
-  if (after !== before) {
+  // Started from the concern's area and left as it was: nothing changed (it keeps following the concern's area)
+  const same = ta.dataset.inherit !== undefined && after === ta.dataset.inherit;
+  if (after !== before && !same) {
     setPlanValue(current.plan, ref, after);
     markDirty();
     // A treatment added or removed changes the rows: draw the card again
