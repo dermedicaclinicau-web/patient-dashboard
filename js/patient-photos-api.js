@@ -38,12 +38,40 @@ export async function canSeePhotos() {
   } catch { return false; }
 }
 
+// Up to 10, tidied, no repeats (ignoring capitals)
+function tidyList(v, max) {
+  const seen = new Set();
+  return (Array.isArray(v) ? v : [v]).map((s) => clean(s, max)).filter((s) => {
+    const k = s.toLowerCase();
+    if (!s || seen.has(k)) return false;
+    seen.add(k);
+    return true;
+  }).slice(0, 10);
+}
+const listOr = (v, old) => (Array.isArray(v) && v.length ? tidyList(v, 120) : old);
+// "Forehead, Cheeks" or "Frown & Crow's feet": one area each
+export const splitAreas = (s) => String(s || "").split(/\s*[,;/]\s*|\s+(?:and|&)\s+/i).map((x) => x.trim()).filter(Boolean);
+// What's saved: the lists, and the same joined up as text (for searching, and screens that show one line)
+export function tagFields({ treatments = [], areas = [], concerns = [] }) {
+  const t = tidyList(treatments, 120);
+  const a = tidyList(areas, 60);
+  const c = tidyList(concerns, 60);
+  return {
+    treatments: t, areas: a, concerns: c,
+    treatment: t.join(" + ").slice(0, 120), area: a.join(", ").slice(0, 200), concern: c.join(", ").slice(0, 300),
+  };
+}
+
 function toPhoto(id, x, now = 0) {
   return {
     id, patientId: x.patientId || "", patientName: x.patientName || "Patient", pttId: x.pttId || "",
     apptDate: x.apptDate || "", takenDate: x.takenDate || x.apptDate || "", treatment: x.treatment || "",
     marketingOk: x.marketingOk === true, marketingBy: x.marketingBy || "", marketingAt: x.marketingAt || "",
     area: x.area || "", concern: x.concern || "",
+    // Several of each. Older photos: one treatment and one concern, and the area as text.
+    treatments: listOr(x.treatments, x.treatment ? [x.treatment] : []),
+    areas: listOr(x.areas, splitAreas(x.area)),
+    concerns: listOr(x.concerns, x.concern ? [x.concern] : []),
     layout: LAYOUTS.includes(x.layout) ? x.layout : "single",
     maskBoxes: x.mask && Array.isArray(x.mask.boxes) ? x.mask.boxes : [],
     maskData: x.mask && typeof x.mask === "object" ? x.mask : {},
@@ -141,8 +169,11 @@ async function prepare(file) {
 }
 
 // patient: { id (patient_list id), name, pttId }. Dates are "YYYY-MM-DD".
-export async function photoUpload({ file, folderId, patient, apptDate, takenDate, treatment, marketingOk, layout, area = "", concern = "" }) {
+export async function photoUpload({ file, folderId, patient, apptDate, takenDate, treatment = "", treatments, areas, concerns,
+  area = "", concern = "", marketingOk, layout }) {
   if (!patient || !patient.id) throw fail("NO_PATIENT");
+  const tags = tagFields({ treatments: treatments || [treatment], areas: areas || splitAreas(area), concerns: concerns || [concern] });
+  if (!tags.treatment) throw fail("NO_TREATMENT");
   // The rules only accept a photo linked to a record in the patient list: checked first, so nothing is uploaded for nothing
   const rec = await getDoc(doc(db, "patient_list", patient.id)).catch(() => null);
   if (rec && !rec.exists()) throw fail("NO_RECORD");
@@ -157,8 +188,7 @@ export async function photoUpload({ file, folderId, patient, apptDate, takenDate
   const now = new Date().toISOString();
   const data = {
     patientId: patient.id, patientName: clean(patient.name, 120), pttId: clean(patient.pttId, 60),
-    apptDate, takenDate: takenDate || apptDate, treatment: clean(treatment, 120), marketingOk: !!marketingOk,
-    area: clean(area, 80), concern: clean(concern, 60),
+    apptDate, takenDate: takenDate || apptDate, marketingOk: !!marketingOk, ...tags,
     layout: LAYOUTS.includes(layout) ? layout : "single",
     marketingBy: marketingOk ? me.name : "", marketingAt: marketingOk ? now : "",
     folderId: folderId || "", name: clean(file.name, 160), mime: p.mime, size: p.blob.size, width: p.width, height: p.height,
@@ -280,6 +310,7 @@ export function photoError(err) {
   if (code === "BAD_TYPE") return "Only JPG, PNG or WebP photos can be added.";
   if (code === "TOO_LARGE") return "That photo is too large (12 MB maximum after resizing).";
   if (code === "NO_PATIENT") return "Choose the patient first.";
+  if (code === "NO_TREATMENT") return "Add the treatment first.";
   if (code === "UNAUTHORIZED") return "Your session has expired. Log out and back in, then try again.";
   if (/unavailable|retry-limit/.test(code)) return "The connection dropped. Check your internet and try again.";
   return (err && err.message && !code) ? err.message : `Something went wrong${code ? ` (${code})` : ""}. Try again.`;

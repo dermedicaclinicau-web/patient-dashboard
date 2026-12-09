@@ -1033,6 +1033,7 @@ match /inv_count_drafts/{id} {
     match /patient_photos/{photoId} {
       function okPhoto(d) {
         return d.keys().hasOnly(['patientId', 'patientName', 'pttId', 'apptDate', 'takenDate', 'treatment',
+                                 'area', 'concern', 'treatments', 'areas', 'concerns',
                                  'marketingOk', 'marketingBy', 'marketingAt', 'layout', 'folderId', 'name', 'mime', 'size',
                                  'width', 'height', 'fullPath', 'thumbPath', 'trashed', 'deleteReason', 'log',
                                  'mask', 'maskedPath', 'maskedThumbPath', 'maskedAt', 'maskedBy',
@@ -1043,6 +1044,13 @@ match /inv_count_drafts/{id} {
           && d.apptDate is string && d.apptDate.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$')
           && d.takenDate is string && d.takenDate.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$')
           && d.treatment is string && d.treatment.size() > 0 && d.treatment.size() <= 120
+          // Shown instead of the patient's name ("Wrinkle Relaxer · Frown"). Older photos have neither.
+          && d.get('area', '') is string && d.get('area', '').size() <= 200
+          && d.get('concern', '') is string && d.get('concern', '').size() <= 300
+          // Several of each (the text fields above hold the same, joined up)
+          && d.get('treatments', []) is list && d.get('treatments', []).size() <= 10
+          && d.get('areas', []) is list && d.get('areas', []).size() <= 10
+          && d.get('concerns', []) is list && d.get('concerns', []).size() <= 10
           && d.marketingOk is bool
           && d.marketingBy is string && d.marketingBy.size() <= 120
           && d.marketingAt is string && d.marketingAt.size() <= 40
@@ -1072,10 +1080,11 @@ match /inv_count_drafts/{id} {
         && request.resource.data.updatedByUid == request.auth.uid
         && request.resource.data.createdAt == request.time
         && exists(/databases/$(database)/documents/patient_list/$(request.resource.data.patientId));
-      // Details can be corrected (including the patient). The files and who added it can't change.
+      // Details can be corrected (including the patient, area and concern). The files and who added it can't change.
       allow update: if can('clinical.view') && okPhoto(request.resource.data)
         && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
-             'patientId', 'patientName', 'pttId', 'apptDate', 'takenDate', 'treatment',
+             'patientId', 'patientName', 'pttId', 'apptDate', 'takenDate', 'treatment', 'area', 'concern',
+             'treatments', 'areas', 'concerns',
              'marketingOk', 'marketingBy', 'marketingAt', 'layout', 'folderId', 'trashed', 'deleteReason', 'log',
              'mask', 'maskedPath', 'maskedThumbPath', 'maskedAt', 'maskedBy',
              'updatedAt', 'updatedBy', 'updatedByUid'])
@@ -1084,7 +1093,7 @@ match /inv_count_drafts/{id} {
         && exists(/databases/$(database)/documents/patient_list/$(request.resource.data.patientId));
       allow delete: if false;
     }
-
+    
     // ===================== Aftercare =====================
 
     // Staff read; form builders add, edit and delete from the portal.

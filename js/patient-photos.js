@@ -5,7 +5,7 @@ import { getPatient, patientIds } from "./patients.js";
 import { searchPatients, warmPatients } from "./patient-list.js";
 import { bankFolders } from "./image-bank-api.js";
 import {
-  photoThumb, photoFull, photoMasked, photoUpdate, photoTrash, photoUpload, photoError, photosForPatient, canSeePhotos,
+  photoThumb, photoFull, photoMasked, photoUpdate, photoTrash, photoUpload, photoError, photosForPatient, canSeePhotos, tagFields,
 } from "./patient-photos-api.js";
 import { openMaskEditor } from "./patient-photo-mask.js";
 import { confirmDialog } from "./dialog.js";
@@ -246,27 +246,27 @@ export function photoDetailsDialog({ file = null, photo = null, last = null, cou
                 <div class="pp-pop" data-role="ptpop" role="listbox" hidden></div>
               </div>
             </div>
-            <div class="lh-field"><span class="lh-label">Treatment</span>
-              <div class="pp-combo">
-                <input class="fe-input" name="treatment" maxlength="120" autocomplete="off" aria-label="Treatment"
-                  value="${esc(was.treatment || "")}" placeholder="Type, or choose from the list" />
-                <div class="pp-pop" data-role="txpop" role="listbox" hidden></div>
-              </div>
+            <div class="lh-field"><span class="lh-label">Treatments</span>
+              <div class="pp-tok"><span data-role="txchips"></span>
+                <div class="pp-combo">
+                  <input class="fe-input" name="treatment" maxlength="120" autocomplete="off" aria-label="Add a treatment"
+                    placeholder="Type, or choose from the list. Enter adds it" />
+                  <div class="pp-pop" data-role="txpop" role="listbox" hidden></div>
+                </div></div>
               <div class="pp-txq" data-role="txq"></div>
             </div>
-            <div class="lh-field"><span class="lh-label">Area</span>
-              <div class="pp-combo">
-                <input class="fe-input" name="area" maxlength="80" autocomplete="off" aria-label="Area"
-                  value="${esc(was.area || "")}" placeholder="e.g. Frown, Lips or Full face" />
-                <div class="pp-pop" data-role="arpop" role="listbox" hidden></div>
-              </div>
-              <small class="muted">Shown with the treatment as the photo's name, e.g. Wrinkle Relaxer · Frown. The patient's name stays hidden.</small>
+            <div class="lh-field"><span class="lh-label">Areas</span>
+              <div class="pp-tok"><span data-role="archips"></span>
+                <div class="pp-combo">
+                  <input class="fe-input" name="area" maxlength="60" autocomplete="off" aria-label="Add an area"
+                    placeholder="e.g. Frown, Lips or Full face. Enter adds it" />
+                  <div class="pp-pop" data-role="arpop" role="listbox" hidden></div>
+                </div></div>
+              <small class="muted">Shown with the treatments as the photo's name, e.g. Wrinkle Relaxer · Frown, Crow's feet. The patient's name stays hidden.</small>
             </div>
-            <label class="lh-field"><span class="lh-label">Concern</span>
-              <select class="fb-select" name="concern">
-                <option value="">Not listed</option>
-                ${PHOTO_CONCERNS.map((c) => `<option value="${esc(c)}"${c === was.concern ? " selected" : ""}>${esc(c)}</option>`).join("")}
-              </select></label>
+            <div class="lh-field"><span class="lh-label">Concerns <small class="muted">(tap all that apply)</small></span>
+              <div class="pp-cons" data-role="cons"></div>
+            </div>
             <label class="lh-field"><span class="lh-label">Photo taken</span>
               <input type="date" name="takenDate" max="${today}" value="${esc(was.takenDate || today)}" />
               <small class="muted">For a before-and-after, the day the after photo was taken.</small></label>
@@ -298,6 +298,35 @@ export function photoDetailsDialog({ file = null, photo = null, last = null, cou
     const firstName = () => String((pick && pick.name) || "").split(" ")[0];
     const myServices = () => tidyList((day.find(isPick) || {}).services);
 
+    // Treatments, areas and concerns: several of each
+    const tags = {
+      tx: [...(was.treatments || (was.treatment ? [was.treatment] : []))],
+      ar: [...(was.areas || [])],
+      co: [...(was.concerns || (was.concern ? [was.concern] : []))],
+    };
+    const hasTag = (k, v) => tags[k].some((x) => x.toLowerCase() === String(v).toLowerCase());
+    function addTag(k, v) {
+      v = String(v || "").replace(/\s+/g, " ").replace(/^[,\s]+|[,\s]+$/g, "").slice(0, k === "tx" ? 120 : 60);
+      if (!v || hasTag(k, v) || tags[k].length >= 10) return;
+      tags[k].push(v);
+      drawTags();
+    }
+    function dropTag(k, v) {
+      tags[k] = tags[k].filter((x) => x.toLowerCase() !== String(v).toLowerCase());
+      drawTags();
+    }
+    function drawTags() {
+      [["tx", "txchips"], ["ar", "archips"]].forEach(([k, role]) => {
+        dlg.querySelector(`[data-role="${role}"]`).innerHTML = tags[k].map((v) =>
+          `<span class="pp-tag">${esc(v)}<button type="button" data-untag="${k}" data-v="${esc(v)}" aria-label="Remove ${esc(v)}">×</button></span>`).join("");
+      });
+      dlg.querySelector('[data-role="cons"]').innerHTML = PHOTO_CONCERNS.map((c) => {
+        const on = hasTag("co", c);
+        return `<button type="button" class="pp-txc${on ? " is-on" : ""}" data-con="${esc(c)}" aria-pressed="${on}">${esc(c)}</button>`;
+      }).join("");
+      drawTxChips();
+    }
+
     // The chosen patient as a chip, with Change. Nobody chosen yet: the search box.
     function drawChosen() {
       const box = dlg.querySelector('[data-role="chosen"]');
@@ -310,16 +339,15 @@ export function photoDetailsDialog({ file = null, photo = null, last = null, cou
     // One-tap chips: what this patient was booked for that day
     function drawTxChips() {
       const mine = myServices();
-      const cur = f.treatment.value.trim().toLowerCase();
       dlg.querySelector('[data-role="txq"]').innerHTML = mine.length
         ? `<span class="muted">Booked for ${esc(firstName())}:</span>${mine.map((s) =>
-          `<button type="button" class="pp-txc${s.toLowerCase() === cur ? " is-on" : ""}" data-tx="${esc(s)}">${esc(s)}</button>`).join("")}`
+          `<button type="button" class="pp-txc${hasTag("tx", s) ? " is-on" : ""}" data-tx="${esc(s)}" aria-pressed="${hasTag("tx", s)}">${esc(s)}</button>`).join("")}`
         : "";
     }
     // When they were booked for just one treatment, it's filled in
     function fillTx() {
       const mine = myServices();
-      if (!f.treatment.value.trim() && mine.length === 1) f.treatment.value = mine[0];
+      if (!tags.tx.length && mine.length === 1) addTag("tx", mine[0]);
       drawTxChips();
     }
     function showResult() {
@@ -352,7 +380,7 @@ export function photoDetailsDialog({ file = null, photo = null, last = null, cou
       err.hidden = true;
       drawChosen();
       fillTx();
-      if (!f.treatment.value.trim()) f.treatment.focus();
+      if (!tags.tx.length) f.treatment.focus();
     });
     qIn.addEventListener("focus", () => warmPatients(), { once: true });   // the list loads while they start typing
     qIn.addEventListener("input", () => {
@@ -376,15 +404,28 @@ export function photoDetailsDialog({ file = null, photo = null, last = null, cou
       const rest = tidyList(day.flatMap((x) => x.services)).filter((s) => !mine.includes(s));
       const who = firstName();
       return [
-        ...mine.filter((s) => matches(s, q)).map((s) => ({ group: who ? `Booked for ${who}` : "Booked", label: s })),
-        ...rest.filter((s) => matches(s, q)).map((s) => ({ group: `Other treatments on ${shortDay(f.apptDate.value)}`, label: s })),
+        ...mine.filter((s) => !hasTag("tx", s) && matches(s, q)).map((s) => ({ group: who ? `Booked for ${who}` : "Booked", label: s })),
+        ...rest.filter((s) => !hasTag("tx", s) && matches(s, q)).map((s) => ({ group: `Other treatments on ${shortDay(f.apptDate.value)}`, label: s })),
       ].slice(0, 40);
-    }, (it) => { f.treatment.value = it.label; drawTxChips(); });
-    f.treatment.addEventListener("input", drawTxChips);
-    // Area: suggestions as you type. Anything else can be typed.
+    }, (it) => { addTag("tx", it.label); f.treatment.value = ""; });
+    // Areas: suggestions as you type. Anything else can be typed.
     comboBox(f.area, dlg.querySelector('[data-role="arpop"]'),
-      (q) => AREAS.filter((a) => matches(a, q)).map((a) => ({ label: a })),
-      (it) => { f.area.value = it.label; });
+      (q) => AREAS.filter((a) => !hasTag("ar", a) && matches(a, q)).map((a) => ({ label: a })),
+      (it) => { addTag("ar", it.label); f.area.value = ""; });
+    // Typed and not in the list: Enter or a comma adds it. Backspace in an empty box takes the last one off.
+    [["tx", f.treatment], ["ar", f.area]].forEach(([k, inp]) => {
+      inp.addEventListener("keydown", (e) => {
+        if ((e.key === "Enter" || e.key === ",") && !e.defaultPrevented && inp.value.trim()) {
+          e.preventDefault();
+          addTag(k, inp.value);
+          inp.value = "";
+        } else if (e.key === "," && !inp.value.trim()) {
+          e.preventDefault();
+        } else if (e.key === "Backspace" && !inp.value && tags[k].length) {
+          dropTag(k, tags[k][tags[k].length - 1]);
+        }
+      });
+    });
 
     async function loadDay() {
       const k = f.apptDate.value;
@@ -422,7 +463,11 @@ export function photoDetailsDialog({ file = null, photo = null, last = null, cou
         return;
       }
       const tx = e.target.closest("[data-tx]");
-      if (tx) { f.treatment.value = tx.dataset.tx; txCombo.hide(); drawTxChips(); return; }
+      if (tx) { if (hasTag("tx", tx.dataset.tx)) dropTag("tx", tx.dataset.tx); else addTag("tx", tx.dataset.tx); txCombo.hide(); return; }
+      const un = e.target.closest("[data-untag]");
+      if (un) { dropTag(un.dataset.untag, un.dataset.v); return; }
+      const co = e.target.closest("[data-con]");
+      if (co) { if (hasTag("co", co.dataset.con)) dropTag("co", co.dataset.con); else addTag("co", co.dataset.con); return; }
       if (e.target.closest('[data-act="cancel"]')) dlg.close();
     });
     form.addEventListener("submit", async (e) => {
@@ -430,13 +475,14 @@ export function photoDetailsDialog({ file = null, photo = null, last = null, cou
       err.hidden = true;
       const apptDate = f.apptDate.value;
       const takenDate = f.takenDate.value || today;
-      const treatment = f.treatment.value.replace(/\s+/g, " ").trim();
+      // Typed but not added yet: it still counts
+      if (f.treatment.value.trim()) { addTag("tx", f.treatment.value); f.treatment.value = ""; }
+      if (f.area.value.trim()) { addTag("ar", f.area.value); f.area.value = ""; }
       if (!parseDateKey(apptDate)) { fail("Choose the treatment date."); return; }
       if (apptDate > today || takenDate > today) { fail("Dates can't be in the future."); return; }
       if (!pick) { fail("Choose the patient."); qIn.focus(); return; }
-      if (!treatment) { fail("Enter the treatment."); f.treatment.focus(); return; }
-      const area = f.area.value.replace(/\s+/g, " ").trim();
-      if (!area) { fail("Enter the area, e.g. Frown, Lips or Full face. It's shown instead of the patient's name."); f.area.focus(); return; }
+      if (!tags.tx.length) { fail("Add the treatment."); f.treatment.focus(); return; }
+      if (!tags.ar.length) { fail("Add the area, e.g. Frown, Lips or Full face. It's shown instead of the patient's name."); f.area.focus(); return; }
       let pt = pick.id ? { id: pick.id, name: pick.name, pttId: pick.pttId || "" } : null;
       if (!pt) {
         // A booking's patient: find their patient record
@@ -448,8 +494,8 @@ export function photoDetailsDialog({ file = null, photo = null, last = null, cou
         okBtn.disabled = false;
         if (!pt) { fail("That patient isn't in the patient list. Press Change and type their name to find them."); return; }
       }
-      out = { patient: pt, apptDate, takenDate, treatment: treatment.slice(0, 120), marketingOk: f.mkt.checked,
-        area: area.slice(0, 80), concern: f.concern.value,
+      out = { patient: pt, apptDate, takenDate, treatments: [...tags.tx], areas: [...tags.ar], concerns: [...tags.co],
+        marketingOk: f.mkt.checked,
         layout: f.layout.value || "single", hide: !!(f.hide && f.hide.checked) };
       if (fl) out.folderId = fl.length > 1 ? f.folder.value : curFolder;
       dlg.close();
@@ -480,7 +526,7 @@ export function photoDetailsDialog({ file = null, photo = null, last = null, cou
     dlg.showModal();
     drawChosen();
     showResult();
-    drawTxChips();
+    drawTags();
     loadDay();
     if (!pick) qIn.focus();   // the day's bookings drop down as soon as they load
   });
@@ -525,9 +571,9 @@ export function openPhoto(p, { onChange = () => {}, showName = false } = {}) {
             ? `${esc(p.patientName)}${p.pttId ? ` <small class="muted">${esc(p.pttId)}</small>` : ""}${
               showName ? "" : ' <button type="button" class="lh-btn is-quiet" data-act="who">Hide</button>'}`
             : '<span class="muted">Hidden</span> <button type="button" class="lh-btn is-quiet" data-act="who">Show</button>'}</dd>
-          <dt>Treatment</dt><dd>${esc(p.treatment)}</dd>
-          ${p.area ? `<dt>Area</dt><dd>${esc(p.area)}</dd>` : ""}
-          ${p.concern ? `<dt>Concern</dt><dd>${esc(p.concern)}</dd>` : ""}
+          <dt>${p.treatments.length > 1 ? "Treatments" : "Treatment"}</dt><dd>${esc(p.treatments.join(", ") || p.treatment)}</dd>
+          ${p.areas.length ? `<dt>${p.areas.length > 1 ? "Areas" : "Area"}</dt><dd>${esc(p.areas.join(", "))}</dd>` : ""}
+          ${p.concerns.length ? `<dt>${p.concerns.length > 1 ? "Concerns" : "Concern"}</dt><dd>${esc(p.concerns.join(", "))}</dd>` : ""}
           ${BA[p.layout] ? `<dt>Type</dt><dd>${esc(BA[p.layout])}</dd>` : ""}
           <dt>Treatment date</dt><dd>${esc(dayText(p.apptDate))} <small class="muted">${esc(agoText(p.apptDate))}</small></dd>
           <dt>Photo taken</dt><dd>${esc(dayText(p.takenDate))} <small class="muted">${esc(resultText(p))}</small></dd>
@@ -588,8 +634,7 @@ export function openPhoto(p, { onChange = () => {}, showName = false } = {}) {
       try {
         await photoUpdate(p, {
           patientId: r.patient.id, patientName: r.patient.name, pttId: r.patient.pttId,
-          apptDate: r.apptDate, takenDate: r.takenDate, treatment: r.treatment, marketingOk: r.marketingOk, layout: r.layout,
-          area: r.area, concern: r.concern,
+          apptDate: r.apptDate, takenDate: r.takenDate, ...tagFields(r), marketingOk: r.marketingOk, layout: r.layout,
         }, "Details changed");
         if (dlg.isConnected) draw();
         showToast("Photo details saved");

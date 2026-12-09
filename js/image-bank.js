@@ -375,7 +375,7 @@ function createBank(host, { mode = "manage", canEdit = false, onPick = null, sta
   const selectable = canEdit && !picking;   // ticking several pictures
   const dragOk = canEdit;
   const state = { folderId: "", path: [], folders: [], images: [], next: null, q: "", tag: "", unused: false, searching: false, sel: new Set(), tags: [], use: null,
-    photos: false, pics: null, picsErr: null, pq: "", pcon: "" };   // photos: in a patient photos folder. pics: its photos (null = loading)
+    photos: false, pics: null, picsErr: null, pq: "", pf: { concern: new Set(), area: new Set(), treatment: new Set() } };   // photos: in a patient photos folder. pics: its photos (null = loading)
   let token = 0;
   let observer = null;
   let view = savedView();
@@ -525,18 +525,34 @@ function createBank(host, { mode = "manage", canEdit = false, onPick = null, sta
   }
 
   function renderTags() {
-    // A patient photos folder: chips for each concern instead of tags
+    // A patient photos folder: Concern and Area filters instead of tags
     if (state.photos && !state.searching) {
       const pics = Array.isArray(state.pics) ? state.pics : [];
-      const n = new Map();
-      pics.forEach((p) => { if (p.concern) n.set(p.concern, (n.get(p.concern) || 0) + 1); });
-      if (state.pcon && !n.has(state.pcon)) state.pcon = "";
-      tagRow.hidden = !n.size;
-      tagRow.innerHTML = !n.size ? "" : `<button type="button" class="ib-chip${state.pcon ? "" : " is-on"}" data-pcon="">All <em>${pics.length}</em></button>${
-        [...n].sort((a, b) => b[1] - a[1]).map(([c, k]) => `<button type="button" class="ib-chip${state.pcon === c ? " is-on" : ""}"
-          data-pcon="${esc(c)}" aria-pressed="${state.pcon === c}">${esc(c)} <em>${k}</em></button>`).join("")}`;
+      const groups = PF_GROUPS.map(([g, title]) => {
+        const vals = new Map();   // lower case -> { label, n }
+        pics.forEach((p) => PF[g](p).forEach((v) => { const k = pfKey(v); if (!vals.has(k)) vals.set(k, { label: v, n: 0 }); }));
+        [...state.pf[g]].forEach((k) => { if (!vals.has(k)) state.pf[g].delete(k); });   // a value no photo has any more
+        return { g, title, vals };
+      });
+      // How many photos each chip would show, with the other row's filters as they are
+      groups.forEach(({ g, vals }) => pics.filter((p) => pfHit(p, g))
+        .forEach((p) => new Set(PF[g](p).map(pfKey)).forEach((k) => { vals.get(k).n++; })));
+      const rows = groups.filter((x) => x.vals.size);
+      tagRow.hidden = !rows.length;
+      if (!rows.length) { tagRow.innerHTML = ""; return; }
+      const shown = pics.filter((p) => pfHit(p)).length;
+      tagRow.innerHTML = rows.map(({ g, title, vals }) => `<div class="ib-pf"><span class="ib-pf-h">${title}</span>${
+        [...vals].sort((a, b) => b[1].n - a[1].n || a[1].label.localeCompare(b[1].label, "en-AU")).map(([k, v]) => {
+          const on = state.pf[g].has(k);
+          const none = !on && !v.n;
+          return `<button type="button" class="ib-chip${on ? " is-on" : ""}${none ? " is-none" : ""}" data-pfg="${g}" data-pfv="${esc(k)}"
+            aria-pressed="${on}"${none ? " disabled" : ""}>${esc(v.label)} <em>${v.n}</em></button>`;
+        }).join("")}</div>`).join("")
+        + (pfOn() ? `<div class="ib-pf ib-pf-sum"><span>Showing ${shown} of ${plural(pics.length, "photo")}</span>
+          <button type="button" class="ib-clear" data-pfclear>Clear filters</button></div>` : "");
       return;
     }
+    
     const list = state.tags.slice(0, 30);
     if (state.tag && !list.some((t) => t.tag.toLowerCase() === state.tag.toLowerCase())) list.unshift({ tag: state.tag, n: "" });
     const showUnused = !picking && !!state.use;
@@ -663,7 +679,7 @@ function createBank(host, { mode = "manage", canEdit = false, onPick = null, sta
     state.unused = false;
     state.sel.clear();
     state.pq = "";
-    state.pcon = "";
+    Object.values(state.pf).forEach((s) => s.clear());
     state.pics = null;
     state.picsErr = null;
     qInput.value = "";
@@ -951,6 +967,15 @@ function createBank(host, { mode = "manage", canEdit = false, onPick = null, sta
       <div class="ib-ph">${p.concern ? `<b>${esc(p.concern)}</b>` : ""}<span>${esc(photoWhen(p))}</span></div>
     </div>`;
 
+  // Patient photos folder filters. Several chips in one row: any of them. Both rows: both must match.
+  const PF_GROUPS = [["concern", "Concern"], ["area", "Area"], ["treatment", "Treatment"]];
+  const pfKey = (s) => String(s || "").trim().toLowerCase();
+  const PF = { concern: (p) => p.concerns || [], area: (p) => p.areas || [], treatment: (p) => p.treatments || [] };
+  // skip: leave one row out (to count what its chips would show)
+  const pfHit = (p, skip = "") => PF_GROUPS.every(([g]) => g === skip || !state.pf[g].size
+    || PF[g](p).some((v) => state.pf[g].has(pfKey(v))));
+  const pfOn = () => PF_GROUPS.some(([g]) => state.pf[g].size > 0);
+
   function photosHtml() {
     if (state.pics === null) return Array.from({ length: 4 }, () => '<div class="ib-tile"><div class="skeleton ib-skel"></div></div>').join("");
     if (!clinical) return '<div class="ib-empty">Patient photos are only shown to staff with clinical access.</div>';
@@ -960,10 +985,10 @@ function createBank(host, { mode = "manage", canEdit = false, onPick = null, sta
     }
     const q = state.pq;
     // Staff can still search by patient name or ID; the results never show it
-    const list = state.pics.filter((p) => (!state.pcon || p.concern === state.pcon)
+    const list = state.pics.filter((p) => pfHit(p)
       && (!q || `${p.patientName} ${p.pttId} ${p.treatment} ${p.area} ${p.concern}`.toLowerCase().includes(q)));
     if (!list.length) {
-      return `<div class="ib-empty">${q ? "No photos match." : "No patient photos here yet. Add one: you'll be asked who it's for, the treatment and the date."}</div>`;
+      return `<div class="ib-empty">${q || pfOn() ? "No photos match. Try fewer filters." : "No patient photos here yet. Add one: you'll be asked who it's for, the treatment and the date."}</div>`;
     }
     return list.map(photoTile).join("");
   }
@@ -1990,8 +2015,16 @@ function createBank(host, { mode = "manage", canEdit = false, onPick = null, sta
     }
     const un = t.closest("[data-unused]");
     if (un) { state.unused = !state.unused; renderTags(); runSearch(qInput.value.trim()); return; }
-    const pcf = t.closest("[data-pcon]");
-    if (pcf) { state.pcon = pcf.dataset.pcon; render(); return; }
+    const pfb = t.closest("[data-pfg]");
+    if (pfb) {
+      if (pfb.disabled) return;
+      const set = state.pf[pfb.dataset.pfg];
+      const k = pfb.dataset.pfv;
+      if (set.has(k)) set.delete(k); else set.add(k);
+      render();
+      return;
+    }
+    if (t.closest("[data-pfclear]")) { Object.values(state.pf).forEach((s) => s.clear()); render(); return; }
     const tf = t.closest("[data-tagf]");
     if (tf) { state.tag = tf.dataset.tagf; renderTags(); runSearch(qInput.value.trim()); return; }
     const sa = t.closest("[data-sact]");

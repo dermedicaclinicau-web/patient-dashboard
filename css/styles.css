@@ -17795,3 +17795,20 @@ button.ph-tile:hover { border-color: #93c5fd; box-shadow: 0 4px 14px rgba(15, 23
 .sp-garble svg { width: 18px; height: 18px; flex: none; }
 .sp-garble span { flex: 1; min-width: 200px; }
 @media (max-width: 700px) { .sp-card > .sp-read { padding: 2px 16px 14px; } }
+
+/* Image Bank → patient photos folder: Concern and Area filters, one row each */
+.ib-tagrow .ib-pf { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; flex-basis: 100%; }
+.ib-pf-h { min-width: 64px; font-size: 12px; font-weight: 600; color: #64748b; text-transform: uppercase; letter-spacing: .04em; }
+.ib-chip.is-none, .ib-chip:disabled { opacity: .4; cursor: default; }
+.ib-pf-sum { font-size: 13px; color: #475569; }
+
+/* Photo details: several treatments and areas as tags, concerns as buttons */
+.pp-tok { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.pp-tok > [data-role] { display: contents; }
+.pp-tok .pp-combo { flex: 1 1 200px; }
+.pp-tag { display: inline-flex; align-items: center; gap: 2px; padding: 3px 4px 3px 10px; border-radius: 999px;
+  background: #e0f2f1; color: #0f5f5a; font-size: 13px; font-weight: 500; }
+.pp-tag button { border: 0; background: none; color: inherit; font-size: 16px; line-height: 1; padding: 0 5px;
+  border-radius: 50%; cursor: pointer; }
+.pp-tag button:hover { background: rgba(15, 95, 90, .12); }
+.pp-cons { display: flex; flex-wrap: wrap; gap: 6px; }
