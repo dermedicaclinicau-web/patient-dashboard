@@ -13,6 +13,7 @@ import {
   loadTreatmentLinks,
 } from "./treatment-cards-api.js";
 import { confirmDialog } from "./dialog.js";
+import { can } from "./perms.js";
 import { showToast, toDateKey, parseDateKey, formatMobile, formatDobLong } from "./utils.js";
 
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) =>
@@ -574,6 +575,8 @@ export function openPhoto(p, { onChange = () => {}, showName = false, showcase =
   let infoErr = false;
   const back = [];      // photos opened from Before and after, to go back to
   const PANEL_W = 520;  // Treatment info's width beside the photo
+  // Send treatment info: staff who can run To Patient tasks
+  const canSend = (() => { try { return can("tasks.run") && can("tasks.patient"); } catch { return false; } })();
   // Treatment info open: the window grows by the panel's width, so the photo stays the size it was
   // (as far as the screen allows). Under 900px wide the panel goes under the photo instead.
   function sizeShow() {
@@ -668,7 +671,8 @@ export function openPhoto(p, { onChange = () => {}, showName = false, showcase =
       <div class="pp-ti-body" role="tabpanel">${body}</div>
       <div class="pp-ti-foot"><span>General information only. Results vary between patients.</span>${
         view.reviewedBy ? `<span>Checked by ${esc(view.reviewedBy)}${checked ? `, ${esc(checked)}` : ""}</span>` : ""}${
-        url ? `<a href="${esc(url)}" target="_blank" rel="noopener">More on our website</a>` : ""}</div>`;
+        url ? `<a href="${esc(url)}" target="_blank" rel="noopener">More on our website</a>` : ""}${
+        canSend ? '<button type="button" class="lh-btn is-primary pp-ti-send" data-act="send-info">Send treatment info</button>' : ""}</div>`;
     if (tab === "ba") watchThumbs(box, relatedOf().map((r) => r.x));
   }
   function drawShow() {
@@ -768,6 +772,12 @@ export function openPhoto(p, { onChange = () => {}, showName = false, showcase =
     const b = e.target.closest("[data-act]");
     if (!b) return;
     if (b.dataset.act === "close") { dlg.close(); return; }
+    if (b.dataset.act === "send-info") {   // loaded only when needed, so the gallery stays quick
+      import("./treatment-send.js")
+        .then((m) => m.openSendTreatmentInfo({ treatments: (view && view.treatments) || [] }))
+        .catch((ex) => { console.error("Send treatment info didn't open:", ex); showToast("Couldn't open Send treatment info. Refresh the page and try again."); });
+      return;
+    }
     if (b.dataset.act === "info") {   // Before/After Gallery: Treatment info on or off (remembered on this computer)
       info = !info;
       try { localStorage.setItem("pp-info-open", info ? "1" : "0"); } catch { /* not essential */ }

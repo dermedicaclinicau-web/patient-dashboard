@@ -18142,3 +18142,30 @@ dialog.pp-view.is-show.has-info .pp-ti-foot { margin-top: auto; }
 }
 
 dialog.pp-view.is-show.has-info .pp-show-body { min-height: 440px; }
+
+/* Before/After Gallery → Send treatment info */
+.pp-ti-send { margin-left: auto; }
+dialog.ts-dlg { margin: auto; height: fit-content; width: min(640px, calc(100vw - 32px)); max-height: calc(100vh - 48px); overflow: auto; }
+.ts-form { display: grid; gap: 14px; }
+.ts-sec { display: grid; gap: 6px; }
+.ts-chosen { display: flex; align-items: center; gap: 10px; }
+.ts-pchip { display: grid; padding: 8px 12px; border-radius: 10px; background: #f0fdfa; border: 1px solid #99f6e4; }
+.ts-pchip small, .ts-res small { color: #667085; font-size: 12px; }
+.ts-results { display: grid; gap: 4px; margin-top: 6px; max-height: 220px; overflow-y: auto; }
+.ts-res { display: grid; text-align: left; padding: 8px 10px; border: 1px solid var(--line, #e4e7ec); border-radius: 8px; background: #fff; cursor: pointer; font: inherit; }
+.ts-res:hover { background: #f2f4f7; }
+.ts-note { margin: 4px 0; font-size: 13px; }
+.ts-warn { color: #b54708; font-size: 12.5px; }
+.ts-txq { margin-bottom: 6px; }
+.ts-txlist { display: grid; gap: 2px; max-height: 240px; overflow-y: auto; border: 1px solid var(--line, #e4e7ec); border-radius: 10px; padding: 6px; }
+.ts-tx { display: flex; align-items: center; gap: 8px; padding: 6px 8px; border-radius: 7px; cursor: pointer; }
+.ts-tx:hover { background: #f8fafc; }
+.ts-tx.is-photo { background: #f0fdfa; }
+.ts-tx em { font-style: normal; font-size: 11px; color: #0f766e; background: #ccfbf1; border-radius: 999px; padding: 1px 8px; }
+.ts-tx .ts-nolink { margin-left: auto; color: #b54708; font-size: 11.5px; }
+.ts-prev-wrap summary { cursor: pointer; font-weight: 600; }
+.ts-subj { margin: 8px 0; font-size: 13px; }
+.ts-subj span { color: #667085; margin-right: 6px; }
+.ts-mail { max-height: 360px; overflow-y: auto; border: 1px solid var(--line, #e4e7ec); border-radius: 10px; }
+.ts-block { margin: 0; padding: 10px 12px; border-radius: 8px; background: #fffaeb; color: #93370d; font-size: 13px; }
+.ts-sp { flex: 1; }
