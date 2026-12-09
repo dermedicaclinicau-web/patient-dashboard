@@ -10,6 +10,7 @@ import {
 import { openMaskEditor } from "./patient-photo-mask.js";
 import {
   listTreatments, listCards, cardsForPhoto, cardTextHtml, tlNorm, treatmentsForPhoto, CARD_QUESTIONS, AREA_SUGGESTIONS,
+  loadTreatmentLinks,
 } from "./treatment-cards-api.js";
 import { confirmDialog } from "./dialog.js";
 import { showToast, toDateKey, parseDateKey, formatMobile, formatDobLong } from "./utils.js";
@@ -569,6 +570,7 @@ export function openPhoto(p, { onChange = () => {}, showName = false, showcase =
   let tab = "how";
   let view = null;      // this photo's published cards, from the Treatment information library (null: loading)
   let lib = [];         // the library's treatments (for Before and after)
+  let links = null;     // services and categories linked to treatments (null: match words only)
   let infoErr = false;
   const back = [];      // photos opened from Before and after, to go back to
   const NO_VIEW = { treatments: [], tabs: {}, reviewedBy: "", reviewedAt: "", any: false };
@@ -578,8 +580,8 @@ export function openPhoto(p, { onChange = () => {}, showName = false, showcase =
     view = null;
     infoErr = false;
     drawInfo();
-    Promise.all([listTreatments(), listCards()])
-      .then(([tx, cards]) => { if (want === p) { lib = tx; view = cardsForPhoto(tx, cards, p); } })
+    Promise.all([listTreatments(), listCards(), loadTreatmentLinks().catch(() => null)])
+      .then(([tx, cards, lk]) => { if (want === p) { lib = tx; links = lk; view = cardsForPhoto(tx, cards, p, lk); } })
       .catch((ex) => { console.warn("Treatment information not loaded:", ex); if (want === p) { lib = []; view = NO_VIEW; infoErr = true; } })
       .finally(() => { if (want === p && dlg.isConnected) drawInfo(); });
   }
@@ -588,9 +590,9 @@ export function openPhoto(p, { onChange = () => {}, showName = false, showcase =
   function relatedOf() {
     // The same treatment: the same name, or both photos belong to the same treatment in the library
     const mine = listOf(p.treatments, p.treatment).map(tlNorm);
-    const mineIds = treatmentsForPhoto(lib, p).map((t) => t.id);
+    const mineIds = treatmentsForPhoto(lib, p, links).map((t) => t.id);
     const same = (x) => listOf(x.treatments, x.treatment).some((t) => mine.includes(tlNorm(t)))
-      || treatmentsForPhoto(lib, x).some((t) => mineIds.includes(t.id));
+      || treatmentsForPhoto(lib, x, links).some((t) => mineIds.includes(t.id));
     const overlap = (a, b) => a.some((v) => b.some((w) => tlNorm(v) === tlNorm(w)));
     const ar = listOf(p.areas, p.area);
     const co = listOf(p.concerns, p.concern);

@@ -3,8 +3,9 @@
 // tagged with the treatments, areas and concerns it's for. Only published cards show in the gallery.
 import {
   CARD_QUESTIONS, CARD_CONCERNS, AREA_SUGGESTIONS, listTreatments, saveTreatments, listCards, saveCard,
-  cardsForPhoto, cardTextHtml, newTreatmentId,
+  cardsForPhoto, cardTextHtml, newTreatmentId, loadTreatmentLinks,
 } from "./treatment-cards-api.js";
+import { loadBookServices } from "./service-categories-api.js";
 import { callApi } from "./appointments.js";   // the same as image-bank-api.js uses for Ask AI
 
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -35,7 +36,7 @@ const pick = (kind, v, label, on) =>
 
 // A searchable multi-select: the chosen ones as chips, a search box, and a list with ticks (↑ ↓ Enter Esc work).
 // values is changed in place. allowNew: what's typed can be added when it isn't in the list.
-function multiPick(box, { options, values, max = 20, placeholder = "Search", allowNew = true, onChange = () => {} }) {
+function multiPick(box, { options, values, max = 20, maxLen = 60, placeholder = "Search", allowNew = true, onChange = () => {} }) {
   box.innerHTML = `<div class="tl-ms-field"><span class="tl-ms-chips"></span>
       <input class="tl-ms-in" type="text" autocomplete="off" role="combobox" aria-expanded="false" aria-label="${esc(placeholder)}">
       <span class="tl-ms-caret" aria-hidden="true">▾</span></div>
@@ -44,7 +45,7 @@ function multiPick(box, { options, values, max = 20, placeholder = "Search", all
   const chips = box.querySelector(".tl-ms-chips");
   const inp = box.querySelector(".tl-ms-in");
   const pop = box.querySelector(".tl-ms-pop");
-  const clean = (v) => String(v || "").replace(/,/g, " ").replace(/\s+/g, " ").trim().slice(0, 60);
+  const clean = (v) => String(v || "").replace(/,/g, " ").replace(/\s+/g, " ").trim().slice(0, maxLen);
   const has = (v) => values.some((x) => x.toLowerCase() === String(v).toLowerCase());
   let rows = [];
   let at = -1;
@@ -126,7 +127,7 @@ function multiPick(box, { options, values, max = 20, placeholder = "Search", all
 }
 
 export function mountTreatmentLibrary(el, { staff } = {}) {
-  const S = { tx: [], cards: [], f: { tx: "", q: "", status: "live", text: "" } };
+  const S = { tx: [], cards: [], links: null, f: { tx: "", q: "", status: "live", text: "" } };
   el.innerHTML = `
     <div class="tl">
       <p class="muted tl-intro">Short answers the Before/After Gallery shows beside a photo. Each card answers one question and is
@@ -150,6 +151,13 @@ export function mountTreatmentLibrary(el, { staff } = {}) {
   const listEl = el.querySelector('[data-role="list"]');
   const txSel = el.querySelector('[data-f="tx"]');
   const txName = (id) => (S.tx.find((t) => t.id === id) || {}).name || "A hidden treatment";
+  // "Wrinkle Relaxer category · 3 services"
+  const linkText = (t) => {
+    const cs = (S.links && S.links.categories) || [];
+    const names = t.cats.map((id) => (cs.find((c) => c.id === id) || {}).name).filter(Boolean);
+    return [names.length && names.join(", "), t.services.length && `${t.services.length} service${t.services.length === 1 ? "" : "s"}`]
+      .filter(Boolean).join(" · ");
+  };
   // The suggested areas, plus any already used on a card (no repeats, ignoring capitals)
   const areaOptions = () => {
     const seen = new Map();
@@ -162,9 +170,10 @@ export function mountTreatmentLibrary(el, { staff } = {}) {
 
   async function load(fresh) {
     try {
-      const [tx, cards] = await Promise.all([listTreatments(fresh), listCards(fresh)]);
+      const [tx, cards, links] = await Promise.all([listTreatments(fresh), listCards(fresh), loadTreatmentLinks(fresh).catch(() => null)]);
       S.tx = tx;
       S.cards = cards;
+      S.links = links;
       const keep = S.f.tx;
       txSel.innerHTML = '<option value="">All treatments</option>' + S.tx.filter((t) => !t.archived)
         .map((t) => `<option value="${esc(t.id)}">${esc(t.name)}</option>`).join("") +
@@ -214,6 +223,7 @@ export function mountTreatmentLibrary(el, { staff } = {}) {
     return `<section class="tl-group"><header class="tl-group-head">
         <h3>${t ? esc(t.name) : "Cards for a concern (any treatment)"}</h3>${cover}
         ${t && t.match.length ? `<span class="tl-hint">Matches: ${esc(t.match.join(", "))}</span>` : ""}
+        ${t && linkText(t) ? `<span class="tl-hint">Linked: ${esc(linkText(t))}</span>` : ""}
         <span class="tl-spacer"></span>
         ${t ? `<button type="button" class="tl-btn" data-act="draft" data-tx="${esc(t.id)}">Draft from website</button>` : ""}
         <button type="button" class="tl-btn" data-act="new" data-tx="${t ? esc(t.id) : ""}">+ Card</button>
@@ -345,42 +355,82 @@ export function mountTreatmentLibrary(el, { staff } = {}) {
 
   /* ---------- Treatments ---------- */
   function openTreatments() {
-    const rows = S.tx.map((t) => ({ ...t, match: [...t.match] }));
+    const cats = (S.links && S.links.categories) || [];   // [{ id, name }] from Categories and rules
+    const catName = (id) => (cats.find((c) => c.id === id) || {}).name || "";
+    const catId = (name) => (cats.find((c) => c.name.toLowerCase() === String(name).toLowerCase()) || {}).id || "";
+    const svcOpts = [...((S.links && S.links.services) || [])];   // Prices now; the appointment book's are added when they arrive
+    const rows = S.tx.map((t) => ({
+      ...t, match: [...t.match], services: [...t.services], catNames: t.cats.map(catName).filter(Boolean),
+    }));
     const count = (id) => S.cards.filter((c) => c.status !== "archived" && c.treatments.includes(id)).length;
     const d = makeDialog(true);
-    const read = () => d.querySelectorAll("[data-row]").forEach((r) => {
-      const x = rows[Number(r.dataset.row)];
-      x.name = r.querySelector('[data-k="name"]').value.replace(/\s+/g, " ").trim();
-      x.match = r.querySelector('[data-k="match"]').value.split(",").map((s) => s.trim()).filter(Boolean);
-      x.url = r.querySelector('[data-k="url"]').value.trim();
-    });
+    let picks = [];
+    const read = () => {
+      picks.forEach((p) => p.commit());   // anything typed but not added yet counts
+      d.querySelectorAll("[data-row]").forEach((r) => {
+        const x = rows[Number(r.dataset.row)];
+        x.name = r.querySelector('[data-k="name"]').value.replace(/\s+/g, " ").trim();
+        x.match = r.querySelector('[data-k="match"]').value.split(",").map((s) => s.trim()).filter(Boolean);
+        x.url = r.querySelector('[data-k="url"]').value.trim();
+      });
+    };
     const render = () => {
       d.innerHTML = `<form class="tl-form">
         <h3>Treatments</h3>
-        <p class="tl-hint">A photo belongs to a treatment when its treatment text contains the name or one of the match words,
-          so "Wrinkle Relaxer 3 areas" and "WR Review 30 mins" both match Wrinkle Relaxer if WR is a match word.
-          Hiding a treatment keeps its cards, but stops them showing.</p>
+        <p class="tl-hint">A photo belongs to a treatment when the service it was booked for is linked here (by itself, or through
+          its category in Categories and rules), or its treatment text contains the name or a match word. Linking is the most
+          reliable; match words catch older photos with typed treatment names. Hiding a treatment keeps its cards, but stops them showing.</p>
+        ${cats.length ? "" : '<p class="tl-hint">Categories and rules isn\'t set up yet (or couldn\'t be read), so only services and match words can be linked.</p>'}
         <div class="tl-txrows">${rows.map((t, i) => `<div class="tl-txrow${t.archived ? " is-hidden" : ""}" data-row="${i}">
             <input data-k="name" value="${esc(t.name)}" placeholder="Name, e.g. Wrinkle Relaxer" aria-label="Treatment name">
             <input data-k="match" value="${esc(t.match.join(", "))}" placeholder="Match words, e.g. WR, anti wrinkle" aria-label="Match words">
             <input data-k="url" value="${esc(t.url)}" placeholder="Website page (optional)" aria-label="Website page">
             <span class="tl-hint">${count(t.id)} card${count(t.id) === 1 ? "" : "s"}</span>
             <button type="button" class="tl-btn" data-act="hide" data-i="${i}">${t.archived ? "Show again" : "Hide"}</button>
+            <div class="tl-txlinks">
+              <div class="tl-field"><span>Categories <small>every service in them, including new ones</small></span>
+                <div class="tl-ms" data-ms-cat="${i}"></div></div>
+              <div class="tl-field"><span>Services <small>one by one</small></span>
+                <div class="tl-ms" data-ms-svc="${i}"></div></div>
+            </div>
           </div>`).join("") || '<p class="tl-hint">No treatments yet.</p>'}</div>
         <div><button type="button" class="tl-btn" data-act="add">+ Add a treatment</button></div>
         <p class="tl-err" data-role="err" hidden></p>
         <div class="tl-actions"><span class="tl-spacer"></span>
           <button type="button" class="tl-btn" data-act="close">Cancel</button>
           <button type="button" class="tl-btn tl-primary" data-act="save">Save</button></div></form>`;
+      picks = [];
+      rows.forEach((r, i) => {
+        picks.push(multiPick(d.querySelector(`[data-ms-cat="${i}"]`), {
+          options: cats.map((c) => c.name), values: r.catNames, allowNew: false,
+          placeholder: cats.length ? "Search categories" : "No categories yet",
+        }));
+        picks.push(multiPick(d.querySelector(`[data-ms-svc="${i}"]`), {
+          options: svcOpts, values: r.services, max: 100, maxLen: 150, placeholder: "Search services",
+        }));
+      });
     };
     render();
+
+    // The appointment book's services (a few seconds): added to the Services lists when they arrive
+    if (S.links) {
+      loadBookServices().then((b) => {
+        const have = new Set(svcOpts.map((s) => s.toLowerCase()));
+        (b || []).forEach((s) => {
+          const n = String((s && s.service) || "").replace(/\s+/g, " ").trim();
+          if (n && !have.has(n.toLowerCase())) { have.add(n.toLowerCase()); svcOpts.push(n); }
+        });
+        svcOpts.sort((x, y) => x.localeCompare(y, "en-AU"));
+      }).catch((err) => console.warn("Appointment book services not read:", err));
+    }
+
     d.addEventListener("click", async (e) => {
       const b = e.target.closest("[data-act]");
       if (!b) return;
       const a = b.dataset.act;
       if (a === "add") {
         read();
-        rows.push({ id: newTreatmentId(), name: "", match: [], url: "", archived: false });
+        rows.push({ id: newTreatmentId(), name: "", match: [], url: "", archived: false, cats: [], services: [], catNames: [] });
         render();
         const last = d.querySelectorAll('[data-k="name"]');
         if (last.length) last[last.length - 1].focus();
@@ -390,7 +440,9 @@ export function mountTreatmentLibrary(el, { staff } = {}) {
         render();
       } else if (a === "save") {
         read();
-        const keep = rows.filter((r) => r.name || count(r.id));
+        // Categories couldn't be read: the saved ones are kept as they were
+        const keep = rows.filter((r) => r.name || count(r.id))
+          .map((r) => ({ ...r, cats: cats.length ? r.catNames.map(catId).filter(Boolean) : r.cats }));
         if (keep.some((r) => !r.name)) return showErr(d, "Each treatment with cards needs a name.");
         const names = keep.map((r) => r.name.toLowerCase());
         if (names.some((n, i) => names.indexOf(n) !== i)) return showErr(d, "Two treatments have the same name.");
@@ -402,7 +454,7 @@ export function mountTreatmentLibrary(el, { staff } = {}) {
     });
     d.showModal();
   }
-
+  
   /* ---------- Draft from website (AI) ---------- */
   function openDraft(txId) {
     const t = S.tx.find((x) => x.id === txId);

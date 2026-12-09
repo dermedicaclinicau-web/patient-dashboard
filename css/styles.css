@@ -18104,3 +18104,9 @@ dialog.tl-dlg.is-wide { width: min(920px, calc(100vw - 32px)); }
 .tl-ms-opt.is-picked .tl-ms-tick { background: var(--brand, #0f766e); border-color: var(--brand, #0f766e); }
 .tl-ms-none { padding: 8px 10px; color: #667085; font-size: 13px; }
 .tl-pv-filters .tl-ms { flex: 1 1 240px; }
+
+/* Treatment information library: linked categories and services under each treatment */
+.tl-txrow { flex-wrap: wrap; padding-bottom: 12px; border-bottom: 1px solid var(--line, #eaecf0); }
+.tl-txrow:last-child { border-bottom: 0; }
+.tl-txlinks { grid-column: 1 / -1; flex: 1 0 100%; display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-top: 2px; }
+@media (max-width: 760px) { .tl-txlinks { grid-template-columns: 1fr; } }

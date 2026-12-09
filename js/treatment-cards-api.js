@@ -3,6 +3,8 @@
 // The Before/After Gallery shows the published cards that match a photo.
 import { db } from "./firebase-config.js";
 import { collection, doc, getDoc, getDocs, setDoc } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
+import { loadCategoryLookup } from "./service-categories-api.js";
+import { loadServicePrices, priceLookup, priceKey } from "./service-prices.js";
 
 export const CARD_QUESTIONS = [
   { key: "how", tab: "How it works", q: "How does the treatment work?" },
@@ -49,6 +51,8 @@ function cleanTx(t) {
   return {
     id: String(t.id || ""), name: String(t.name || "").replace(/\s+/g, " ").trim().slice(0, 80),
     match: uniq(t.match).map((m) => m.slice(0, 60)).slice(0, 20),
+    cats: uniq(t.cats).slice(0, 20),                                    // category ids from Categories and rules
+    services: uniq(t.services).map((s) => s.slice(0, 150)).slice(0, 100),   // service names, as in Timely
     url: /^https:\/\/\S+$/.test(url) ? url.slice(0, 500) : "", archived: t.archived === true,
   };
 }
@@ -59,6 +63,31 @@ export async function listTreatments(fresh) {
   const list = (s.exists() && Array.isArray(s.data().list) ? s.data().list : []).map(cleanTx).filter((t) => t.id && t.name);
   txCache = { at: Date.now(), list };
   return list;
+}
+
+// A service name for matching: "Wrinkle Relaxer 3 Areas prg" and "wrinkle relaxer 3 areas" are the same
+const svcKey = (s) => priceKey(String(s || "").replace(/\s*\[?\b(?:prg|prk)\b\]?\s*$/i, ""));
+
+// What links services to treatments: Categories and rules, and the price list (for Timely's other names).
+// → { categories: [{ id, name }], services: [names], names(t), catOf(t) }. Staff who can't read them get match words only.
+let linkCache = null;
+export async function loadTreatmentLinks(fresh) {
+  if (!fresh && linkCache && Date.now() - linkCache.at < KEEP_MS) return linkCache.links;
+  const [lookup, prices] = await Promise.all([
+    loadCategoryLookup().catch((e) => { console.warn("Categories not read:", e); return null; }),
+    loadServicePrices(fresh).catch((e) => { console.warn("Prices not read:", e); return []; }),
+  ]);
+  const price = priceLookup(prices);
+  const links = {
+    categories: lookup ? lookup.set.categories.filter((c) => c.treatment).map((c) => ({ id: c.id, name: c.name })) : [],
+    services: [...new Set(prices.filter((p) => p.active !== false).map((p) => String(p.name || "").trim()).filter(Boolean))]
+      .sort((a, b) => a.localeCompare(b, "en-AU")),
+    // A name on a photo → itself, plus the price list's name for it when Timely called it something else
+    names: (t) => { const s = price(t); return s && s.name && svcKey(s.name) !== svcKey(t) ? [t, s.name] : [t]; },
+    catOf: (t) => (lookup ? lookup.resolve(t).cat : null),
+  };
+  linkCache = { at: Date.now(), links };
+  return links;
 }
 
 export async function saveTreatments(list, staff) {
@@ -127,13 +156,21 @@ function photoList(photo, listKey, textKey) {
   return String((photo && photo[textKey]) || "").split(/\s*[·,;]\s*/).filter(Boolean);
 }
 
-// The treatments a photo belongs to: its treatment text contains a treatment's name or one of its match words
-export function treatmentsForPhoto(txList, photo) {
-  const texts = photoList(photo, "treatments", "treatment").map(tlNorm);
-  return txList.filter((t) => !t.archived && [t.name].concat(t.match).some((w) => {
-    const k = tlNorm(w);
-    return k.trim() && texts.some((x) => x.includes(k));
-  }));
+// The treatments a photo belongs to: a service it was booked for is linked (by itself or through its category),
+// or its treatment text contains a treatment's name or one of its match words. links: from loadTreatmentLinks (optional).
+export function treatmentsForPhoto(txList, photo, links = null) {
+  const raw = photoList(photo, "treatments", "treatment");
+  const texts = raw.map(tlNorm);
+  const names = links ? raw.flatMap(links.names) : raw;
+  const keys = new Set(names.map(svcKey).filter(Boolean));
+  const cats = new Set(links ? names.map(links.catOf).filter(Boolean).map((c) => c.id) : []);
+  return txList.filter((t) => !t.archived && (
+    (t.services || []).some((s) => keys.has(svcKey(s)))
+    || (t.cats || []).some((id) => cats.has(id))
+    || [t.name].concat(t.match).some((w) => {
+      const k = tlNorm(w);
+      return k.trim() && texts.some((x) => x.includes(k));
+    })));
 }
 
 function noteLabel(c, areas, concerns) {
@@ -147,8 +184,8 @@ function noteLabel(c, areas, concerns) {
 
 // For each question: the general answers (treatment only), then notes for the photo's areas and concerns.
 // Only published cards. → { treatments, tabs: { how: { main, notes: [{ label, card }] }, … }, reviewedBy, reviewedAt, any }
-export function cardsForPhoto(txList, cards, photo) {
-  const tx = treatmentsForPhoto(txList, photo);
+export function cardsForPhoto(txList, cards, photo, links = null) {
+  const tx = treatmentsForPhoto(txList, photo, links);
   const txIds = tx.map((t) => t.id);
   const areas = photoList(photo, "areas", "area").map(tlNorm);
   const concerns = photoList(photo, "concerns", "concern").map((c) => c.toLowerCase().trim());
