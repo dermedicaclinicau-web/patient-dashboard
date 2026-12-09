@@ -1102,6 +1102,36 @@ match /inv_count_drafts/{id} {
       allow write: if request.auth != null && request.auth.token.get('staffRole', '').lower() == 'admin';
     }
     
+    // Treatment information library (Settings → Services and pricing → Treatment information).
+    // treatment_library/treatments: the treatments and their match words. treatment_cards: one answer each, tagged
+    // with the treatments, areas and concerns it's for. Clinical staff read them (the gallery); Admins change them.
+    // Cards are archived, never deleted.
+    match /treatment_library/{id} {
+      allow read: if can('clinical.view');
+      allow write: if isAdmin() && id == 'treatments'
+        && request.resource.data.keys().hasOnly(['list', 'updatedAt', 'updatedBy', 'updatedByUid'])
+        && request.resource.data.list is list && request.resource.data.list.size() <= 80;
+    }
+    match /treatment_cards/{id} {
+      function okCard(d) {
+        return d.keys().hasOnly(['q', 'text', 'treatments', 'areas', 'concerns', 'status',
+                                 'reviewedBy', 'reviewedByUid', 'reviewedAt', 'source', 'history',
+                                 'createdAt', 'createdBy', 'createdByUid', 'updatedAt', 'updatedBy', 'updatedByUid'])
+          && d.q in ['how', 'pain', 'after', 'recovery', 'results']
+          && d.text is string && d.text.size() > 0 && d.text.size() <= 1500
+          && d.treatments is list && d.treatments.size() <= 20
+          && d.areas is list && d.areas.size() <= 20
+          && d.concerns is list && d.concerns.size() <= 9
+          && (d.treatments.size() > 0 || d.concerns.size() > 0)
+          && d.status in ['draft', 'published', 'archived']
+          && d.source is map
+          && d.history is list && d.history.size() <= 30;
+      }
+      allow read: if can('clinical.view');
+      allow create, update: if isAdmin() && okCard(request.resource.data);
+      allow delete: if false;
+    }
+
     // ===================== Aftercare =====================
 
     // Staff read; form builders add, edit and delete from the portal.

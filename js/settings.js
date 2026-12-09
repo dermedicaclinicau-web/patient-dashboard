@@ -8,6 +8,7 @@ import { renderPlanWorkflowSettings } from "./plan-workflow-settings.js";
 import { renderPlanCopySettings } from "./plan-copy-settings.js";
 import { mountServicePrices } from "./service-prices.js";
 import { mountServiceCategories } from "./service-categories.js";
+import { mountTreatmentLibrary } from "./treatment-library.js";
 import { mountSodSettings } from "./sod-settings.js";
 import { mountEndOfDaySettings } from "./end-of-day-admin.js";
 import { mountTabSettings } from "./tab-settings.js";
@@ -33,10 +34,11 @@ const PLAN_TABS = [
 ];
 const PLAN_TAB_KEY = "settings-plans-tab";
 
-// Services and pricing: two sub-tabs (the last one used is remembered for this browser tab)
+// Services and pricing: three sub-tabs (the last one used is remembered for this browser tab)
 const PRICE_TABS = [
   ["prices", "Prices"],
   ["categories", "Categories and rules"],
+  ["info", "Treatment information"],
 ];
 const PRICE_TAB_KEY = "settings-pricing-tab";
 
@@ -124,6 +126,7 @@ function mountPricing(body, asked, staff) {
     const el = document.createElement("div");   // a fresh box each time, so the last tab's listeners go with it
     body.querySelector('[data-role="sub"]').replaceChildren(el);
     if (k === "categories") mountServiceCategories(el, { staff });
+    else if (k === "info") mountTreatmentLibrary(el, { staff });
     else mountServicePrices(el, { staff });
   };
   body.addEventListener("click", (e) => {

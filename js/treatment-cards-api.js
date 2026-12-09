@@ -1,0 +1,191 @@
+// Treatment information library: treatments (with the words that link them to Timely service names) and content cards
+// (one answer to one question, tagged with the treatments, areas and concerns it's for).
+// The Before/After Gallery shows the published cards that match a photo.
+import { db } from "./firebase-config.js";
+import { collection, doc, getDoc, getDocs, setDoc } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
+
+export const CARD_QUESTIONS = [
+  { key: "how", tab: "How it works", q: "How does the treatment work?" },
+  { key: "pain", tab: "Is it painful?", q: "Is the treatment painful?" },
+  { key: "after", tab: "Afterwards", q: "What can I expect my skin to look like afterwards?" },
+  { key: "recovery", tab: "Recovery", q: "What is the recovery time?" },
+  { key: "results", tab: "Results", q: "When will I see results?" },
+];
+// The same 9 concerns as the photos (PHOTO_CONCERNS in patient-photos.js)
+export const CARD_CONCERNS = [
+  "Expression Lines & Wrinkles", "Volume Loss", "Skin Laxity", "Skin Texture & Quality", "Pigmentation",
+  "Redness & Vascular Concerns", "Collagen Replenishment", "Body Contouring", "Acne & Acne Scarring",
+];
+export const AREA_SUGGESTIONS = [
+  "Forehead", "Frown", "Crow's feet", "Bunny lines", "Lips", "Lip flip", "Cheeks", "Chin", "Jawline", "Masseter",
+  "Tear trough", "Nasolabial folds", "Marionette lines", "Neck", "Décolletage", "Full face", "Hands", "Body",
+];
+
+const LIB = doc(db, "treatment_library", "treatments");
+const CARDS = collection(db, "treatment_cards");
+const KEEP_MS = 5 * 60000;
+let txCache = null;
+let cardCache = null;
+
+const uniq = (a) => [...new Set((a || []).map((x) => String(x).trim()).filter(Boolean))];
+const who = (s) => ({ name: String((s && (s.name || s.staffName)) || "Staff"), uid: String((s && (s.uid || s.id)) || "") });
+
+// " wrinkle relaxer " (lower case, "&" as "and", no apostrophes, a space each end so words match whole)
+export function tlNorm(s) {
+  return " " + String(s || "").toLowerCase().replace(/&/g, " and ").replace(/['’]/g, "")
+    .replace(/[^a-z0-9]+/g, " ").trim() + " ";
+}
+
+export function newTreatmentId() {
+  return "tx_" + Math.random().toString(36).slice(2, 8) + Date.now().toString(36).slice(-4);
+}
+
+function cleanTx(t) {
+  t = t || {};
+  const url = String(t.url || "").trim();
+  return {
+    id: String(t.id || ""), name: String(t.name || "").replace(/\s+/g, " ").trim().slice(0, 80),
+    match: uniq(t.match).map((m) => m.slice(0, 60)).slice(0, 20),
+    url: /^https:\/\/\S+$/.test(url) ? url.slice(0, 500) : "", archived: t.archived === true,
+  };
+}
+
+export async function listTreatments(fresh) {
+  if (!fresh && txCache && Date.now() - txCache.at < KEEP_MS) return txCache.list;
+  const s = await getDoc(LIB);
+  const list = (s.exists() && Array.isArray(s.data().list) ? s.data().list : []).map(cleanTx).filter((t) => t.id && t.name);
+  txCache = { at: Date.now(), list };
+  return list;
+}
+
+export async function saveTreatments(list, staff) {
+  const me = who(staff);
+  await setDoc(LIB, { list: list.map(cleanTx).filter((t) => t.id && t.name).slice(0, 80),
+    updatedAt: new Date().toISOString(), updatedBy: me.name, updatedByUid: me.uid });
+  txCache = null;
+}
+
+function toCard(id, d) {
+  d = d || {};
+  return {
+    id, q: String(d.q || "how"), text: String(d.text || ""),
+    treatments: uniq(d.treatments), areas: uniq(d.areas), concerns: uniq(d.concerns),
+    status: ["draft", "published", "archived"].includes(d.status) ? d.status : "draft",
+    reviewedBy: String(d.reviewedBy || ""), reviewedByUid: String(d.reviewedByUid || ""), reviewedAt: String(d.reviewedAt || ""),
+    source: d.source && typeof d.source === "object" ? d.source : { ai: false, url: "" },
+    history: Array.isArray(d.history) ? d.history : [],
+    createdAt: String(d.createdAt || ""), createdBy: String(d.createdBy || ""), createdByUid: String(d.createdByUid || ""),
+    updatedAt: String(d.updatedAt || ""), updatedBy: String(d.updatedBy || ""),
+  };
+}
+
+export async function listCards(fresh) {
+  if (!fresh && cardCache && Date.now() - cardCache.at < KEEP_MS) return cardCache.list;
+  const snap = await getDocs(CARDS);
+  const list = snap.docs.map((s) => toCard(s.id, s.data()));
+  cardCache = { at: Date.now(), list };
+  return list;
+}
+
+// action: "draft" | "publish" | "archive". Publishing records who checked it, and when.
+export async function saveCard(card, staff, action) {
+  const me = who(staff);
+  const now = new Date().toISOString();
+  const ref = card.id ? doc(CARDS, card.id) : doc(CARDS);
+  const status = action === "publish" ? "published" : action === "archive" ? "archived" : "draft";
+  const ai = !!(card.source && card.source.ai);
+  const what = action === "publish" ? "Published" : action === "archive" ? "Archived"
+    : card.id ? "Saved as a draft" : ai ? "Added as an AI draft from the website" : "Added as a draft";
+  const data = {
+    q: CARD_QUESTIONS.some((x) => x.key === card.q) ? card.q : "how",
+    text: String(card.text || "").replace(/\r/g, "").trim().slice(0, 1500),
+    treatments: uniq(card.treatments).slice(0, 20),
+    areas: uniq(card.areas).map((a) => a.slice(0, 60)).slice(0, 20),
+    concerns: uniq(card.concerns).filter((k) => CARD_CONCERNS.includes(k)).slice(0, 9),
+    status,
+    reviewedBy: status === "published" ? me.name : String(card.reviewedBy || ""),
+    reviewedByUid: status === "published" ? me.uid : String(card.reviewedByUid || ""),
+    reviewedAt: status === "published" ? now : String(card.reviewedAt || ""),
+    source: { ai, url: String((card.source && card.source.url) || "").slice(0, 500) },
+    history: (Array.isArray(card.history) ? card.history : []).concat([{ at: now, by: me.name, what }]).slice(-30),
+    createdAt: card.createdAt || now, createdBy: card.createdBy || me.name, createdByUid: card.createdByUid || me.uid,
+    updatedAt: now, updatedBy: me.name, updatedByUid: me.uid,
+  };
+  await setDoc(ref, data);
+  cardCache = null;
+  return toCard(ref.id, data);
+}
+
+/* ---------- Matching a photo ---------- */
+
+function photoList(photo, listKey, textKey) {
+  const l = photo && Array.isArray(photo[listKey]) ? photo[listKey] : [];
+  if (l.length) return l.map(String).filter(Boolean);
+  return String((photo && photo[textKey]) || "").split(/\s*[·,;]\s*/).filter(Boolean);
+}
+
+// The treatments a photo belongs to: its treatment text contains a treatment's name or one of its match words
+export function treatmentsForPhoto(txList, photo) {
+  const texts = photoList(photo, "treatments", "treatment").map(tlNorm);
+  return txList.filter((t) => !t.archived && [t.name].concat(t.match).some((w) => {
+    const k = tlNorm(w);
+    return k.trim() && texts.some((x) => x.includes(k));
+  }));
+}
+
+function noteLabel(c, areas, concerns) {
+  const a = c.areas.filter((x) => areas.some((p) => p.includes(tlNorm(x))));
+  const k = c.concerns.filter((x) => concerns.includes(x.toLowerCase()));
+  const parts = [];
+  if (a.length) parts.push("the " + a.join(" and ") + (a.length === 1 ? " area" : " areas"));
+  if (k.length) parts.push(k.join(" and "));
+  return "For " + parts.join(", ");
+}
+
+// For each question: the general answers (treatment only), then notes for the photo's areas and concerns.
+// Only published cards. → { treatments, tabs: { how: { main, notes: [{ label, card }] }, … }, reviewedBy, reviewedAt, any }
+export function cardsForPhoto(txList, cards, photo) {
+  const tx = treatmentsForPhoto(txList, photo);
+  const txIds = tx.map((t) => t.id);
+  const areas = photoList(photo, "areas", "area").map(tlNorm);
+  const concerns = photoList(photo, "concerns", "concern").map((c) => c.toLowerCase().trim());
+  const fits = cards.filter((c) => c.status === "published"
+    && (c.treatments.length || c.concerns.length)
+    && (!c.treatments.length || c.treatments.some((id) => txIds.includes(id)))
+    && (!c.areas.length || c.areas.some((a) => areas.some((x) => x.includes(tlNorm(a)))))
+    && (!c.concerns.length || c.concerns.some((k) => concerns.includes(k.toLowerCase()))));
+  const score = (c) => (c.areas.length ? 2 : 0) + (c.concerns.length ? 1 : 0) + (c.treatments.length ? 1 : 0);
+  const tabs = {};
+  CARD_QUESTIONS.forEach(({ key }) => {
+    const mine = fits.filter((c) => c.q === key);
+    tabs[key] = {
+      main: mine.filter((c) => !c.areas.length && !c.concerns.length),
+      notes: mine.filter((c) => c.areas.length || c.concerns.length)
+        .sort((a, b) => score(b) - score(a)).map((c) => ({ label: noteLabel(c, areas, concerns), card: c })),
+    };
+  });
+  const last = fits.filter((c) => c.reviewedAt).sort((a, b) => b.reviewedAt.localeCompare(a.reviewedAt))[0];
+  return { treatments: tx, tabs, reviewedBy: last ? last.reviewedBy : "", reviewedAt: last ? last.reviewedAt : "", any: fits.length > 0 };
+}
+
+/* ---------- Showing a card's text ---------- */
+
+const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+
+// A blank line starts a paragraph; lines starting with "- " or "•" become a list
+export function cardTextHtml(text) {
+  return String(text || "").replace(/\r/g, "").trim().split(/\n\s*\n/).map((b) => {
+    let out = "";
+    let para = [];
+    let items = [];
+    const flushP = () => { if (para.length) out += `<p>${para.map(esc).join("<br>")}</p>`; para = []; };
+    const flushL = () => { if (items.length) out += `<ul>${items.map((i) => `<li>${esc(i)}</li>`).join("")}</ul>`; items = []; };
+    b.split("\n").map((l) => l.trim()).filter(Boolean).forEach((l) => {
+      const m = /^[-•]\s*(.*)$/.exec(l);
+      if (m) { flushP(); items.push(m[1]); } else { flushL(); para.push(l); }
+    });
+    flushP();
+    flushL();
+    return out;
+  }).join("");
+}

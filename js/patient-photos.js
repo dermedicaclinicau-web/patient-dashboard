@@ -8,7 +8,7 @@ import {
   photoThumb, photoFull, photoMasked, photoUpdate, photoTrash, photoUpload, photoError, photosForPatient, canSeePhotos, tagFields,
 } from "./patient-photos-api.js";
 import { openMaskEditor } from "./patient-photo-mask.js";
-import { listTreatmentInfo, infoForPhoto, infoFor, infoNorm, infoNotes, infoTextHtml, INFO_QUESTIONS } from "./treatment-info-api.js";
+import { listTreatments, listCards, cardsForPhoto, cardTextHtml, tlNorm, treatmentsForPhoto, CARD_QUESTIONS } from "./treatment-cards-api.js";
 import { confirmDialog } from "./dialog.js";
 import { showToast, toDateKey, parseDateKey, formatMobile, formatDobLong } from "./utils.js";
 
@@ -563,32 +563,35 @@ export function openPhoto(p, { onChange = () => {}, showName = false, showcase =
     results: ic('<polyline points="23 6 13.5 15.5 8.5 10.5 1 18"/><polyline points="17 6 23 6 23 12"/>'),
     ba: ic('<rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><polyline points="21 15 16 10 5 21"/>'),
   };
-  const INFO_TABS = [...INFO_QUESTIONS, ["ba", "Before and after", "Before and after: the same treatment"]];
+  const INFO_TABS = [...CARD_QUESTIONS.map((q) => [q.key, q.tab, q.q]),
+    ["ba", "Before and after", "Before and after: the same treatment"]];
   let info = (() => { try { return localStorage.getItem("pp-info-open") === "1"; } catch { return false; } })();
   let tab = "how";
-  let entries = null;   // this photo's published Treatment information (null: loading)
-  let entry = 0;        // which one shows, when the photo has more than one treatment
+  let view = null;      // this photo's published cards, from the Treatment information library (null: loading)
+  let lib = [];         // the library's treatments (for Before and after)
   let infoErr = false;
   const back = [];      // photos opened from Before and after, to go back to
+  const NO_VIEW = { treatments: [], tabs: {}, reviewedBy: "", reviewedAt: "", any: false };
 
   function loadInfo() {
     const want = p;
-    entries = null;
-    entry = 0;
+    view = null;
     infoErr = false;
     drawInfo();
-    listTreatmentInfo()
-      .then((list) => { if (want === p) entries = infoForPhoto(p, list); })
-      .catch((ex) => { console.warn("Treatment information not loaded:", ex); if (want === p) { entries = []; infoErr = true; } })
+    Promise.all([listTreatments(), listCards()])
+      .then(([tx, cards]) => { if (want === p) { lib = tx; view = cardsForPhoto(tx, cards, p); } })
+      .catch((ex) => { console.warn("Treatment information not loaded:", ex); if (want === p) { lib = []; view = NO_VIEW; infoErr = true; } })
       .finally(() => { if (want === p && dlg.isConnected) drawInfo(); });
   }
 
   // Other photos of the same treatment that the patients agreed can be shown: the same area and concern first
   function relatedOf() {
-    const mine = listOf(p.treatments, p.treatment).map(infoNorm);
-    const same = (x) => listOf(x.treatments, x.treatment)
-      .some((t) => mine.includes(infoNorm(t)) || !!infoFor(t, entries || []));
-    const overlap = (a, b) => a.some((v) => b.some((w) => infoNorm(v) === infoNorm(w)));
+    // The same treatment: the same name, or both photos belong to the same treatment in the library
+    const mine = listOf(p.treatments, p.treatment).map(tlNorm);
+    const mineIds = treatmentsForPhoto(lib, p).map((t) => t.id);
+    const same = (x) => listOf(x.treatments, x.treatment).some((t) => mine.includes(tlNorm(t)))
+      || treatmentsForPhoto(lib, x).some((t) => mineIds.includes(t.id));
+    const overlap = (a, b) => a.some((v) => b.some((w) => tlNorm(v) === tlNorm(w)));
     const ar = listOf(p.areas, p.area);
     const co = listOf(p.concerns, p.concern);
     return (related || []).filter((x) => x.id !== p.id && x.marketingOk && same(x)).map((x) => {
@@ -603,16 +606,15 @@ export function openPhoto(p, { onChange = () => {}, showName = false, showcase =
     if (!box) return;
     box.hidden = !info;
     if (!info) return;
-    if (entries === null) { box.innerHTML = '<div class="skeleton" style="height:260px;border-radius:14px"></div>'; return; }
-    const e = entries[entry] || null;
-    const has = (k) => k === "ba" || !!(e && e.answers[k].trim());
+    if (view === null) { box.innerHTML = '<div class="skeleton" style="height:260px;border-radius:14px"></div>'; return; }
+    const tabOf = (k) => (view.tabs && view.tabs[k]) || { main: [], notes: [] };
+    const has = (k) => k === "ba" || tabOf(k).main.length > 0 || tabOf(k).notes.length > 0;
     if (!has(tab)) tab = INFO_TABS.find(([k]) => has(k))[0];
     const txt = listOf(p.treatments, p.treatment).join(" + ");
-    const chips = (entries.length > 1
-      ? entries.map((x, i) => `<button type="button" class="pp-ti-chip${i === entry ? " is-on" : ""}" data-info-tx="${i}" aria-pressed="${i === entry}">${esc(x.name)}</button>`).join("")
-      : `<span class="pp-ti-chip">${esc(e ? e.name : txt)}</span>`)
+    const names = view.treatments.map((t) => t.name);
+    const chips = (names.length ? names : [txt]).map((n) => `<span class="pp-ti-chip">${esc(n)}</span>`).join("")
       + [...listOf(p.areas, p.area), ...listOf(p.concerns, p.concern)].map((x) => `<span class="pp-ti-chip is-area">${esc(x)}</span>`).join("");
-    const msg = entries.length ? "" : `<p class="pp-ti-msg">${infoErr
+    const msg = view.any ? "" : `<p class="pp-ti-msg">${infoErr
       ? "Treatment information couldn't be loaded. Check your connection."
       : `No treatment information has been published for ${esc(txt)} yet.`}</p>`;
     let body;
@@ -626,21 +628,27 @@ export function openPhoto(p, { onChange = () => {}, showName = false, showcase =
         : '<p class="pp-ti-none">No other photos of this treatment that patients agreed can be shown.</p>'}`;
     } else {
       const q = INFO_TABS.find(([k]) => k === tab);
-      body = `<h4 class="pp-ti-q">${esc(q[2])}</h4><div class="pp-ti-a">${infoTextHtml(e.answers[tab])}</div>${
-        infoNotes(e, p, tab).map((n) => `<div class="pp-ti-note"><b>For ${n.on === "area" ? `the ${esc(n.key.toLowerCase())} area`
-          : esc(n.key.toLowerCase())}:</b> ${esc(n.text)}</div>`).join("")}`;
+      const cur = tabOf(tab);
+      // With two treatments on one photo, each general answer says which treatment it's for
+      const many = view.treatments.length > 1;
+      const forTx = (c) => c.treatments.map((id) => (view.treatments.find((x) => x.id === id) || {}).name).filter(Boolean).join(" + ");
+      body = `<h4 class="pp-ti-q">${esc(q[2])}</h4>${cur.main.map((c) =>
+          `<div class="pp-ti-a">${many && forTx(c) ? `<b class="pp-ti-for">${esc(forTx(c))}</b>` : ""}${cardTextHtml(c.text)}</div>`).join("")}${
+        cur.notes.map((n) => `<div class="pp-ti-note"><b>${esc(n.label)}</b>${cardTextHtml(n.card.text)}</div>`).join("")}`;
     }
+    const url = (view.treatments.find((x) => x.url) || {}).url || "";
+    const checked = view.reviewedAt
+      ? new Date(view.reviewedAt).toLocaleDateString("en-AU", { day: "numeric", month: "short", year: "numeric" }) : "";
     box.innerHTML = `
       <div class="pp-ti-head">${chips}</div>${msg}
       <div class="pp-ti-tabs" role="tablist" aria-label="About this treatment">${INFO_TABS.map(([k, label]) =>
         `<button type="button" role="tab" class="pp-ti-tab" data-tab="${k}" aria-selected="${k === tab}"${has(k) ? "" : " disabled"}>${TI_ICON[k]}<span>${esc(label)}</span></button>`).join("")}</div>
       <div class="pp-ti-body" role="tabpanel">${body}</div>
       <div class="pp-ti-foot"><span>General information only. Results vary between patients.</span>${
-        e && e.reviewedBy ? `<span>Reviewed by ${esc(e.reviewedBy)}${e.reviewedAt ? `, ${esc(dayText(e.reviewedAt.slice(0, 10)))}` : ""}</span>` : ""}${
-        e && e.url ? `<a href="${esc(e.url)}" target="_blank" rel="noopener">More on our website</a>` : ""}</div>`;
+        view.reviewedBy ? `<span>Checked by ${esc(view.reviewedBy)}${checked ? `, ${esc(checked)}` : ""}</span>` : ""}${
+        url ? `<a href="${esc(url)}" target="_blank" rel="noopener">More on our website</a>` : ""}</div>`;
     if (tab === "ba") watchThumbs(box, relatedOf().map((r) => r.x));
   }
-
   function drawShow() {
     const t = ++tok;
     dlg.classList.add("is-show");
@@ -728,8 +736,6 @@ export function openPhoto(p, { onChange = () => {}, showName = false, showcase =
     if (v) { orig = v.dataset.view === "orig"; draw(); return; }
     const tb = e.target.closest("[data-tab]");
     if (tb) { if (!tb.disabled) { tab = tb.dataset.tab; drawInfo(); } return; }
-    const ix = e.target.closest("[data-info-tx]");
-    if (ix) { entry = Number(ix.dataset.infoTx) || 0; drawInfo(); return; }
     const rl = e.target.closest("[data-rel]");
     if (rl) {   // Before and after: open that photo here (Previous photo comes back)
       const x = related.find((r) => r.id === rl.dataset.rel);
