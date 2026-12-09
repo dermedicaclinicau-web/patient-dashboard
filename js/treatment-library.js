@@ -71,9 +71,34 @@ function multiPick(box, { options, values, max = 20, maxLen = 60, placeholder = 
       else if (on.offsetTop + on.offsetHeight > pop.scrollTop + pop.clientHeight) pop.scrollTop = on.offsetTop + on.offsetHeight - pop.clientHeight;
     }
   }
-  const open = () => { pop.hidden = false; inp.setAttribute("aria-expanded", "true"); drawList(); };
-  const close = () => { pop.hidden = true; inp.setAttribute("aria-expanded", "false"); at = -1; };
-  const changed = () => { drawChips(); if (!pop.hidden) drawList(); onChange(values); };
+  // The list floats over the window (fixed to the screen): below the box, or above it when there's more room there
+  function place() {
+    const r = field.getBoundingClientRect();
+    const below = window.innerHeight - r.bottom - 12;
+    const above = r.top - 12;
+    const up = below < 220 && above > below;
+    pop.style.left = `${Math.round(r.left)}px`;
+    pop.style.width = `${Math.round(r.width)}px`;
+    pop.style.maxHeight = `${Math.round(Math.min(300, Math.max(140, up ? above : below)))}px`;
+    pop.style.top = up ? "" : `${Math.round(r.bottom + 4)}px`;
+    pop.style.bottom = up ? `${Math.round(window.innerHeight - r.top + 4)}px` : "";
+  }
+  const onMove = () => { if (!pop.hidden) place(); };
+  const open = () => {
+    if (pop.hidden) { window.addEventListener("resize", onMove); document.addEventListener("scroll", onMove, true); }
+    pop.hidden = false;
+    inp.setAttribute("aria-expanded", "true");
+    place();
+    drawList();
+  };
+  const close = () => {
+    window.removeEventListener("resize", onMove);
+    document.removeEventListener("scroll", onMove, true);
+    pop.hidden = true;
+    inp.setAttribute("aria-expanded", "false");
+    at = -1;
+  };
+  const changed = () => { drawChips(); if (!pop.hidden) { place(); drawList(); } onChange(values); };
   function toggle(v) {
     v = clean(v);
     if (!v) return;
@@ -225,7 +250,8 @@ export function mountTreatmentLibrary(el, { staff } = {}) {
         ${t && t.match.length ? `<span class="tl-hint">Matches: ${esc(t.match.join(", "))}</span>` : ""}
         ${t && linkText(t) ? `<span class="tl-hint">Linked: ${esc(linkText(t))}</span>` : ""}
         <span class="tl-spacer"></span>
-        ${t ? `<button type="button" class="tl-btn" data-act="draft" data-tx="${esc(t.id)}">Draft from website</button>` : ""}
+        ${t ? `<button type="button" class="tl-btn" data-act="edit-tx" data-tx="${esc(t.id)}">Edit treatment</button>
+          <button type="button" class="tl-btn" data-act="draft" data-tx="${esc(t.id)}">Draft from website</button>` : ""}
         <button type="button" class="tl-btn" data-act="new" data-tx="${t ? esc(t.id) : ""}">+ Card</button>
       </header><div class="tl-cards">${cards.map(cardHtml).join("") || '<p class="tl-empty">No cards here yet.</p>'}</div></section>`;
   }
@@ -266,6 +292,7 @@ export function mountTreatmentLibrary(el, { staff } = {}) {
     else if (a === "new") openCard(null, b.dataset.tx || (S.f.tx && S.f.tx !== "_none" ? S.f.tx : ""));
     else if (a === "edit") { const c = S.cards.find((x) => x.id === b.dataset.id); if (c) openCard(c); }
     else if (a === "draft") openDraft(b.dataset.tx);
+    else if (a === "edit-tx") openTreatments(b.dataset.tx);
   });
 
   /* ---------- A card ---------- */
@@ -354,7 +381,8 @@ export function mountTreatmentLibrary(el, { staff } = {}) {
   }
 
   /* ---------- Treatments ---------- */
-  function openTreatments() {
+  // onlyId: just that treatment (Edit treatment). Empty: all of them (the Treatments button).
+  function openTreatments(onlyId = "") {
     const cats = (S.links && S.links.categories) || [];   // [{ id, name }] from Categories and rules
     const catName = (id) => (cats.find((c) => c.id === id) || {}).name || "";
     const catId = (name) => (cats.find((c) => c.name.toLowerCase() === String(name).toLowerCase()) || {}).id || "";
@@ -376,12 +404,12 @@ export function mountTreatmentLibrary(el, { staff } = {}) {
     };
     const render = () => {
       d.innerHTML = `<form class="tl-form">
-        <h3>Treatments</h3>
+        <h3>${onlyId ? `Edit ${esc((rows.find((r) => r.id === onlyId) || {}).name || "treatment")}` : "Treatments"}</h3>
         <p class="tl-hint">A photo belongs to a treatment when the service it was booked for is linked here (by itself, or through
           its category in Categories and rules), or its treatment text contains the name or a match word. Linking is the most
           reliable; match words catch older photos with typed treatment names. Hiding a treatment keeps its cards, but stops them showing.</p>
         ${cats.length ? "" : '<p class="tl-hint">Categories and rules isn\'t set up yet (or couldn\'t be read), so only services and match words can be linked.</p>'}
-        <div class="tl-txrows">${rows.map((t, i) => `<div class="tl-txrow${t.archived ? " is-hidden" : ""}" data-row="${i}">
+        <div class="tl-txrows">${rows.map((t, i) => onlyId && t.id !== onlyId ? "" : `<div class="tl-txrow${t.archived ? " is-hidden" : ""}" data-row="${i}">
             <input data-k="name" value="${esc(t.name)}" placeholder="Name, e.g. Wrinkle Relaxer" aria-label="Treatment name">
             <input data-k="match" value="${esc(t.match.join(", "))}" placeholder="Match words, e.g. WR, anti wrinkle" aria-label="Match words">
             <input data-k="url" value="${esc(t.url)}" placeholder="Website page (optional)" aria-label="Website page">
@@ -394,13 +422,14 @@ export function mountTreatmentLibrary(el, { staff } = {}) {
                 <div class="tl-ms" data-ms-svc="${i}"></div></div>
             </div>
           </div>`).join("") || '<p class="tl-hint">No treatments yet.</p>'}</div>
-        <div><button type="button" class="tl-btn" data-act="add">+ Add a treatment</button></div>
+        ${onlyId ? "" : '<div><button type="button" class="tl-btn" data-act="add">+ Add a treatment</button></div>'}
         <p class="tl-err" data-role="err" hidden></p>
         <div class="tl-actions"><span class="tl-spacer"></span>
           <button type="button" class="tl-btn" data-act="close">Cancel</button>
           <button type="button" class="tl-btn tl-primary" data-act="save">Save</button></div></form>`;
       picks = [];
       rows.forEach((r, i) => {
+        if (onlyId && r.id !== onlyId) return;
         picks.push(multiPick(d.querySelector(`[data-ms-cat="${i}"]`), {
           options: cats.map((c) => c.name), values: r.catNames, allowNew: false,
           placeholder: cats.length ? "Search categories" : "No categories yet",
@@ -454,7 +483,7 @@ export function mountTreatmentLibrary(el, { staff } = {}) {
     });
     d.showModal();
   }
-  
+
   /* ---------- Draft from website (AI) ---------- */
   function openDraft(txId) {
     const t = S.tx.find((x) => x.id === txId);
