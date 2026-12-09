@@ -33,6 +33,98 @@ const busy = (d, on) => d.querySelectorAll(".tl-actions button").forEach((b) => 
 const pick = (kind, v, label, on) =>
   `<button type="button" class="tl-pick" data-act="tog" data-kind="${kind}" data-v="${esc(v)}" aria-pressed="${on}">${esc(label)}</button>`;
 
+// A searchable multi-select: the chosen ones as chips, a search box, and a list with ticks (↑ ↓ Enter Esc work).
+// values is changed in place. allowNew: what's typed can be added when it isn't in the list.
+function multiPick(box, { options, values, max = 20, placeholder = "Search", allowNew = true, onChange = () => {} }) {
+  box.innerHTML = `<div class="tl-ms-field"><span class="tl-ms-chips"></span>
+      <input class="tl-ms-in" type="text" autocomplete="off" role="combobox" aria-expanded="false" aria-label="${esc(placeholder)}">
+      <span class="tl-ms-caret" aria-hidden="true">▾</span></div>
+    <div class="tl-ms-pop" role="listbox" aria-multiselectable="true" hidden></div>`;
+  const field = box.querySelector(".tl-ms-field");
+  const chips = box.querySelector(".tl-ms-chips");
+  const inp = box.querySelector(".tl-ms-in");
+  const pop = box.querySelector(".tl-ms-pop");
+  const clean = (v) => String(v || "").replace(/,/g, " ").replace(/\s+/g, " ").trim().slice(0, 60);
+  const has = (v) => values.some((x) => x.toLowerCase() === String(v).toLowerCase());
+  let rows = [];
+  let at = -1;
+
+  function drawChips() {
+    chips.innerHTML = values.map((v, i) =>
+      `<span class="tl-tag">${esc(v)}<button type="button" data-ms-drop="${i}" aria-label="Remove ${esc(v)}">×</button></span>`).join("");
+    inp.placeholder = values.length ? "Add more…" : placeholder;
+  }
+  function drawList() {
+    const q = clean(inp.value);
+    const words = q.toLowerCase().split(" ").filter(Boolean);
+    rows = options.filter((o) => words.every((w) => o.toLowerCase().includes(w))).map((v) => ({ v, add: false }));
+    if (allowNew && q && !options.some((o) => o.toLowerCase() === q.toLowerCase()) && !has(q)) rows.push({ v: q, add: true });
+    if (at >= rows.length) at = rows.length - 1;
+    if (q && at < 0 && rows.length) at = 0;
+    pop.innerHTML = rows.map((r, i) => `<div class="tl-ms-opt${i === at ? " is-on" : ""}${has(r.v) ? " is-picked" : ""}" role="option"
+        data-ms-i="${i}" aria-selected="${has(r.v)}"><span class="tl-ms-tick" aria-hidden="true">${has(r.v) ? "✓" : ""}</span>${
+        r.add ? `Add “${esc(r.v)}”` : esc(r.v)}</div>`).join("") || '<div class="tl-ms-none">No matches</div>';
+    const on = pop.querySelector(".is-on");   // keep the highlighted one in view
+    if (on) {
+      if (on.offsetTop < pop.scrollTop) pop.scrollTop = on.offsetTop;
+      else if (on.offsetTop + on.offsetHeight > pop.scrollTop + pop.clientHeight) pop.scrollTop = on.offsetTop + on.offsetHeight - pop.clientHeight;
+    }
+  }
+  const open = () => { pop.hidden = false; inp.setAttribute("aria-expanded", "true"); drawList(); };
+  const close = () => { pop.hidden = true; inp.setAttribute("aria-expanded", "false"); at = -1; };
+  const changed = () => { drawChips(); if (!pop.hidden) drawList(); onChange(values); };
+  function toggle(v) {
+    v = clean(v);
+    if (!v) return;
+    const i = values.findIndex((x) => x.toLowerCase() === v.toLowerCase());
+    if (i >= 0) values.splice(i, 1); else if (values.length < max) values.push(v);
+    if (inp.value) { inp.value = ""; at = -1; }
+    changed();
+  }
+
+  field.addEventListener("mousedown", (e) => { if (e.target !== inp) e.preventDefault(); });   // focus stays in the box
+  field.addEventListener("click", (e) => {
+    const x = e.target.closest("[data-ms-drop]");
+    if (x) { values.splice(Number(x.dataset.msDrop), 1); changed(); return; }
+    if (document.activeElement !== inp) inp.focus();
+    else if (pop.hidden) open();
+    else if (e.target.closest(".tl-ms-caret")) close();
+  });
+  inp.addEventListener("focus", open);
+  inp.addEventListener("blur", () => setTimeout(() => { if (document.activeElement !== inp) close(); }, 120));
+  inp.addEventListener("input", () => { at = -1; if (pop.hidden) open(); else drawList(); });
+  inp.addEventListener("keydown", (e) => {
+    const n = rows.length;
+    if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+      e.preventDefault();
+      if (pop.hidden) { open(); return; }
+      if (!n) return;
+      const down = e.key === "ArrowDown";
+      at = at < 0 ? (down ? 0 : n - 1) : (at + (down ? 1 : -1) + n) % n;
+      drawList();
+    } else if (e.key === "Enter" || (e.key === "," && allowNew)) {
+      e.preventDefault();
+      if (e.key === "Enter" && !pop.hidden && rows[at]) toggle(rows[at].v);
+      else if (allowNew && clean(inp.value)) toggle(inp.value);
+    } else if (e.key === "Escape" && !pop.hidden) {
+      e.preventDefault();   // closes the list, not the window
+      e.stopPropagation();
+      close();
+    } else if (e.key === "Backspace" && !inp.value && values.length) {
+      values.pop();
+      changed();
+    } else if (e.key === "Tab") close();
+  });
+  pop.addEventListener("mousedown", (e) => e.preventDefault());
+  pop.addEventListener("click", (e) => {
+    const o = e.target.closest("[data-ms-i]");
+    if (o && rows[Number(o.dataset.msI)]) toggle(rows[Number(o.dataset.msI)].v);
+  });
+  drawChips();
+  // commit: anything typed but not added yet counts (used when saving)
+  return { commit: () => { if (allowNew && clean(inp.value)) toggle(inp.value); close(); } };
+}
+
 export function mountTreatmentLibrary(el, { staff } = {}) {
   const S = { tx: [], cards: [], f: { tx: "", q: "", status: "live", text: "" } };
   el.innerHTML = `
@@ -58,6 +150,15 @@ export function mountTreatmentLibrary(el, { staff } = {}) {
   const listEl = el.querySelector('[data-role="list"]');
   const txSel = el.querySelector('[data-f="tx"]');
   const txName = (id) => (S.tx.find((t) => t.id === id) || {}).name || "A hidden treatment";
+  // The suggested areas, plus any already used on a card (no repeats, ignoring capitals)
+  const areaOptions = () => {
+    const seen = new Map();
+    [...AREA_SUGGESTIONS, ...S.cards.flatMap((x) => x.areas)].forEach((a) => {
+      const k = String(a).toLowerCase();
+      if (a && !seen.has(k)) seen.set(k, a);
+    });
+    return [...seen.values()];
+  };
 
   async function load(fresh) {
     try {
@@ -174,9 +275,7 @@ export function mountTreatmentLibrary(el, { staff } = {}) {
           || '<span class="tl-hint">No treatments yet. Add them with the Treatments button.</span>'}</div>
         <small>Leave them all unticked only for a card about a concern, for any treatment of it.</small></div>
       <div class="tl-field"><span>Areas <small>optional: leave empty for every area</small></span>
-        <div class="tl-tags" data-role="areas"></div>
-        <input data-k="area" list="tl-area-list" placeholder="Type an area, then press Enter" autocomplete="off">
-        <datalist id="tl-area-list">${AREA_SUGGESTIONS.map((a) => `<option value="${esc(a)}">`).join("")}</datalist></div>
+        <div class="tl-ms" data-role="areas"></div></div>
       <div class="tl-field"><span>Concerns <small>optional</small></span>
         <div class="tl-picks">${CARD_CONCERNS.map((k) => pick("concerns", k, k, c.concerns.includes(k))).join("")}</div></div>
       <label class="tl-field"><span>Answer</span><textarea data-k="text" rows="7" maxlength="1500">${esc(c.text)}</textarea>
@@ -195,28 +294,15 @@ export function mountTreatmentLibrary(el, { staff } = {}) {
       </div></form>`;
 
     const ta = d.querySelector('[data-k="text"]');
-    const areaIn = d.querySelector('[data-k="area"]');
     const look = () => {
       c.text = ta.value;
       d.querySelector('[data-role="look"]').innerHTML = cardTextHtml(c.text) || '<span class="tl-hint">Nothing written yet.</span>';
       d.querySelector('[data-role="count"]').textContent = `${ta.value.length} / 1500`;
     };
-    const drawAreas = () => {
-      d.querySelector('[data-role="areas"]').innerHTML = c.areas.map((a, i) =>
-        `<span class="tl-tag">${esc(a)}<button type="button" data-act="unarea" data-i="${i}" aria-label="Remove ${esc(a)}">×</button></span>`).join("");
-    };
-    const addArea = () => {
-      const v = areaIn.value.replace(/,/g, " ").replace(/\s+/g, " ").trim().slice(0, 60);
-      if (v && !c.areas.some((a) => a.toLowerCase() === v.toLowerCase()) && c.areas.length < 20) c.areas.push(v);
-      areaIn.value = "";
-      drawAreas();
-    };
-    ta.addEventListener("input", look);
-    areaIn.addEventListener("keydown", (e) => {
-      if (e.key === "Enter" || e.key === ",") { e.preventDefault(); addArea(); }
-      else if (e.key === "Backspace" && !areaIn.value && c.areas.length) { c.areas.pop(); drawAreas(); }
+    const areaPick = multiPick(d.querySelector('[data-role="areas"]'), {
+      options: areaOptions(), values: c.areas, max: 20, placeholder: "Search areas, or type a new one",
     });
-    areaIn.addEventListener("change", () => { if (AREA_SUGGESTIONS.includes(areaIn.value)) addArea(); });
+    ta.addEventListener("input", look);
 
     d.addEventListener("click", async (e) => {
       const b = e.target.closest("[data-act]");
@@ -229,9 +315,8 @@ export function mountTreatmentLibrary(el, { staff } = {}) {
         b.setAttribute("aria-pressed", String(i < 0));
         return;
       }
-      if (a === "unarea") { c.areas.splice(Number(b.dataset.i), 1); drawAreas(); return; }
       if (!["save-draft", "publish", "archive"].includes(a)) return;
-      addArea();
+      areaPick.commit();
       c.q = d.querySelector('[data-k="q"]').value;
       c.text = ta.value;
       if (a !== "archive") {
@@ -254,7 +339,6 @@ export function mountTreatmentLibrary(el, { staff } = {}) {
         showErr(d, "It didn't save: " + ((err && err.message) || err));
       }
     });
-    drawAreas();
     look();
     d.showModal();
   }
@@ -412,18 +496,18 @@ export function mountTreatmentLibrary(el, { staff } = {}) {
       <div class="tl-pv-filters">
         <select data-p="tx" aria-label="Treatment"><option value="">No treatment</option>${active.map((t) =>
           `<option value="${esc(t.id)}">${esc(t.name)}</option>`).join("")}</select>
-        <input data-p="area" list="tl-pv-areas" placeholder="Area (optional)" aria-label="Area">
-        <datalist id="tl-pv-areas">${AREA_SUGGESTIONS.map((a) => `<option value="${esc(a)}">`).join("")}</datalist>
+        <div class="tl-ms" data-role="pv-areas"></div>
         <select data-p="concern" aria-label="Concern"><option value="">No concern</option>${CARD_CONCERNS.map((k) =>
           `<option value="${esc(k)}">${esc(k)}</option>`).join("")}</select>
       </div>
       <div data-role="pv" class="tl-pv-list"></div>
       <div class="tl-actions"><span class="tl-spacer"></span><button type="button" class="tl-btn" data-act="close">Close</button></div></form>`;
     const val = (k) => d.querySelector(`[data-p="${k}"]`).value.trim();
+    const pvAreas = [];
     const drawPv = () => {
       const t = active.find((x) => x.id === val("tx"));
       const out = cardsForPhoto(S.tx, S.cards, {
-        treatments: t ? [t.name] : [], areas: val("area") ? [val("area")] : [], concerns: val("concern") ? [val("concern")] : [],
+        treatments: t ? [t.name] : [], areas: pvAreas, concerns: val("concern") ? [val("concern")] : [],
       });
       d.querySelector('[data-role="pv"]').innerHTML = CARD_QUESTIONS.map((q) => {
         const tab = out.tabs[q.key];
@@ -437,6 +521,9 @@ export function mountTreatmentLibrary(el, { staff } = {}) {
         </section>`;
       }).join("");
     };
+    multiPick(d.querySelector('[data-role="pv-areas"]'), {
+      options: areaOptions(), values: pvAreas, placeholder: "Areas (optional)", onChange: drawPv,
+    });
     if (S.f.tx && S.f.tx !== "_none") d.querySelector('[data-p="tx"]').value = S.f.tx;
     d.addEventListener("input", drawPv);
     d.addEventListener("change", drawPv);

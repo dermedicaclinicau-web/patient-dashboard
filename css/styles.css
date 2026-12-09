@@ -18077,3 +18077,30 @@ dialog.tl-dlg {
   overflow: auto;
 }
 dialog.tl-dlg.is-wide { width: min(920px, calc(100vw - 32px)); }
+
+/* Treatment information library: searchable multi-select (Areas) */
+.tl-ms { position: relative; }
+.tl-ms-field {
+  position: relative; display: flex; flex-wrap: wrap; align-items: center; gap: 6px;
+  min-height: 42px; padding: 5px 34px 5px 8px; background: #fff; cursor: text;
+  border: 1px solid var(--line, #d0d5dd); border-radius: 10px;
+}
+.tl-ms-field:focus-within { border-color: var(--brand, #0f766e); box-shadow: 0 0 0 3px rgba(15, 118, 110, .15); }
+.tl-ms-chips { display: contents; }
+.tl-ms-in { flex: 1 1 140px; min-width: 120px; border: 0; outline: 0; padding: 4px 2px; font: inherit; background: transparent; }
+.tl-ms-caret { position: absolute; right: 12px; top: 50%; transform: translateY(-50%); color: #667085; font-size: 13px; cursor: pointer; }
+.tl-ms-pop {
+  position: absolute; left: 0; right: 0; top: calc(100% + 4px); z-index: 5;
+  max-height: 240px; overflow-y: auto; padding: 4px; background: #fff;
+  border: 1px solid var(--line, #d0d5dd); border-radius: 10px; box-shadow: 0 10px 24px rgba(16, 24, 40, .12);
+}
+.tl-ms-opt { display: flex; align-items: center; gap: 10px; padding: 7px 10px; border-radius: 7px; cursor: pointer; font-size: 14px; }
+.tl-ms-opt:hover, .tl-ms-opt.is-on { background: #f2f4f7; }
+.tl-ms-opt.is-picked { font-weight: 600; }
+.tl-ms-tick {
+  flex: none; width: 16px; height: 16px; display: grid; place-items: center;
+  border: 1px solid #d0d5dd; border-radius: 4px; font-size: 11px; line-height: 1; color: #fff;
+}
+.tl-ms-opt.is-picked .tl-ms-tick { background: var(--brand, #0f766e); border-color: var(--brand, #0f766e); }
+.tl-ms-none { padding: 8px 10px; color: #667085; font-size: 13px; }
+.tl-pv-filters .tl-ms { flex: 1 1 240px; }

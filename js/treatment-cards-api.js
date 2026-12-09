@@ -16,9 +16,12 @@ export const CARD_CONCERNS = [
   "Expression Lines & Wrinkles", "Volume Loss", "Skin Laxity", "Skin Texture & Quality", "Pigmentation",
   "Redness & Vascular Concerns", "Collagen Replenishment", "Body Contouring", "Acne & Acne Scarring",
 ];
+// One list for photos and cards, so a card's area matches the photo's. One name for each area
+// (Smile lines, not also Nasolabial folds; Under eyes, not also Tear trough).
 export const AREA_SUGGESTIONS = [
-  "Forehead", "Frown", "Crow's feet", "Bunny lines", "Lips", "Lip flip", "Cheeks", "Chin", "Jawline", "Masseter",
-  "Tear trough", "Nasolabial folds", "Marionette lines", "Neck", "Décolletage", "Full face", "Hands", "Body",
+  "Full face", "Forehead", "Frown", "Crow's feet", "Bunny lines", "Eyes", "Under eyes", "Temples", "Cheeks", "Nose",
+  "Smile lines", "Lips", "Lip flip", "Marionette lines", "Chin", "Jawline", "Jowls", "Masseter", "Neck", "Décolletage",
+  "Chest", "Back", "Arms", "Hands", "Abdomen", "Flanks", "Thighs", "Buttocks",
 ];
 
 const LIB = doc(db, "treatment_library", "treatments");

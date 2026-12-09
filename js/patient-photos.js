@@ -8,7 +8,9 @@ import {
   photoThumb, photoFull, photoMasked, photoUpdate, photoTrash, photoUpload, photoError, photosForPatient, canSeePhotos, tagFields,
 } from "./patient-photos-api.js";
 import { openMaskEditor } from "./patient-photo-mask.js";
-import { listTreatments, listCards, cardsForPhoto, cardTextHtml, tlNorm, treatmentsForPhoto, CARD_QUESTIONS } from "./treatment-cards-api.js";
+import {
+  listTreatments, listCards, cardsForPhoto, cardTextHtml, tlNorm, treatmentsForPhoto, CARD_QUESTIONS, AREA_SUGGESTIONS,
+} from "./treatment-cards-api.js";
 import { confirmDialog } from "./dialog.js";
 import { showToast, toDateKey, parseDateKey, formatMobile, formatDobLong } from "./utils.js";
 
@@ -25,10 +27,8 @@ export const PHOTO_CONCERNS = [
   "Expression Lines & Wrinkles", "Volume Loss", "Skin Laxity", "Skin Texture & Quality", "Pigmentation",
   "Redness & Vascular Concerns", "Collagen Replenishment", "Body Contouring", "Acne & Acne Scarring",
 ];
-// Suggestions for Area (anything else can be typed)
-const AREAS = ["Full face", "Forehead", "Frown", "Crow's feet", "Eyes", "Under eyes", "Temples", "Cheeks", "Nose",
-  "Smile lines", "Lips", "Marionette lines", "Chin", "Jawline", "Jowls", "Neck", "Décolletage", "Chest", "Back",
-  "Arms", "Hands", "Abdomen", "Flanks", "Thighs", "Buttocks"];
+// Suggestions for Area (anything else can be typed): the same list as the Treatment information library
+const AREAS = AREA_SUGGESTIONS;
 // What's shown instead of the patient's name: "Wrinkle Relaxer · Frown"
 export const photoTitle = (p) => [p.treatment, p.area].map((s) => String(s || "").trim()).filter(Boolean).join(" · ") || "Patient photo";
 
