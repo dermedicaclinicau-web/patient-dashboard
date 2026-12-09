@@ -58,13 +58,20 @@ function multiPick(box, { options, values, max = 20, maxLen = 60, placeholder = 
   function drawList() {
     const q = clean(inp.value);
     const words = q.toLowerCase().split(" ").filter(Boolean);
-    rows = options.filter((o) => words.every((w) => o.toLowerCase().includes(w))).map((v) => ({ v, add: false }));
+    rows = options.filter((o) => words.every((w) => o.toLowerCase().includes(w))).map((v) => ({ v }));
+    // Searching: "Select all matching" (or "Clear all matching" when they're all ticked) at the top
+    const shown = rows.map((r) => r.v);
+    if (q && max > 1 && shown.length >= 2) rows.unshift({ all: true, on: shown.every((v) => has(v)), list: shown });
     if (allowNew && q && !options.some((o) => o.toLowerCase() === q.toLowerCase()) && !has(q)) rows.push({ v: q, add: true });
     if (at >= rows.length) at = rows.length - 1;
-    if (q && at < 0 && rows.length) at = 0;
-    pop.innerHTML = rows.map((r, i) => `<div class="tl-ms-opt${i === at ? " is-on" : ""}${has(r.v) ? " is-picked" : ""}" role="option"
-        data-ms-i="${i}" aria-selected="${has(r.v)}"><span class="tl-ms-tick" aria-hidden="true">${has(r.v) ? "✓" : ""}</span>${
-        r.add ? `Add “${esc(r.v)}”` : esc(r.v)}</div>`).join("") || '<div class="tl-ms-none">No matches</div>';
+    if (q && at < 0) at = rows.findIndex((r) => !r.all);   // Enter picks the first match, never Select all
+    pop.innerHTML = rows.map((r, i) => {
+      const on = r.all ? r.on : has(r.v);
+      const label = r.all ? `${r.on ? "Clear" : "Select"} all matching (${r.list.length})`
+        : r.add ? `Add “${esc(r.v)}”` : esc(r.v);
+      return `<div class="tl-ms-opt${r.all ? " is-all" : ""}${i === at ? " is-on" : ""}${on ? " is-picked" : ""}" role="option"
+        data-ms-i="${i}" aria-selected="${on}"><span class="tl-ms-tick" aria-hidden="true">${on ? "✓" : ""}</span>${label}</div>`;
+    }).join("") || '<div class="tl-ms-none">No matches</div>';
     const on = pop.querySelector(".is-on");   // keep the highlighted one in view
     if (on) {
       if (on.offsetTop < pop.scrollTop) pop.scrollTop = on.offsetTop;
@@ -108,6 +115,19 @@ function multiPick(box, { options, values, max = 20, maxLen = 60, placeholder = 
     changed();
   }
 
+  // A row of the list: one to tick or untick, or Select all / Clear all matching (the search stays, to untick any)
+  function choose(r) {
+    if (!r) return;
+    if (!r.all) { toggle(r.v); return; }
+    if (r.on) {
+      const drop = new Set(r.list.map((v) => v.toLowerCase()));
+      for (let i = values.length - 1; i >= 0; i--) if (drop.has(values[i].toLowerCase())) values.splice(i, 1);
+    } else {
+      r.list.forEach((v) => { if (!has(v) && values.length < max) values.push(v); });
+    }
+    changed();
+  }
+
   field.addEventListener("mousedown", (e) => { if (e.target !== inp) e.preventDefault(); });   // focus stays in the box
   field.addEventListener("click", (e) => {
     const x = e.target.closest("[data-ms-drop]");
@@ -130,7 +150,7 @@ function multiPick(box, { options, values, max = 20, maxLen = 60, placeholder = 
       drawList();
     } else if (e.key === "Enter" || (e.key === "," && allowNew)) {
       e.preventDefault();
-      if (e.key === "Enter" && !pop.hidden && rows[at]) toggle(rows[at].v);
+      if (e.key === "Enter" && !pop.hidden && rows[at]) choose(rows[at]);
       else if (allowNew && clean(inp.value)) toggle(inp.value);
     } else if (e.key === "Escape" && !pop.hidden) {
       e.preventDefault();   // closes the list, not the window
@@ -144,7 +164,7 @@ function multiPick(box, { options, values, max = 20, maxLen = 60, placeholder = 
   pop.addEventListener("mousedown", (e) => e.preventDefault());
   pop.addEventListener("click", (e) => {
     const o = e.target.closest("[data-ms-i]");
-    if (o && rows[Number(o.dataset.msI)]) toggle(rows[Number(o.dataset.msI)].v);
+    if (o) choose(rows[Number(o.dataset.msI)]);
   });
   drawChips();
   // commit: anything typed but not added yet counts (used when saving)

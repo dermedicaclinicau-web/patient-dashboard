@@ -18118,3 +18118,8 @@ dialog.tl-dlg.is-wide { width: min(920px, calc(100vw - 32px)); }
   margin: 0; padding: 4px 2px; border: 0; border-radius: 0; background: transparent; box-shadow: none; outline: 0;
 }
 .tl-ms-opt { color: #101828; }
+
+/* Treatment information library: Select all, and a tidy box when lots are chosen */
+.tl-ms-opt.is-all { font-weight: 600; border-bottom: 1px solid #eaecf0; border-radius: 7px 7px 0 0; margin-bottom: 2px; }
+.tl-ms-field { max-height: 168px; overflow-y: auto; }
+.tl-ms-caret { top: 21px; }
