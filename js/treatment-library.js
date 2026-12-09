@@ -65,7 +65,8 @@ function multiPick(box, { options, values, max = 20, maxLen = 60, placeholder = 
     if (allowNew && q && !options.some((o) => o.toLowerCase() === q.toLowerCase()) && !has(q)) rows.push({ v: q, add: true });
     if (at >= rows.length) at = rows.length - 1;
     if (q && at < 0) at = rows.findIndex((r) => !r.all);   // Enter picks the first match, never Select all
-    pop.innerHTML = rows.map((r, i) => {
+    pop.innerHTML = (values.length >= max
+      ? `<div class="tl-ms-none is-full">That's the most for one box (${max}). Untick some to add others.</div>` : "") + rows.map((r, i) => {
       const on = r.all ? r.on : has(r.v);
       const label = r.all ? `${r.on ? "Clear" : "Select"} all matching (${r.list.length})`
         : r.add ? `Add “${esc(r.v)}”` : esc(r.v);
@@ -455,7 +456,7 @@ export function mountTreatmentLibrary(el, { staff } = {}) {
           placeholder: cats.length ? "Search categories" : "No categories yet",
         }));
         picks.push(multiPick(d.querySelector(`[data-ms-svc="${i}"]`), {
-          options: svcOpts, values: r.services, max: 100, maxLen: 150, placeholder: "Search services",
+          options: svcOpts, values: r.services, max: 500, maxLen: 150, placeholder: "Search services",
         }));
       });
     };

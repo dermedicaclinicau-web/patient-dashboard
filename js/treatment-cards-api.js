@@ -52,7 +52,7 @@ function cleanTx(t) {
     id: String(t.id || ""), name: String(t.name || "").replace(/\s+/g, " ").trim().slice(0, 80),
     match: uniq(t.match).map((m) => m.slice(0, 60)).slice(0, 20),
     cats: uniq(t.cats).slice(0, 20),                                    // category ids from Categories and rules
-    services: uniq(t.services).map((s) => s.slice(0, 150)).slice(0, 100),   // service names, as in Timely
+    services: uniq(t.services).map((s) => s.slice(0, 150)).slice(0, 1000),   // service names, as in Timely
     url: /^https:\/\/\S+$/.test(url) ? url.slice(0, 500) : "", archived: t.archived === true,
   };
 }

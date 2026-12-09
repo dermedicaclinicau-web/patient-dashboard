@@ -18123,3 +18123,4 @@ dialog.tl-dlg.is-wide { width: min(920px, calc(100vw - 32px)); }
 .tl-ms-opt.is-all { font-weight: 600; border-bottom: 1px solid #eaecf0; border-radius: 7px 7px 0 0; margin-bottom: 2px; }
 .tl-ms-field { max-height: 168px; overflow-y: auto; }
 .tl-ms-caret { top: 21px; }
+.tl-ms-none.is-full { color: #b54708; background: #fffaeb; border-radius: 7px; margin-bottom: 4px; }
