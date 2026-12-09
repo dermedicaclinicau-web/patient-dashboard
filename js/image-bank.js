@@ -375,7 +375,7 @@ function createBank(host, { mode = "manage", canEdit = false, onPick = null, sta
   const selectable = canEdit && !picking;   // ticking several pictures
   const dragOk = canEdit;
   const state = { folderId: "", path: [], folders: [], images: [], next: null, q: "", tag: "", unused: false, searching: false, sel: new Set(), tags: [], use: null,
-    photos: false, pics: null, picsErr: null, pq: "", pf: { concern: new Set(), area: new Set(), treatment: new Set() } };   // photos: in a patient photos folder. pics: its photos (null = loading)
+    photos: false, pics: null, picsErr: null, pq: "", pf: { concern: new Set(), area: new Set(), treatment: new Set() }, pfOpen: "", pfFind: "" };   // photos: in a patient photos folder. pics: its photos (null = loading)
   let token = 0;
   let observer = null;
   let view = savedView();
@@ -525,7 +525,7 @@ function createBank(host, { mode = "manage", canEdit = false, onPick = null, sta
   }
 
   function renderTags() {
-    // A patient photos folder: Concern and Area filters instead of tags
+    // A patient photos folder: Concern, Area and Treatment as three drop-downs on one line, with what's on as pills
     if (state.photos && !state.searching) {
       const pics = Array.isArray(state.pics) ? state.pics : [];
       const groups = PF_GROUPS.map(([g, title]) => {
@@ -534,25 +534,44 @@ function createBank(host, { mode = "manage", canEdit = false, onPick = null, sta
         [...state.pf[g]].forEach((k) => { if (!vals.has(k)) state.pf[g].delete(k); });   // a value no photo has any more
         return { g, title, vals };
       });
-      // How many photos each chip would show, with the other row's filters as they are
+      // How many photos each would show, with the other filters as they are
       groups.forEach(({ g, vals }) => pics.filter((p) => pfHit(p, g))
         .forEach((p) => new Set(PF[g](p).map(pfKey)).forEach((k) => { vals.get(k).n++; })));
       const rows = groups.filter((x) => x.vals.size);
       tagRow.hidden = !rows.length;
-      if (!rows.length) { tagRow.innerHTML = ""; return; }
+      if (!rows.length) { tagRow.innerHTML = ""; state.pfOpen = ""; return; }
       const shown = pics.filter((p) => pfHit(p)).length;
-      tagRow.innerHTML = rows.map(({ g, title, vals }) => `<div class="ib-pf"><span class="ib-pf-h">${title}</span>${
-        [...vals].sort((a, b) => b[1].n - a[1].n || a[1].label.localeCompare(b[1].label, "en-AU")).map(([k, v]) => {
-          const on = state.pf[g].has(k);
-          const none = !on && !v.n;
-          return `<button type="button" class="ib-chip${on ? " is-on" : ""}${none ? " is-none" : ""}" data-pfg="${g}" data-pfv="${esc(k)}"
-            aria-pressed="${on}"${none ? " disabled" : ""}>${esc(v.label)} <em>${v.n}</em></button>`;
-        }).join("")}</div>`).join("")
-        + (pfOn() ? `<div class="ib-pf ib-pf-sum"><span>Showing ${shown} of ${plural(pics.length, "photo")}</span>
-          <button type="button" class="ib-clear" data-pfclear>Clear filters</button></div>` : "");
+      const find = state.pfFind;
+      const sorted = (vals) => [...vals].sort((a, b) => b[1].n - a[1].n || a[1].label.localeCompare(b[1].label, "en-AU"));
+      const drop = ({ g, title, vals }) => {
+        const n = state.pf[g].size;
+        const isOpen = state.pfOpen === g;
+        return `<div class="ib-pfd">
+          <button type="button" class="ib-pfd-btn${n ? " is-on" : ""}" data-pfdrop="${g}" aria-expanded="${isOpen}" aria-haspopup="true">
+            ${title}${n ? ` <em>${n}</em>` : ""}<span class="ib-pfd-car" aria-hidden="true">▾</span></button>
+          ${isOpen ? `<div class="ib-pfd-pop" role="group" aria-label="${title}">
+            ${vals.size > 8 ? `<input type="search" class="ib-pfd-find" data-pffind value="${esc(find)}"
+              placeholder="Find a ${title.toLowerCase()}" aria-label="Find a ${title.toLowerCase()}" />` : ""}
+            <div class="ib-pfd-list">${sorted(vals).map(([k, v]) => {
+              const on = state.pf[g].has(k);
+              const none = !on && !v.n;
+              const away = find && !v.label.toLowerCase().includes(find);
+              return `<label class="ib-pfd-opt${none ? " is-none" : ""}" data-pfname="${esc(v.label.toLowerCase())}"${away ? " hidden" : ""}>
+                <input type="checkbox" data-pfg="${g}" data-pfv="${esc(k)}"${on ? " checked" : ""}${none ? " disabled" : ""} />
+                <span>${esc(v.label)}</span><em>${v.n}</em></label>`;
+            }).join("")}</div></div>` : ""}
+        </div>`;
+      };
+      const pills = rows.flatMap(({ g, vals }) => [...state.pf[g]].map((k) =>
+        `<button type="button" class="ib-pfx" data-pfg="${g}" data-pfv="${esc(k)}" title="Remove this filter">${
+          esc((vals.get(k) || {}).label || k)}<span aria-hidden="true">×</span></button>`));
+      tagRow.innerHTML = `<div class="ib-pfbar"><span class="ib-pf-h">Filter</span>${rows.map(drop).join("")}${
+        pills.length ? `<span class="ib-pf-sep" aria-hidden="true"></span>${pills.join("")}
+          <span class="ib-pf-sum">${shown} of ${pics.length}</span>
+          <button type="button" class="ib-clear" data-pfclear>Clear</button>` : ""}</div>`;
       return;
     }
-    
+
     const list = state.tags.slice(0, 30);
     if (state.tag && !list.some((t) => t.tag.toLowerCase() === state.tag.toLowerCase())) list.unshift({ tag: state.tag, n: "" });
     const showUnused = !picking && !!state.use;
@@ -680,6 +699,7 @@ function createBank(host, { mode = "manage", canEdit = false, onPick = null, sta
     state.sel.clear();
     state.pq = "";
     Object.values(state.pf).forEach((s) => s.clear());
+    state.pfOpen = "";
     state.pics = null;
     state.picsErr = null;
     qInput.value = "";
@@ -2015,16 +2035,31 @@ function createBank(host, { mode = "manage", canEdit = false, onPick = null, sta
     }
     const un = t.closest("[data-unused]");
     if (un) { state.unused = !state.unused; renderTags(); runSearch(qInput.value.trim()); return; }
+    const pfd = t.closest("[data-pfdrop]");
+    if (pfd) {
+      const g = pfd.dataset.pfdrop;
+      state.pfOpen = state.pfOpen === g ? "" : g;
+      state.pfFind = "";
+      renderTags();
+      const first = tagRow.querySelector(".ib-pfd-pop [data-pffind], .ib-pfd-pop input:not(:disabled)");
+      if (first) first.focus();
+      return;
+    }
     const pfb = t.closest("[data-pfg]");
     if (pfb) {
       if (pfb.disabled) return;
-      const set = state.pf[pfb.dataset.pfg];
+      const g = pfb.dataset.pfg;
       const k = pfb.dataset.pfv;
-      if (set.has(k)) set.delete(k); else set.add(k);
+      const inPop = !!pfb.closest(".ib-pfd-pop");
+      if (state.pf[g].has(k)) state.pf[g].delete(k); else state.pf[g].add(k);
       render();
+      if (inPop) {   // the list stays open, with the same tick box still focused
+        const again = tagRow.querySelector(`.ib-pfd-pop [data-pfv="${CSS.escape(k)}"]`);
+        if (again) again.focus();
+      }
       return;
     }
-    if (t.closest("[data-pfclear]")) { Object.values(state.pf).forEach((s) => s.clear()); render(); return; }
+    if (t.closest("[data-pfclear]")) { Object.values(state.pf).forEach((s) => s.clear()); state.pfOpen = ""; render(); return; }
     const tf = t.closest("[data-tagf]");
     if (tf) { state.tag = tf.dataset.tagf; renderTags(); runSearch(qInput.value.trim()); return; }
     const sa = t.closest("[data-sact]");
@@ -2055,6 +2090,28 @@ function createBank(host, { mode = "manage", canEdit = false, onPick = null, sta
     const tile = cb.closest(".ib-tile");
     if (tile) tile.classList.toggle("is-sel", cb.checked);
     renderSel();
+  });
+
+  // Filter drop-downs: Find narrows the list; a click anywhere else, or Esc, closes it
+  host.addEventListener("input", (e) => {
+    if (!e.target.matches || !e.target.matches("[data-pffind]")) return;
+    state.pfFind = e.target.value.trim().toLowerCase();
+    tagRow.querySelectorAll(".ib-pfd-opt").forEach((o) => { o.hidden = !!state.pfFind && !o.dataset.pfname.includes(state.pfFind); });
+  });
+  const pfAway = (e) => {
+    if (!host.isConnected) { document.removeEventListener("pointerdown", pfAway, true); return; }
+    if (state.pfOpen && !(e.target.closest && e.target.closest(".ib-pfd"))) { state.pfOpen = ""; renderTags(); }
+  };
+  document.addEventListener("pointerdown", pfAway, true);
+  tagRow.addEventListener("keydown", (e) => {
+    if (e.key !== "Escape" || !state.pfOpen) return;
+    e.preventDefault();
+    e.stopPropagation();
+    const g = state.pfOpen;
+    state.pfOpen = "";
+    renderTags();
+    const b = tagRow.querySelector(`[data-pfdrop="${g}"]`);
+    if (b) b.focus();
   });
 
   let searchTimer = null;

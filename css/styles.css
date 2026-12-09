@@ -17796,11 +17796,37 @@ button.ph-tile:hover { border-color: #93c5fd; box-shadow: 0 4px 14px rgba(15, 23
 .sp-garble span { flex: 1; min-width: 200px; }
 @media (max-width: 700px) { .sp-card > .sp-read { padding: 2px 16px 14px; } }
 
-/* Image Bank → patient photos folder: Concern and Area filters, one row each */
-.ib-tagrow .ib-pf { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; flex-basis: 100%; }
-.ib-pf-h { min-width: 64px; font-size: 12px; font-weight: 600; color: #64748b; text-transform: uppercase; letter-spacing: .04em; }
-.ib-chip.is-none, .ib-chip:disabled { opacity: .4; cursor: default; }
-.ib-pf-sum { font-size: 13px; color: #475569; }
+/* Image Bank → patient photos folder: Concern, Area and Treatment drop-downs on one line */
+.ib-tagrow:has(.ib-pfbar) { overflow: visible; }
+.ib-pfbar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.ib-pf-h { font-size: 12px; font-weight: 600; color: #64748b; text-transform: uppercase; letter-spacing: .04em; margin-right: 2px; }
+.ib-pfd { position: relative; }
+.ib-pfd-btn { display: inline-flex; align-items: center; gap: 6px; height: 32px; padding: 0 12px; border: 1px solid #cbd5e1;
+  border-radius: 999px; background: #fff; font: inherit; font-size: 13px; color: #334155; cursor: pointer; }
+.ib-pfd-btn:hover { border-color: #94a3b8; }
+.ib-pfd-btn[aria-expanded="true"] { border-color: #0f766e; box-shadow: 0 0 0 3px rgba(15, 118, 110, .12); }
+.ib-pfd-btn.is-on { border-color: #0f766e; color: #0f766e; background: #f0fdfa; }
+.ib-pfd-btn em { font-style: normal; font-weight: 600; min-width: 18px; padding: 0 5px; border-radius: 999px;
+  background: #0f766e; color: #fff; font-size: 11px; line-height: 18px; text-align: center; }
+.ib-pfd-car { font-size: 10px; color: #64748b; }
+.ib-pfd-pop { position: absolute; z-index: 30; top: calc(100% + 6px); left: 0; width: 290px; max-height: 340px;
+  display: flex; flex-direction: column; padding: 8px; border: 1px solid #e2e8f0; border-radius: 12px; background: #fff;
+  box-shadow: 0 12px 32px rgba(15, 23, 42, .14); }
+.ib-pfd-find { margin: 0 0 6px; padding: 7px 10px; border: 1px solid #cbd5e1; border-radius: 8px; font: inherit; font-size: 13px; }
+.ib-pfd-list { overflow: auto; }
+.ib-pfd-opt { display: flex; align-items: center; gap: 8px; padding: 7px 8px; border-radius: 8px; font-size: 13px; cursor: pointer; }
+.ib-pfd-opt:hover { background: #f1f5f9; }
+.ib-pfd-opt span { flex: 1; }
+.ib-pfd-opt em { font-style: normal; font-size: 12px; color: #94a3b8; }
+.ib-pfd-opt.is-none { opacity: .45; cursor: default; }
+.ib-pfd-opt[hidden] { display: none; }
+.ib-pf-sep { width: 1px; height: 20px; background: #e2e8f0; margin: 0 2px; }
+.ib-pfx { display: inline-flex; align-items: center; gap: 4px; padding: 4px 7px 4px 11px; border: 0; border-radius: 999px;
+  background: #0f766e; color: #fff; font: inherit; font-size: 12px; cursor: pointer; }
+.ib-pfx span { font-size: 14px; line-height: 1; opacity: .75; }
+.ib-pfx:hover span { opacity: 1; }
+.ib-pf-sum { font-size: 12px; color: #64748b; }
+
 
 /* Photo details: several treatments and areas as tags, concerns as buttons */
 .pp-tok { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
