@@ -156,30 +156,34 @@ function photoList(photo, listKey, textKey) {
   return String((photo && photo[textKey]) || "").split(/\s*[·,;]\s*/).filter(Boolean);
 }
 
-// The treatments a photo belongs to: a service it was booked for is linked (by itself or through its category),
-// or its treatment text contains a treatment's name or one of its match words. links: from loadTreatmentLinks (optional).
+// The treatments a photo belongs to. For each treatment on the photo, the closest link wins: a service ticked
+// on a library treatment, then its name or a match word, then its category. So a broad category (e.g. all lasers)
+// doesn't add a second treatment when a closer one matches. links: from loadTreatmentLinks (optional).
 export function treatmentsForPhoto(txList, photo, links = null) {
-  const raw = photoList(photo, "treatments", "treatment");
-  const texts = raw.map(tlNorm);
-  const names = links ? raw.flatMap(links.names) : raw;
-  const keys = new Set(names.map(svcKey).filter(Boolean));
-  const cats = new Set(links ? names.map(links.catOf).filter(Boolean).map((c) => c.id) : []);
-  return txList.filter((t) => !t.archived && (
-    (t.services || []).some((s) => keys.has(svcKey(s)))
-    || (t.cats || []).some((id) => cats.has(id))
-    || [t.name].concat(t.match).some((w) => {
-      const k = tlNorm(w);
-      return k.trim() && texts.some((x) => x.includes(k));
-    })));
+  const live = txList.filter((t) => !t.archived);
+  const out = new Set();
+  photoList(photo, "treatments", "treatment").forEach((raw) => {
+    const names = links ? links.names(raw) : [raw];
+    const keys = new Set(names.map(svcKey).filter(Boolean));
+    const cats = new Set(links ? names.map(links.catOf).filter(Boolean).map((c) => c.id) : []);
+    const text = tlNorm(raw);
+    const tier = (t) => ((t.services || []).some((s) => keys.has(svcKey(s))) ? 3
+      : [t.name].concat(t.match).some((w) => { const k = tlNorm(w); return k.trim() && text.includes(k); }) ? 2
+      : (t.cats || []).some((id) => cats.has(id)) ? 1 : 0);
+    const scored = live.map((t) => [t, tier(t)]).filter(([, n]) => n);
+    const best = Math.max(0, ...scored.map(([, n]) => n));
+    scored.forEach(([t, n]) => { if (n === best) out.add(t); });
+  });
+  return live.filter((t) => out.has(t));
 }
 
-function noteLabel(c, areas, concerns) {
+function noteLabel(c, areas, concerns, txName = "") {
   const a = c.areas.filter((x) => areas.some((p) => p.includes(tlNorm(x))));
   const k = c.concerns.filter((x) => concerns.includes(x.toLowerCase()));
   const parts = [];
   if (a.length) parts.push("the " + a.join(" and ") + (a.length === 1 ? " area" : " areas"));
   if (k.length) parts.push(k.join(" and "));
-  return "For " + parts.join(", ");
+  return (txName ? `${txName} · ` : "") + "For " + parts.join(", ");
 }
 
 // For each question: the general answers (treatment only), then notes for the photo's areas and concerns.
@@ -195,14 +199,22 @@ export function cardsForPhoto(txList, cards, photo, links = null) {
     && (!c.areas.length || c.areas.some((a) => areas.some((x) => x.includes(tlNorm(a)))))
     && (!c.concerns.length || c.concerns.some((k) => concerns.includes(k.toLowerCase()))));
   const score = (c) => (c.areas.length ? 2 : 0) + (c.concerns.length ? 1 : 0) + (c.treatments.length ? 1 : 0);
+  const general = (c) => !c.areas.length && !c.concerns.length;
+  // With two treatments on a photo, each extra note says which treatment it's for
+  const txName = (c) => (tx.length > 1 ? tx.filter((t) => c.treatments.includes(t.id)).map((t) => t.name).join(" + ") : "");
   const tabs = {};
   CARD_QUESTIONS.forEach(({ key }) => {
     const mine = fits.filter((c) => c.q === key);
-    tabs[key] = {
-      main: mine.filter((c) => !c.areas.length && !c.concerns.length),
-      notes: mine.filter((c) => c.areas.length || c.concerns.length)
-        .sort((a, b) => score(b) - score(a)).map((c) => ({ label: noteLabel(c, areas, concerns), card: c })),
-    };
+    const main = mine.filter(general);
+    const notes = mine.filter((c) => !general(c)).sort((a, b) => score(b) - score(a));
+    // A treatment with no general answer: its closest card becomes the answer, without a "For …" label
+    tx.forEach((t) => {
+      if (main.some((c) => c.treatments.includes(t.id))) return;
+      const i = notes.findIndex((c) => c.treatments.includes(t.id));
+      if (i >= 0) main.push(notes.splice(i, 1)[0]);
+    });
+    if (!main.length && notes.length) main.push(notes.shift());   // only cards for a concern (any treatment)
+    tabs[key] = { main, notes: notes.map((c) => ({ label: noteLabel(c, areas, concerns, txName(c)), card: c })) };
   });
   const last = fits.filter((c) => c.reviewedAt).sort((a, b) => b.reviewedAt.localeCompare(a.reviewedAt))[0];
   return { treatments: tx, tabs, reviewedBy: last ? last.reviewedBy : "", reviewedAt: last ? last.reviewedAt : "", any: fits.length > 0 };

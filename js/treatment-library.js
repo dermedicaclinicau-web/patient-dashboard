@@ -334,7 +334,7 @@ export function mountTreatmentLibrary(el, { staff } = {}) {
         <small>Leave them all unticked only for a card about a concern, for any treatment of it.</small></div>
       <div class="tl-field"><span>Areas <small>optional: leave empty for every area</small></span>
         <div class="tl-ms" data-role="areas"></div></div>
-      <div class="tl-field"><span>Concerns <small>optional</small></span>
+      <div class="tl-field"><span>Concerns <small>optional: tick one only if this answer is just for that concern</small></span>
         <div class="tl-picks">${CARD_CONCERNS.map((k) => pick("concerns", k, k, c.concerns.includes(k))).join("")}</div></div>
       <label class="tl-field"><span>Answer</span><textarea data-k="text" rows="7" maxlength="1500">${esc(c.text)}</textarea>
         <small>A blank line starts a new paragraph. Lines starting with "- " become a list. <span data-role="count"></span></small></label>
