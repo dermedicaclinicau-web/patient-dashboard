@@ -5,8 +5,7 @@ import {
   CARD_QUESTIONS, CARD_CONCERNS, AREA_SUGGESTIONS, listTreatments, saveTreatments, listCards, saveCard,
   cardsForPhoto, cardTextHtml, newTreatmentId,
 } from "./treatment-cards-api.js";
-// The Apps Script helper is loaded only when "Write the draft" is pressed, so this page never depends on it to open
-const API_FILE = "./api.js";   // CHANGE to the file image-bank-api.js imports its Apps Script helper from
+import { callApi } from "./appointments.js";   // the same as image-bank-api.js uses for Ask AI
 
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 const Q = Object.fromEntries(CARD_QUESTIONS.map((x) => [x.key, x]));
@@ -364,10 +363,7 @@ export function mountTreatmentLibrary(el, { staff } = {}) {
         busy(d, true);
         b.textContent = "Writing… (about 20 seconds)";
         try {
-          let callApi;
-          try { ({ callApi } = await import(API_FILE)); } catch { callApi = null; }
-          if (typeof callApi !== "function") throw new Error("The AI helper couldn't be loaded. Check API_FILE at the top of treatment-library.js.");
-          const r = await callApi("treatmentInfo", { op: "draft", name: t.name, url: text ? "" : url, text });
+          const r = await callApi({ action: "treatmentInfo", op: "draft", name: t.name, url: text ? "" : url, text });
           if (r && r.ok === false) {
             throw new Error(r.error === "UNAUTHORIZED" ? "Your sign-in has expired. Refresh the page and try again."
               : r.error === "FORBIDDEN" ? "Only Admins and staff who can build forms can draft from the website."
