@@ -386,7 +386,7 @@ function createBank(host, { mode = "manage", canEdit = false, onPick = null, sta
   clinicalP.then((v) => { clinical = v; });
 
   host.innerHTML = `
-    <div class="ib is-v-${view}${picking ? " is-picking" : ""}">
+    <div class="ib is-v-${view}${picking ? " is-picking" : ""}${showcase ? " is-showcase" : ""}">
       <div class="ib-bar">
         <nav class="ib-crumbs" data-role="crumbs" aria-label="Folder"></nav>
         <div class="ib-actions">
@@ -1015,7 +1015,7 @@ function createBank(host, { mode = "manage", canEdit = false, onPick = null, sta
   }
 
   function renderPhotoBar() {
-    photoBar.hidden = !state.photos || state.searching || picking;
+    photoBar.hidden = !state.photos || state.searching || picking || showcase;   // Patient Photos page: adding is in Form Builder → Image Bank
     if (photoBar.hidden) { photoBar.innerHTML = ""; return; }
     const n = Array.isArray(state.pics) ? state.pics.length : 0;
     const open = Array.isArray(state.pics) ? state.pics.filter((p) => p.marketingOk && !p.maskedPath).length : 0;
@@ -2190,15 +2190,16 @@ export async function mountImageBank(container, { isAdmin = false } = {}) {
     <div class="fb-head">
       <div>
         <h2>${sc ? esc(sc.title) : "Image Bank"}</h2>
-        <p class="muted">${sc ? esc(sc.blurb) : `Diagrams and model pictures for your forms and emails, stored securely in the portal.${
+        ${sc ? "" : `<p class="muted">Diagrams and model pictures for your forms and emails, stored securely in the portal.${
           canEdit ? " Drag images onto the page to upload them, and drag pictures onto folders to move them."
-            : " Only Admins and staff who build forms can add or change images."}`}</p>
+            : " Only Admins and staff who build forms can add or change images."}</p>`}
       </div>
     </div>
     <div data-role="move"></div>
     <div data-role="bank"></div>`;
   container.replaceChildren(root);
-  const bank = createBank(root.querySelector('[data-role="bank"]'), { mode: "manage", canEdit, start: start.id, showcase: !!sc });
+  // Patient Photos page: a gallery only (no uploading, moving or menus). Everything is still in Form Builder → Image Bank.
+  const bank = createBank(root.querySelector('[data-role="bank"]'), { mode: "manage", canEdit: canEdit && !sc, start: start.id, showcase: !!sc });
   if (start.missing) {
     showToast(sc ? `The ${sc.title} folder couldn't be found. It may have been renamed, so the whole Image Bank is showing.`
       : "That folder couldn't be found, so the whole Image Bank is showing.");
