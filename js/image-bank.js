@@ -8,7 +8,7 @@ import {
   bankStack, bankGroup, bankUngroup, bankSetCover, bankUsage, bankFolderPath, bankUsageMap, bankGroupUsage, bankSetFolderKind,
 } from "./image-bank-api.js";
 import { photosInFolder, photoThumb, photoUpload, photoMove, canSeePhotos, photoError } from "./patient-photos-api.js";
-import { photoDetailsDialog, openPhoto, photoWhen, baTags, baClass, shownBa } from "./patient-photos.js";
+import { photoDetailsDialog, openPhoto, photoWhen, photoTitle, baTags, baClass, shownBa } from "./patient-photos.js";
 import { openMaskEditor } from "./patient-photo-mask.js";
 import { composeBeforeAfter } from "./patient-photo-compose.js";
 import { listFormTemplates } from "./form-templates.js";
@@ -375,7 +375,7 @@ function createBank(host, { mode = "manage", canEdit = false, onPick = null, sta
   const selectable = canEdit && !picking;   // ticking several pictures
   const dragOk = canEdit;
   const state = { folderId: "", path: [], folders: [], images: [], next: null, q: "", tag: "", unused: false, searching: false, sel: new Set(), tags: [], use: null,
-    photos: false, pics: null, picsErr: null, pq: "" };   // photos: in a patient photos folder. pics: its photos (null = loading)
+    photos: false, pics: null, picsErr: null, pq: "", pcon: "" };   // photos: in a patient photos folder. pics: its photos (null = loading)
   let token = 0;
   let observer = null;
   let view = savedView();
@@ -525,7 +525,18 @@ function createBank(host, { mode = "manage", canEdit = false, onPick = null, sta
   }
 
   function renderTags() {
-    if (state.photos && !state.searching) { tagRow.hidden = true; tagRow.innerHTML = ""; return; }   // tags are for Image Bank pictures
+    // A patient photos folder: chips for each concern instead of tags
+    if (state.photos && !state.searching) {
+      const pics = Array.isArray(state.pics) ? state.pics : [];
+      const n = new Map();
+      pics.forEach((p) => { if (p.concern) n.set(p.concern, (n.get(p.concern) || 0) + 1); });
+      if (state.pcon && !n.has(state.pcon)) state.pcon = "";
+      tagRow.hidden = !n.size;
+      tagRow.innerHTML = !n.size ? "" : `<button type="button" class="ib-chip${state.pcon ? "" : " is-on"}" data-pcon="">All <em>${pics.length}</em></button>${
+        [...n].sort((a, b) => b[1] - a[1]).map(([c, k]) => `<button type="button" class="ib-chip${state.pcon === c ? " is-on" : ""}"
+          data-pcon="${esc(c)}" aria-pressed="${state.pcon === c}">${esc(c)} <em>${k}</em></button>`).join("")}`;
+      return;
+    }
     const list = state.tags.slice(0, 30);
     if (state.tag && !list.some((t) => t.tag.toLowerCase() === state.tag.toLowerCase())) list.unshift({ tag: state.tag, n: "" });
     const showUnused = !picking && !!state.use;
@@ -564,7 +575,7 @@ function createBank(host, { mode = "manage", canEdit = false, onPick = null, sta
     renderCrumbs();
     renderTags();
     renderPhotoBar();
-    qInput.placeholder = state.photos && !state.searching ? "Search patient or treatment" : "Search names and tags";
+    qInput.placeholder = state.photos && !state.searching ? "Search treatment, area or concern" : "Search names and tags";
     // A patient photos folder has its own buttons (Create before and after, Upload before and after)
     const upBtn = $('[data-role="upbtn"]');
     if (upBtn) upBtn.style.display = state.photos && !state.searching ? "none" : "";
@@ -652,6 +663,7 @@ function createBank(host, { mode = "manage", canEdit = false, onPick = null, sta
     state.unused = false;
     state.sel.clear();
     state.pq = "";
+    state.pcon = "";
     state.pics = null;
     state.picsErr = null;
     qInput.value = "";
@@ -924,19 +936,19 @@ function createBank(host, { mode = "manage", canEdit = false, onPick = null, sta
 
   /* ---------- Patient photos folders ---------- */
 
-  // A patient photo: who, which treatment, and when
+  // A patient photo: treatment and area, never the patient's name (these are shown to other patients)
   const photoTile = (p) => `
     <div class="ib-tile is-image is-photo" data-tile="photo" data-id="${esc(p.id)}"${dragOk ? ' draggable="true"' : ""}>
-      <button type="button" class="ib-hit" data-photo="${esc(p.id)}" title="${esc(`${p.patientName} · ${p.treatment}`)}">
+      <button type="button" class="ib-hit" data-photo="${esc(p.id)}" title="${esc(photoTitle(p))}">
         <span class="ib-thumbwrap${baClass(p.layout)}">
           <span class="ib-thumb" data-pthumb="${esc(p.id)}">${I.camera}</span>
           ${shownBa(p) ? baTags(p.layout) : ""}
           ${p.marketingOk ? `<span class="ib-mkt${p.maskedPath ? "" : " is-warn"}">${p.maskedPath ? "✓ Consented" : "✓ Consented · not hidden"}</span>` : ""}
           ${p.maskedPath ? '<span class="ib-hid" title="Identifying features hidden">Hidden</span>' : ""}
         </span>
-        <span class="ib-name">${esc(p.patientName || "Patient")}</span>
+        <span class="ib-name">${esc(photoTitle(p))}</span>
       </button>
-      <div class="ib-ph"><b>${esc(p.treatment)}</b><span>${esc(photoWhen(p))}</span></div>
+      <div class="ib-ph">${p.concern ? `<b>${esc(p.concern)}</b>` : ""}<span>${esc(photoWhen(p))}</span></div>
     </div>`;
 
   function photosHtml() {
@@ -947,7 +959,9 @@ function createBank(host, { mode = "manage", canEdit = false, onPick = null, sta
         <button type="button" class="ff-btn" data-act="retry">Try again</button></div>`;
     }
     const q = state.pq;
-    const list = q ? state.pics.filter((p) => `${p.patientName} ${p.pttId} ${p.treatment}`.toLowerCase().includes(q)) : state.pics;
+    // Staff can still search by patient name or ID; the results never show it
+    const list = state.pics.filter((p) => (!state.pcon || p.concern === state.pcon)
+      && (!q || `${p.patientName} ${p.pttId} ${p.treatment} ${p.area} ${p.concern}`.toLowerCase().includes(q)));
     if (!list.length) {
       return `<div class="ib-empty">${q ? "No photos match." : "No patient photos here yet. Add one: you'll be asked who it's for, the treatment and the date."}</div>`;
     }
@@ -1976,6 +1990,8 @@ function createBank(host, { mode = "manage", canEdit = false, onPick = null, sta
     }
     const un = t.closest("[data-unused]");
     if (un) { state.unused = !state.unused; renderTags(); runSearch(qInput.value.trim()); return; }
+    const pcf = t.closest("[data-pcon]");
+    if (pcf) { state.pcon = pcf.dataset.pcon; render(); return; }
     const tf = t.closest("[data-tagf]");
     if (tf) { state.tag = tf.dataset.tagf; renderTags(); runSearch(qInput.value.trim()); return; }
     const sa = t.closest("[data-sact]");

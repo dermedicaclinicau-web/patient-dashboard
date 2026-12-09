@@ -43,6 +43,7 @@ function toPhoto(id, x, now = 0) {
     id, patientId: x.patientId || "", patientName: x.patientName || "Patient", pttId: x.pttId || "",
     apptDate: x.apptDate || "", takenDate: x.takenDate || x.apptDate || "", treatment: x.treatment || "",
     marketingOk: x.marketingOk === true, marketingBy: x.marketingBy || "", marketingAt: x.marketingAt || "",
+    area: x.area || "", concern: x.concern || "",
     layout: LAYOUTS.includes(x.layout) ? x.layout : "single",
     maskBoxes: x.mask && Array.isArray(x.mask.boxes) ? x.mask.boxes : [],
     maskData: x.mask && typeof x.mask === "object" ? x.mask : {},
@@ -140,7 +141,7 @@ async function prepare(file) {
 }
 
 // patient: { id (patient_list id), name, pttId }. Dates are "YYYY-MM-DD".
-export async function photoUpload({ file, folderId, patient, apptDate, takenDate, treatment, marketingOk, layout }) {
+export async function photoUpload({ file, folderId, patient, apptDate, takenDate, treatment, marketingOk, layout, area = "", concern = "" }) {
   if (!patient || !patient.id) throw fail("NO_PATIENT");
   // The rules only accept a photo linked to a record in the patient list: checked first, so nothing is uploaded for nothing
   const rec = await getDoc(doc(db, "patient_list", patient.id)).catch(() => null);
@@ -157,6 +158,7 @@ export async function photoUpload({ file, folderId, patient, apptDate, takenDate
   const data = {
     patientId: patient.id, patientName: clean(patient.name, 120), pttId: clean(patient.pttId, 60),
     apptDate, takenDate: takenDate || apptDate, treatment: clean(treatment, 120), marketingOk: !!marketingOk,
+    area: clean(area, 80), concern: clean(concern, 60),
     layout: LAYOUTS.includes(layout) ? layout : "single",
     marketingBy: marketingOk ? me.name : "", marketingAt: marketingOk ? now : "",
     folderId: folderId || "", name: clean(file.name, 160), mime: p.mime, size: p.blob.size, width: p.width, height: p.height,

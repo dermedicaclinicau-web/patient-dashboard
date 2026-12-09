@@ -19,6 +19,18 @@ const CHEV = ic('<polyline points="6 9 12 15 18 9"/>', "sum-chev");
 const SHIELD = ic('<path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/>');
 const plural = (n, w) => `${n} ${w}${n === 1 ? "" : "s"}`;
 
+// The master treatment plan's 9 concerns (the same names as PLAN_CONCERNS in Soap.gs)
+export const PHOTO_CONCERNS = [
+  "Expression Lines & Wrinkles", "Volume Loss", "Skin Laxity", "Skin Texture & Quality", "Pigmentation",
+  "Redness & Vascular Concerns", "Collagen Replenishment", "Body Contouring", "Acne & Acne Scarring",
+];
+// Suggestions for Area (anything else can be typed)
+const AREAS = ["Full face", "Forehead", "Frown", "Crow's feet", "Eyes", "Under eyes", "Temples", "Cheeks", "Nose",
+  "Smile lines", "Lips", "Marionette lines", "Chin", "Jawline", "Jowls", "Neck", "Décolletage", "Chest", "Back",
+  "Arms", "Hands", "Abdomen", "Flanks", "Thighs", "Buttocks"];
+// What's shown instead of the patient's name: "Wrinkle Relaxer · Frown"
+export const photoTitle = (p) => [p.treatment, p.area].map((s) => String(s || "").trim()).filter(Boolean).join(" · ") || "Patient photo";
+
 /* ---------- Before and after in one picture ---------- */
 
 const BA = { side: "Before and after, side by side", stacked: "Before and after, one above the other" };
@@ -75,12 +87,12 @@ export function photoWhen(p) {
 
 function tileHtml(p) {
   const hid = !!p.maskedPath;
-  return `<button type="button" class="ph-tile" data-ph-open="${esc(p.id)}" title="${esc([p.treatment, BA[p.layout], resultText(p),
+  return `<button type="button" class="ph-tile" data-ph-open="${esc(p.id)}" title="${esc([photoTitle(p), p.concern, BA[p.layout], resultText(p),
     hid && "Identifying features hidden"].filter(Boolean).join(" · "))}">
     <span class="ph-img${baClass(p.layout)}"><span class="pph-pic" data-ph-th="${esc(p.id)}">${CAM}</span>${shownBa(p) ? baTags(p.layout) : ""}${
       p.marketingOk ? `<em class="ph-mkt${hid ? "" : " is-warn"}">${hid ? "✓ Consented" : "✓ Consented · not hidden"}</em>` : ""}${
       hid ? `<em class="ph-hid">${SHIELD}Hidden</em>` : ""}</span>
-    <span class="ph-t"><b>${esc(p.treatment)}</b><small>${esc(resultText(p))}</small></span></button>`;
+    <span class="ph-t"><b>${esc(photoTitle(p))}</b><small>${esc(resultText(p))}</small></span></button>`;
 }
 // Loads the small pictures as they come on screen (a closed section loads nothing)
 function watchThumbs(scope, list) {
@@ -242,6 +254,19 @@ export function photoDetailsDialog({ file = null, photo = null, last = null, cou
               </div>
               <div class="pp-txq" data-role="txq"></div>
             </div>
+            <div class="lh-field"><span class="lh-label">Area</span>
+              <div class="pp-combo">
+                <input class="fe-input" name="area" maxlength="80" autocomplete="off" aria-label="Area"
+                  value="${esc(was.area || "")}" placeholder="e.g. Frown, Lips or Full face" />
+                <div class="pp-pop" data-role="arpop" role="listbox" hidden></div>
+              </div>
+              <small class="muted">Shown with the treatment as the photo's name, e.g. Wrinkle Relaxer · Frown. The patient's name stays hidden.</small>
+            </div>
+            <label class="lh-field"><span class="lh-label">Concern</span>
+              <select class="fb-select" name="concern">
+                <option value="">Not listed</option>
+                ${PHOTO_CONCERNS.map((c) => `<option value="${esc(c)}"${c === was.concern ? " selected" : ""}>${esc(c)}</option>`).join("")}
+              </select></label>
             <label class="lh-field"><span class="lh-label">Photo taken</span>
               <input type="date" name="takenDate" max="${today}" value="${esc(was.takenDate || today)}" />
               <small class="muted">For a before-and-after, the day the after photo was taken.</small></label>
@@ -356,6 +381,10 @@ export function photoDetailsDialog({ file = null, photo = null, last = null, cou
       ].slice(0, 40);
     }, (it) => { f.treatment.value = it.label; drawTxChips(); });
     f.treatment.addEventListener("input", drawTxChips);
+    // Area: suggestions as you type. Anything else can be typed.
+    comboBox(f.area, dlg.querySelector('[data-role="arpop"]'),
+      (q) => AREAS.filter((a) => matches(a, q)).map((a) => ({ label: a })),
+      (it) => { f.area.value = it.label; });
 
     async function loadDay() {
       const k = f.apptDate.value;
@@ -406,6 +435,8 @@ export function photoDetailsDialog({ file = null, photo = null, last = null, cou
       if (apptDate > today || takenDate > today) { fail("Dates can't be in the future."); return; }
       if (!pick) { fail("Choose the patient."); qIn.focus(); return; }
       if (!treatment) { fail("Enter the treatment."); f.treatment.focus(); return; }
+      const area = f.area.value.replace(/\s+/g, " ").trim();
+      if (!area) { fail("Enter the area, e.g. Frown, Lips or Full face. It's shown instead of the patient's name."); f.area.focus(); return; }
       let pt = pick.id ? { id: pick.id, name: pick.name, pttId: pick.pttId || "" } : null;
       if (!pt) {
         // A booking's patient: find their patient record
@@ -418,6 +449,7 @@ export function photoDetailsDialog({ file = null, photo = null, last = null, cou
         if (!pt) { fail("That patient isn't in the patient list. Press Change and type their name to find them."); return; }
       }
       out = { patient: pt, apptDate, takenDate, treatment: treatment.slice(0, 120), marketingOk: f.mkt.checked,
+        area: area.slice(0, 80), concern: f.concern.value,
         layout: f.layout.value || "single", hide: !!(f.hide && f.hide.checked) };
       if (fl) out.folderId = fl.length > 1 ? f.folder.value : curFolder;
       dlg.close();
@@ -459,7 +491,10 @@ export function photoDetailsDialog({ file = null, photo = null, last = null, cou
 
 // The photo, its details, and Edit, Hide identifying features, Open patient and Delete. onChange: after any change.
 // When there's a privacy copy it shows first; Original shows the photo as taken.
-export function openPhoto(p, { onChange = () => {} } = {}) {
+// showName: the patient's name shows straight away (their own page). Everywhere else it's hidden until Show is
+// pressed, so photos can be shown to other patients.
+export function openPhoto(p, { onChange = () => {}, showName = false } = {}) {
+  let named = showName;
   const dlg = document.createElement("dialog");
   dlg.className = "lh-dialog ib-preview pp-view";
   const stamp = (t) => (t ? new Date(t).toLocaleString("en-AU", { day: "numeric", month: "short", year: "numeric", hour: "numeric", minute: "2-digit" }) : "");
@@ -470,9 +505,9 @@ export function openPhoto(p, { onChange = () => {} } = {}) {
     const masked = hid && !orig;
     const t = ++tok;
     dlg.innerHTML = `
-      <div class="ib-prev-head"><strong>${esc(p.patientName)} · ${esc(p.treatment)}</strong>
+      <div class="ib-prev-head"><strong>${esc(photoTitle(p))}</strong>
         <div class="ib-prev-acts">
-          <a class="lh-btn" href="#/patient/${encodeURIComponent(p.patientId)}" target="_blank" rel="noopener">Open patient</a>
+          ${named ? `<a class="lh-btn" href="#/patient/${encodeURIComponent(p.patientId)}" target="_blank" rel="noopener">Open patient</a>` : ""}
           <button type="button" class="lh-btn" data-act="edit">Edit details</button>
           <button type="button" class="lh-btn" data-act="mask">${hid ? "Edit privacy copy" : "Hide identifying features"}</button>
           ${hid ? '<button type="button" class="lh-btn" data-act="download">Download privacy copy</button>' : ""}
@@ -486,8 +521,13 @@ export function openPhoto(p, { onChange = () => {} } = {}) {
       <div class="pp-view-body">
         <div class="ib-prev-body" data-role="pic"><div class="skeleton" style="height:320px;width:100%;border-radius:10px"></div></div>
         <dl class="ib-info-dl pp-dl">
-          <dt>Patient</dt><dd>${esc(p.patientName)}${p.pttId ? ` <small class="muted">${esc(p.pttId)}</small>` : ""}</dd>
+          <dt>Patient</dt><dd>${named
+            ? `${esc(p.patientName)}${p.pttId ? ` <small class="muted">${esc(p.pttId)}</small>` : ""}${
+              showName ? "" : ' <button type="button" class="lh-btn is-quiet" data-act="who">Hide</button>'}`
+            : '<span class="muted">Hidden</span> <button type="button" class="lh-btn is-quiet" data-act="who">Show</button>'}</dd>
           <dt>Treatment</dt><dd>${esc(p.treatment)}</dd>
+          ${p.area ? `<dt>Area</dt><dd>${esc(p.area)}</dd>` : ""}
+          ${p.concern ? `<dt>Concern</dt><dd>${esc(p.concern)}</dd>` : ""}
           ${BA[p.layout] ? `<dt>Type</dt><dd>${esc(BA[p.layout])}</dd>` : ""}
           <dt>Treatment date</dt><dd>${esc(dayText(p.apptDate))} <small class="muted">${esc(agoText(p.apptDate))}</small></dd>
           <dt>Photo taken</dt><dd>${esc(dayText(p.takenDate))} <small class="muted">${esc(resultText(p))}</small></dd>
@@ -519,6 +559,7 @@ export function openPhoto(p, { onChange = () => {} } = {}) {
     const b = e.target.closest("[data-act]");
     if (!b) return;
     if (b.dataset.act === "close") { dlg.close(); return; }
+    if (b.dataset.act === "who") { named = !named; draw(); return; }
     if (b.dataset.act === "mask") {
       if (await openMaskEditor(p)) { orig = false; if (dlg.isConnected) draw(); onChange(); }
       return;
@@ -548,6 +589,7 @@ export function openPhoto(p, { onChange = () => {} } = {}) {
         await photoUpdate(p, {
           patientId: r.patient.id, patientName: r.patient.name, pttId: r.patient.pttId,
           apptDate: r.apptDate, takenDate: r.takenDate, treatment: r.treatment, marketingOk: r.marketingOk, layout: r.layout,
+          area: r.area, concern: r.concern,
         }, "Details changed");
         if (dlg.isConnected) draw();
         showToast("Photo details saved");
@@ -556,7 +598,7 @@ export function openPhoto(p, { onChange = () => {} } = {}) {
       return;
     }
     if (b.dataset.act === "delete") {
-      const why = await reasonDialog(`Delete this photo of ${p.patientName}?`);
+      const why = await reasonDialog(named ? `Delete this photo of ${p.patientName}?` : `Delete “${photoTitle(p)}”?`);
       if (!why) return;
       try {
         await photoTrash(p, why);
@@ -755,7 +797,7 @@ export function mountPatientPhotos(root, patient, { onChange = () => {} } = {}) 
     const o = e.target.closest("[data-ph-open]");
     if (o) {
       const p = list.find((x) => x.id === o.dataset.phOpen);
-      if (p) openPhoto(p, { onChange: changed });
+      if (p) openPhoto(p, { onChange: changed, showName: true });
     }
   });
   load();
