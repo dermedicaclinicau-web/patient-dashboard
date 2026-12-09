@@ -2152,7 +2152,7 @@ function createBank(host, { mode = "manage", canEdit = false, onPick = null, sta
 // match: the start of the folder's name (capitals, spaces and punctuation don't matter)
 const SHORTCUTS = {
   "patient-photos": {
-    title: "Patient Photos", match: "BEFORE and AFTER Photos",
+    title: "Before/After Gallery", match: "BEFORE and AFTER Photos",
     blurb: "Before and after photos, kept in the Image Bank. Check the consent forms in Timely and Team App before using a photo.",
   },
 };
