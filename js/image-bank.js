@@ -2028,7 +2028,7 @@ function createBank(host, { mode = "manage", canEdit = false, onPick = null, sta
     const phBtn = t.closest("[data-photo]");
     if (phBtn) {
       const p = (state.pics || []).find((x) => x.id === phBtn.dataset.photo);
-      if (p) openPhoto(p, { onChange: () => loadPics(), showcase });
+      if (p) openPhoto(p, { onChange: () => loadPics(), showcase, related: state.pics || [] });
       return;
     }
     const imgBtn = t.closest("[data-img]");
