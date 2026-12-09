@@ -18169,3 +18169,10 @@ dialog.ts-dlg { margin: auto; height: fit-content; width: min(640px, calc(100vw 
 .ts-mail { max-height: 360px; overflow-y: auto; border: 1px solid var(--line, #e4e7ec); border-radius: 10px; }
 .ts-block { margin: 0; padding: 10px 12px; border-radius: 8px; background: #fffaeb; color: #93370d; font-size: 13px; }
 .ts-sp { flex: 1; }
+
+/* SEO → Website: pages the portal links to */
+.ws-badge.ws-use.is-tx { background: #ccfbf1; color: #115e59; }
+.ws-badge.ws-use.is-pre { background: #fef3c7; color: #92400e; }
+.ws-badge.ws-use.is-ac { background: #e0e7ff; color: #3730a3; }
+.ws-badge.ws-use.is-gl { background: #fce7f3; color: #9d174d; }
+.ws-uses { margin: 6px 0 0; font-size: 13px; color: #475467; }

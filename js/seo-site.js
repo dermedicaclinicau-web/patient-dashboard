@@ -6,6 +6,8 @@ import { callApi } from "./appointments.js";
 import { can } from "./perms.js";
 import { showToast } from "./utils.js";
 import { openPostEditor } from "./seo-post.js?v=6";
+import { db } from "./firebase-config.js";
+import { collection, getDocs } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
 
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 const SITE = "Dermedica";
@@ -86,6 +88,70 @@ const prefixOf = (it) => (/\?/.test(it.path || "") ? "/" : String(it.path || "/"
 const normPath = (s) => String(s || "").replace(/^https?:\/\/[^/]+/i, "").split(/[?#]/)[0].replace(/\/+$/, "").toLowerCase() || "/";
 const countClass = (n, [lo, hi]) => `ws-count is-${n > hi ? "warn" : n < lo ? "info" : "good"}`;
 
+/* ---------- Pages the portal links to (Task Manager and the Before/After Gallery) ---------- */
+const USE_KINDS = {
+  tx: { label: "Treatment info", tip: "Task Manager → Treatment information" },
+  pre: { label: "Pre-treatment", tip: "Task Manager → Treatment information (pre-treatment link)" },
+  ac: { label: "Aftercare", tip: "Task Manager → aftercare" },
+  gl: { label: "Gallery", tip: "Before/After Gallery → Treatment info (Settings → Treatment information)" },
+};
+const USE_ORDER = Object.keys(USE_KINDS);
+let uses = null;   // Map: page address → { tx, pre, ac, gl: [names] }. null until read.
+
+// Reads every link the portal uses. A list this person can't read is skipped.
+async function loadUses() {
+  const site = cache && cache.items.length ? hostOf(cache.items[0].link) : "";
+  const m = new Map();
+  const add = (kind, link, name) => {
+    const url = String(link || "").trim();
+    if (!/^https?:\/\/\S+$/i.test(url) || (site && hostOf(url) !== site)) return;
+    const k = normPath(url);
+    const x = m.get(k) || { tx: [], pre: [], ac: [], gl: [] };
+    if (name && !x[kind].includes(name)) x[kind].push(name);
+    m.set(k, x);
+  };
+  const [cfg, ac, gl] = await Promise.all([
+    getDocs(collection(db, "TREATMENT-CONFIGURATIONS")).catch((e) => { console.warn("Treatment information not read:", e); return null; }),
+    import("./task-sources.js").then((x) => x.loadSource("aftercare")).catch((e) => { console.warn("Aftercare Bank not read:", e); return []; }),
+    import("./treatment-cards-api.js").then((x) => x.listTreatments()).catch((e) => { console.warn("Treatment library not read:", e); return []; }),
+  ]);
+  // Each web address on a treatment: a pre-treatment or aftercare field by its name, otherwise its information page
+  if (cfg) {
+    cfg.forEach((d) => {
+      const x = d.data() || {};
+      const name = String(x["Treatment Name"] || x.name || x.Name || d.id).trim();
+      Object.entries(x).forEach(([key, v]) => {
+        if (typeof v !== "string") return;
+        const kind = /\bpre[\s_-]?(treat|care|proc|app|consult)|before|prep/i.test(key) ? "pre"
+          : /after|post[\s_-]?(treat|care|proc)/i.test(key) ? "ac" : "tx";
+        add(kind, v, name);
+      });
+    });
+  }
+  (ac || []).forEach((o) => add("ac", o.link, o.label));
+  (gl || []).filter((t) => !t.archived).forEach((t) => add("gl", t.url, t.name));
+  return m;
+}
+const usesOf = (it) => (uses ? uses.get(normPath(it.path)) || null : null);
+const usedFor = (it, k) => {
+  const u = usesOf(it);
+  return !!u && (k === "any" ? USE_ORDER.some((x) => u[x].length) : !!(u[k] && u[k].length));
+};
+const useText = (it) => {
+  const u = usesOf(it);
+  return u ? USE_ORDER.filter((k) => u[k].length).map((k) => `${USE_KINDS[k].label} ${u[k].join(" ")}`).join(" ") : "";
+};
+const useBadges = (it) => {
+  const u = usesOf(it);
+  return u ? USE_ORDER.filter((k) => u[k].length).map((k) =>
+    `<span class="ws-badge ws-use is-${k}" title="${esc(`${USE_KINDS[k].tip}: ${u[k].join(", ")}`)}">${esc(USE_KINDS[k].label)}</span>`).join("") : "";
+};
+const useLine = (it) => {
+  const u = usesOf(it);
+  const parts = u ? USE_ORDER.filter((k) => u[k].length).map((k) => `<b>${esc(USE_KINDS[k].label)}</b> (${esc(u[k].join(", "))})`) : [];
+  return parts.length ? `<p class="ws-uses">Used in the portal: ${parts.join(" · ")}</p>` : "";
+};
+
 /* ===================== The list ===================== */
 
 export async function mountSeoSite(container, { param = "" } = {}) {
@@ -94,7 +160,7 @@ export async function mountSeoSite(container, { param = "" } = {}) {
   container.replaceChildren(root);
   const edit = can("seo.pages");
   const pub = can("seo.publish");
-  const st = { type: "", status: "publish", q: "", chk: "", n: PAGE };
+  const st = { type: "", status: "publish", use: "", q: "", chk: "", n: PAGE };
 
   if (!info) api("info").then((r) => { info = r; }).catch(() => { info = {}; });
   root.innerHTML = '<div class="skeleton" style="height:320px;border-radius:14px"></div>';
@@ -125,6 +191,10 @@ export async function mountSeoSite(container, { param = "" } = {}) {
         <option value="">Pages and blog posts</option><option value="page">Pages</option><option value="post">Blog posts</option></select>
       <select class="fe-input" data-role="status" aria-label="Status">${STATUSES.map(([v, l]) =>
         `<option value="${v}"${v === st.status ? " selected" : ""}>${esc(l)}</option>`).join("")}</select>
+      <select class="fe-input" data-role="use" aria-label="Used in the portal">
+        <option value="">Used in the portal or not</option>
+        <option value="any">Used in the portal</option>
+        ${USE_ORDER.map((k) => `<option value="${k}">${esc(USE_KINDS[k].label)}</option>`).join("")}</select>
     </div>
     <div class="ws-chips" data-role="chips" role="group" aria-label="Show"></div>
     <div data-role="body"></div>`;
@@ -132,10 +202,16 @@ export async function mountSeoSite(container, { param = "" } = {}) {
 
   const pool = () => cache.items.filter((it) => (!st.type || it.type === st.type)
     && (st.status === "all" || it.status === st.status)
-    && (!st.q || `${it.title} ${it.path} ${seoTitle(it)} ${aio(it).focus || ""}`.toLowerCase().includes(st.q)));
+    && (!st.use || usedFor(it, st.use))
+    && (!st.q || `${it.title} ${it.path} ${seoTitle(it)} ${aio(it).focus || ""} ${useText(it)}`.toLowerCase().includes(st.q)));
 
   function drawBody() {
     $("at").textContent = `Read ${new Date(cache.at).toLocaleTimeString("en-AU", { hour: "numeric", minute: "2-digit" })}`;
+    if (st.use && !uses) {
+      $("chips").innerHTML = "";
+      $("body").innerHTML = '<p class="ws-empty">Checking which pages Task Manager and the gallery use…</p>';
+      return;
+    }
     const list = pool();
     $("chips").innerHTML = CHECKS.map(([k, l]) => {
       const n = k ? list.filter((it) => hasCheck(it, k)).length : list.length;
@@ -152,7 +228,7 @@ export async function mountSeoSite(container, { param = "" } = {}) {
         const fx = edit ? fixOf(it) : "";
         return `<tr data-id="${it.id}" tabindex="0">
           <td><strong>${esc(it.title || "(no title)")}</strong><small>${esc(it.path)}</small>
-            ${it.type === "post" ? '<span class="ws-badge">Blog post</span>' : ""}${it.elementor ? '<span class="ws-badge is-el">Elementor</span>' : ""}
+            ${it.type === "post" ? '<span class="ws-badge">Blog post</span>' : ""}${it.elementor ? '<span class="ws-badge is-el">Elementor</span>' : ""}${useBadges(it)}
             ${checksOf(it).filter((c) => c[2] !== "info").map((c) => `<span class="ws-badge is-${c[2]}">${esc(c[1])}</span>`).join("")}</td>
           <td><span class="ws-pill is-${esc(it.status)}">${esc(STATUS[it.status] || it.status)}</span></td>
           <td class="ws-st">${lenTag(t.length, LIM.title)} ${esc(cut(t, 70))}${a.title ? "" : '<small>Default title</small>'}</td>
@@ -164,6 +240,13 @@ export async function mountSeoSite(container, { param = "" } = {}) {
       ${rows.length > st.n ? `<button type="button" class="lh-btn is-quiet ws-more" data-act="more">Show ${Math.min(PAGE, rows.length - st.n)} more of ${rows.length - st.n}</button>` : ""}`;
   }
   drawBody();
+  // Which pages the portal links to: read in the background, then the tags appear
+  const startUses = () => {
+    loadUses().then((m) => { uses = m; })
+      .catch((err) => { console.warn("Portal links not read:", err); uses = new Map(); })
+      .finally(() => { if (root.isConnected) drawBody(); });
+  };
+  if (!uses) startUses();
 
   const byId = (id) => cache.items.find((x) => String(x.id) === String(id));
   const openId = (id, opts) => { const it = byId(id); if (it) openEditor(it, opts); };
@@ -186,7 +269,7 @@ export async function mountSeoSite(container, { param = "" } = {}) {
   });
   root.addEventListener("change", (e) => {
     const r = e.target.dataset.role;
-    if (r === "type" || r === "status") { st[r] = e.target.value; st.n = PAGE; drawBody(); }
+    if (r === "type" || r === "status" || r === "use") { st[r] = e.target.value; st.n = PAGE; drawBody(); }
   });
   root.addEventListener("keydown", (e) => {
     const tr = e.target.closest && e.target.closest("tr[data-id]");
@@ -206,7 +289,7 @@ export async function mountSeoSite(container, { param = "" } = {}) {
     if (a.dataset.act === "refresh") {
       a.disabled = true;
       a.textContent = "Reading the website…";
-      try { await load(true); drawBody(); showToast("Up to date"); }
+      try { await load(true); uses = null; startUses(); drawBody(); showToast("Up to date"); }
       catch (err) { showToast(errText(err)); }
       finally { a.disabled = false; a.textContent = "Refresh"; }
     }
@@ -227,7 +310,8 @@ export async function mountSeoSite(container, { param = "" } = {}) {
     dlg.className = "lh-dialog ws-dlg";
     dlg.innerHTML = `<form class="lh-form" novalidate>
       <div class="lh-dialog-head"><h3>${esc(it.title || "(no title)")}</h3>
-        <p>${esc([TYPE[it.type], STATUS[it.status] || it.status, `edited ${niceDate(it.modified)}${it.author ? ` by ${it.author}` : ""}`].join(" · "))}</p></div>
+        <p>${esc([TYPE[it.type], STATUS[it.status] || it.status, `edited ${niceDate(it.modified)}${it.author ? ` by ${it.author}` : ""}`].join(" · "))}</p>
+        ${useLine(it)}</div>
       <div class="ws-prev" aria-label="How it may look in Google">
         <div class="ws-prev-head"><small>Google preview</small>
           ${edit ? '<button type="button" class="lh-btn ws-ai-btn" data-act="suggest">✨ Write suggestions</button>' : ""}</div>
@@ -251,7 +335,8 @@ export async function mountSeoSite(container, { param = "" } = {}) {
       <ul class="ws-kp" data-p="kp"></ul>
       <label class="lh-field"><span class="lh-label">Address</span>
         <span class="ws-slug"><span>${esc(prefixOf(it))}</span><input name="slug" class="fe-input" maxlength="190" value="${esc(it.slug)}"${slugOpen ? "" : " disabled"} /><span>/</span></span>
-        ${slugNote ? `<small class="fe-note">${esc(slugNote)}</small>` : ""}</label>
+        ${slugNote || (slugOpen && usesOf(it)) ? `<small class="fe-note">${esc([slugNote, slugOpen && usesOf(it)
+          ? "Task Manager or the gallery link to this address: update those links to the new one too." : ""].filter(Boolean).join(" "))}</small>` : ""}</label>
       ${pub ? `<label class="fe-check"><input type="checkbox" name="noindex"${a.noindex ? " checked" : ""} /> Hide this page from Google</label>`
         : a.noindex ? '<p class="ws-warn">This page is hidden from Google.</p>' : ""}
       <p class="lh-error" role="alert" hidden></p>
