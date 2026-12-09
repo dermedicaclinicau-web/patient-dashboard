@@ -18140,3 +18140,5 @@ dialog.pp-view.is-show.has-info .pp-ti-foot { margin-top: auto; }
   dialog.pp-view.is-show.has-info .pp-show-body { grid-template-columns: 1fr; }
   dialog.pp-view.is-show.has-info .pp-ti { contain: none; overflow: visible; }
 }
+
+dialog.pp-view.is-show.has-info .pp-show-body { min-height: 440px; }

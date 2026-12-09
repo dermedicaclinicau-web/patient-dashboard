@@ -580,10 +580,11 @@ export function openPhoto(p, { onChange = () => {}, showName = false, showcase =
     if (!showcase) return;
     dlg.style.width = "";
     dlg.style.maxWidth = "";
-    if (!info || window.innerWidth < 900) return;
+    if (!info || !dlg.open || window.innerWidth < 900) return;   // measured only once the window is on screen
     dlg.classList.remove("has-info");
     const base = dlg.getBoundingClientRect().width;
     dlg.classList.add("has-info");
+    if (base < 400) return;   // not laid out yet: leave the usual size
     dlg.style.width = `${Math.round(Math.min(base + PANEL_W + 24, window.innerWidth - 24))}px`;
     dlg.style.maxWidth = "none";
   }
@@ -838,6 +839,7 @@ export function openPhoto(p, { onChange = () => {}, showName = false, showcase =
   document.body.appendChild(dlg);
   draw();
   dlg.showModal();
+  sizeShow();   // now it's on screen, it can be measured (before the first paint, so nothing jumps)
 }
 // Several photos (e.g. from the calendar): a grid; tap one to open it. One photo opens straight away.
 export function openPhotoSet(list, { title = "Photos", onChange = () => {} } = {}) {
