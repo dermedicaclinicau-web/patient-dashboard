@@ -18067,3 +18067,13 @@ dialog.tl-dlg::backdrop { background: rgba(15, 23, 42, .45); }
 .pp-ti-note b { display: block; margin-bottom: 4px; }
 .pp-ti-a p:last-child, .pp-ti-note p:last-child { margin-bottom: 0; }
 .pp-ti-note ul { margin: 0; padding-left: 20px; }
+
+/* Treatment information library: centre its windows (the portal resets dialog margins) */
+dialog.tl-dlg {
+  margin: auto;
+  height: fit-content;
+  width: min(680px, calc(100vw - 32px));
+  max-height: calc(100vh - 48px);
+  overflow: auto;
+}
+dialog.tl-dlg.is-wide { width: min(920px, calc(100vw - 32px)); }
