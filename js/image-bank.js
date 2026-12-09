@@ -370,7 +370,8 @@ function groupDialog({ items, ticked, front }) {
 
 // mode "manage": click an image to view it. mode "pick": click an image to choose it (onPick).
 // canEdit: upload, folders, rename, move, tags and delete.
-function createBank(host, { mode = "manage", canEdit = false, onPick = null, start = "" } = {}) {
+// showcase: opened from the Patient Photos page, where photos are shown to patients (no editing in the photo window)
+function createBank(host, { mode = "manage", canEdit = false, onPick = null, start = "", showcase = false } = {}) {
   const picking = mode === "pick";
   const selectable = canEdit && !picking;   // ticking several pictures
   const dragOk = canEdit;
@@ -2016,7 +2017,7 @@ function createBank(host, { mode = "manage", canEdit = false, onPick = null, sta
     const phBtn = t.closest("[data-photo]");
     if (phBtn) {
       const p = (state.pics || []).find((x) => x.id === phBtn.dataset.photo);
-      if (p) openPhoto(p, { onChange: () => loadPics() });
+      if (p) openPhoto(p, { onChange: () => loadPics(), showcase });
       return;
     }
     const imgBtn = t.closest("[data-img]");
@@ -2197,7 +2198,7 @@ export async function mountImageBank(container, { isAdmin = false } = {}) {
     <div data-role="move"></div>
     <div data-role="bank"></div>`;
   container.replaceChildren(root);
-  const bank = createBank(root.querySelector('[data-role="bank"]'), { mode: "manage", canEdit, start: start.id });
+  const bank = createBank(root.querySelector('[data-role="bank"]'), { mode: "manage", canEdit, start: start.id, showcase: !!sc });
   if (start.missing) {
     showToast(sc ? `The ${sc.title} folder couldn't be found. It may have been renamed, so the whole Image Bank is showing.`
       : "That folder couldn't be found, so the whole Image Bank is showing.");

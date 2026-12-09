@@ -539,7 +539,8 @@ export function photoDetailsDialog({ file = null, photo = null, last = null, cou
 // When there's a privacy copy it shows first; Original shows the photo as taken.
 // showName: the patient's name shows straight away (their own page). Everywhere else it's hidden until Show is
 // pressed, so photos can be shown to other patients.
-export function openPhoto(p, { onChange = () => {}, showName = false } = {}) {
+// showcase: the Patient Photos page. Only the photo, and More details with what a patient needs to know.
+export function openPhoto(p, { onChange = () => {}, showName = false, showcase = false } = {}) {
   let named = showName;
   // The buttons and details show straight away on the patient's own page. Elsewhere it opens as a clean view
   // for showing patients, with everything else behind More details.
@@ -549,7 +550,43 @@ export function openPhoto(p, { onChange = () => {}, showName = false } = {}) {
   const stamp = (t) => (t ? new Date(t).toLocaleString("en-AU", { day: "numeric", month: "short", year: "numeric", hour: "numeric", minute: "2-digit" }) : "");
   let orig = false;   // showing the original instead of the privacy copy
   let tok = 0;
+  // Patient Photos: the photo full size, and a small card with the treatment, area and concern. No staff buttons.
+  const listOf = (a, one) => (Array.isArray(a) && a.length ? a : one ? [one] : []);
+  function drawShow() {
+    const tx = listOf(p.treatments, p.treatment);
+    const ar = listOf(p.areas, p.area);
+    const co = listOf(p.concerns, p.concern);
+    const row = (label, html) => (html ? `<div class="pp-info-row"><dt>${label}</dt><dd>${html}</dd></div>` : "");
+    const t = ++tok;
+    dlg.classList.add("is-show");
+    dlg.innerHTML = `
+      <div class="ib-prev-head"><strong>${esc(photoTitle(p))}</strong>
+        <div class="ib-prev-acts">
+          <button type="button" class="lh-btn" data-act="info" aria-expanded="false">More details</button>
+          <button type="button" class="lh-btn is-quiet" data-act="close">Close</button>
+        </div></div>
+      <div class="pp-view-body">
+        <div class="ib-prev-body" data-role="pic"><div class="skeleton" style="height:320px;width:100%;border-radius:10px"></div></div>
+        <div class="pp-info" data-role="info" role="group" aria-label="About this result" hidden>
+          <button type="button" class="pp-info-x" data-act="info" aria-label="Hide details">×</button>
+          <dl>
+            ${row(tx.length > 1 ? "Treatments" : "Treatment", tx.map((x) => `<span class="pp-info-tx">${esc(x)}</span>`).join(""))}
+            ${row("Area treated", esc(ar.join(", ")))}
+            ${row(co.length > 1 ? "Concerns" : "Concern", co.map((x) => `<span class="pp-info-chip">${esc(x)}</span>`).join(""))}
+          </dl>
+        </div>
+      </div>`;
+    // The privacy copy when there is one
+    (p.maskedPath ? photoMasked(p) : photoFull(p))
+      .then((src) => { const el = dlg.querySelector('[data-role="pic"]');
+        if (el && t === tok) el.innerHTML = `<span class="ba-box${baClass(p.layout)}"><img src="${esc(src)}" alt="" />${
+          p.maskedPath && p.maskLabels ? "" : baTags(p.layout)}</span>`; })
+      .catch((ex) => { const el = dlg.querySelector('[data-role="pic"]');
+        if (el && t === tok) el.innerHTML = `<p class="ib-empty is-error">${esc(photoError(ex))}</p>`; });
+  }
+
   function draw() {
+    if (showcase) { drawShow(); return; }
     const hid = !!p.maskedPath;
     const masked = hid && !orig;
     const t = ++tok;
@@ -610,6 +647,15 @@ export function openPhoto(p, { onChange = () => {}, showName = false } = {}) {
     const b = e.target.closest("[data-act]");
     if (!b) return;
     if (b.dataset.act === "close") { dlg.close(); return; }
+    if (b.dataset.act === "info") {   // Patient Photos: show or hide the details card
+      const box = dlg.querySelector('[data-role="info"]');
+      const head = dlg.querySelector('.ib-prev-acts [data-act="info"]');
+      if (!box) return;
+      const open = box.hidden;
+      box.hidden = !open;
+      if (head) { head.textContent = open ? "Hide details" : "More details"; head.setAttribute("aria-expanded", String(open)); }
+      return;
+    }
     if (b.dataset.act === "more") {   // no redraw, so the photo doesn't reload
       more = !more;
       dlg.classList.toggle("is-present", !more);
