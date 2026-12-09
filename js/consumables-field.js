@@ -896,14 +896,17 @@ export function mountConsumablesField(w, f, { staff, kitFor = null, onChange = (
 
   function cardsHtml(l, p, src) {
     if (!src.length) return `<p class="cs-none">${isKit(p) ? `Nothing in ${esc(yourKit)}` : `None in ${esc(whereOf(l))}`}</p>`;
-    const used = new Set(l.rows.map((r) => r.ref));
+    // "Selected" only once an amount is entered; until then the batch that will be used says "Used first"
+    const used = new Set(l.rows.filter((r) => num(r.amount) > 0 || num(r.dose) > 0).map((r) => r.ref));
+    const next = new Set(l.rows.map((r) => r.ref));
     const plan = leftOn ? leftPlan(l, src) : null;
     const max = Math.max(1, ...src.map((s) => s.avail));
     return `<div class="cs-cards">${src.map((s) => {
       const on = used.has(s.ref);
       const x = plan && plan.get(s.ref);
       return `<button type="button" class="cs-card${on ? " is-on" : ""}" data-cs="pick" data-ref="${esc(s.ref)}" aria-pressed="${on}">
-        <span class="cs-card-top"><strong>${esc(s.batch || "No number")}</strong>${on ? "<em>Selected</em>" : ""}</span>
+        <span class="cs-card-top"><strong>${esc(s.batch || "No number")}</strong>${on ? "<em>Selected</em>"
+          : next.has(s.ref) ? '<em class="is-next">Used first</em>' : ""}</span>
         <small>${s.where ? `${esc(s.where)} · ` : ""}Exp ${esc(expMY(s.expiry))}</small>
         ${x && x.used > 0 ? leftCardHtml(p, x, max) : showNums ? `<span class="cs-card-left">${esc(availText(p, s))}</span>
           <span class="cs-bar"><i style="width:${Math.round((s.avail / max) * 100)}%"></i></span>` : ""}
@@ -935,8 +938,87 @@ export function mountConsumablesField(w, f, { staff, kitFor = null, onChange = (
       <tfoot><tr><td colspan="${(dz ? 5 : 4) + (leftOn ? 1 : 0)}">Total ${esc(cu)} used: <strong data-role="total">${esc(fmt(clinicalTotal(l, p)))}</strong> ${esc(cu)}</td></tr></tfoot>
     </table>`;
   }
+  /* ---------- How each product looks: used (teal), needs attention (amber), not used (white), none in stock (grey) ---------- */
+  // "0.8 mL used", or "" while nothing is entered
+  function usedText(l, p) {
+    if (shared(p)) {
+      const r = l.rows[0];
+      if (!r || !r.use) return "";
+      return num(r.dose) > 0 ? `${fmt(r.dose)} ${p.doseUnit || p.stockUnit} used` : "Used";
+    }
+    const t = clinicalTotal(l, p);
+    if (!(t > 0)) return "";
+    const cu = clinicalUnit(p);
+    return `${fmt(t)} ${isKit(p) || vial(p) || dosed(p) || t === 1 ? cu : unitPlural(cu)} used`;
+  }
+  function hasStock(l, p) {
+    if (shared(p)) { const o = sharedOptions(l, p); return o.open.length + o.fresh.length > 0; }
+    if (vial(p)) return vialStock(l, p).units > 0;
+    return sources(l).some((s) => s.avail > 0);
+  }
+  function lineState(l, p) {
+    const r = l.rows[0];
+    const max = l.item && l.item.max;
+    const warn = shared(p)
+      ? !!(r && r.use) && (!r.ref || sharedShort(l, p) > 0)
+      : shortOf(l) > 0 || (vial(p) && needsVial(l, p)) || !!(max && clinicalTotal(l, p) > max);
+    if (usedText(l, p)) return warn ? "attn" : "used";
+    if (l.item && l.item.required) return "attn";
+    return hasStock(l, p) ? "idle" : "empty";
+  }
+  // Not used yet: one slim row until someone presses + Use
+  function foldHtml(l, i, p, st) {
+    const where = machine(p) ? `No spare for ${placeNameOf(p.machine)}` : isKit(p) ? `Nothing in ${yourKit}` : `None in ${whereOf(l)}`;
+    return `<div class="cs-line is-fold" data-i="${i}"><div class="cs-fold">
+      <strong>${esc(p.name)}</strong>
+      ${st === "empty" ? `<span class="cs-nonepill">${esc(where)}</span>` : "<small>Not used</small>"}
+      <button type="button" class="cs-use" data-cs="open" aria-label="Use ${esc(p.name)}">+ Use</button>
+    </div></div>`;
+  }
+  // Colour, the ✓ badge, the glow when it first gets an amount, and the Not used button. Also runs while typing.
+  function paintLine(li, l) {
+    const p = l && productOf(l);
+    if (!li || !p) return;
+    const st = lineState(l, p);
+    ["used", "attn", "idle", "empty"].forEach((k) => li.classList.toggle(`is-${k}`, k === st));
+    const txt = usedText(l, p);
+    if (txt && l.lastUsed === false) {
+      li.classList.remove("is-pop");
+      void li.offsetWidth;   // restarts the glow
+      li.classList.add("is-pop");
+      setTimeout(() => li.classList.remove("is-pop"), 900);
+    }
+    l.lastUsed = !!txt;
+    const head = li.querySelector(".cs-head");
+    const name = head && head.querySelector(":scope > strong");
+    if (!name) return;
+    let badge = head.querySelector(".cs-badge");
+    if (!badge) { badge = document.createElement("span"); badge.className = "cs-badge"; name.after(badge); }
+    const req = !txt && !!(l.item && l.item.required);
+    badge.textContent = txt ? `✓ ${txt}` : req ? (shared(p) ? "Required · tick Used" : "Required · enter the amount") : "";
+    badge.classList.toggle("is-req", req);
+    badge.hidden = !badge.textContent;
+    // Opened with + Use but nothing entered: Not used folds it back up
+    const canFold = !txt && !l.extra && !(l.item && (l.item.required || l.item.from));
+    let un = head.querySelector(".cs-unuse");
+    if (canFold && !un) {
+      un = document.createElement("button");
+      un.type = "button";
+      un.className = "cs-unuse";
+      un.dataset.cs = "close";
+      un.textContent = "Not used";
+      head.appendChild(un);
+    }
+    if (un) un.hidden = !canFold;
+  }
+
   function lineHtml(l, i) {
     const p = productOf(l);
+    if (p && !l.open) {
+      const st = lineState(l, p);
+      if (!l.extra && !(l.item && l.item.required) && (st === "idle" || st === "empty")) return foldHtml(l, i, p, st);
+    }
+    if (p) l.open = true;   // once it's been shown open, it stays open (Not used folds it again)
     const req = l.item && l.item.required ? ' <span class="fe-req">*</span>' : "";
     if (!p) {
       return `<div class="cs-line is-missing" data-i="${i}"><div class="cs-head"><strong>${esc(nameOf(l))}${req}</strong></div>
@@ -984,7 +1066,7 @@ export function mountConsumablesField(w, f, { staff, kitFor = null, onChange = (
         <div class="cs-head">
           <strong>${esc(p.name)}${req}</strong>${linkNoteHtml(l)}
           ${locSel}
-          ${rawKit || seeStock ? `<button type="button" class="cs-restock" data-cs="restock" title="${rawKit
+          ${rawKit || seeStock ? `<button type="button" class="cs-restock${src.some((s) => s.avail > 0) ? "" : " is-out"}" data-cs="restock" title="${rawKit
             ? (forOther ? "Use the Shelf or JT storage instead" : "Take more into your kit") : "Ask the ordering team for more"}">Restock${seeStock ? ` · ${esc(leftText(p, src))}` : ""}</button>` : ""}
           ${l.extra ? '<button type="button" class="hx-x" data-cs="remove-line" aria-label="Remove">×</button>' : ""}
         </div>
@@ -1035,6 +1117,7 @@ export function mountConsumablesField(w, f, { staff, kitFor = null, onChange = (
       if (p && shared(p)) fixShared(l, p); else fixRefs(l);
     });
     host.innerHTML = whereHtml() + lines.map(lineHtml).join("") + addHtml();
+    host.querySelectorAll(".cs-line[data-i]").forEach((li) => paintLine(li, lines[Number(li.dataset.i)]));
   }
 
   async function refresh(force = false) {
@@ -1123,6 +1206,11 @@ export function mountConsumablesField(w, f, { staff, kitFor = null, onChange = (
     li.querySelector('[data-role="msg"]').innerHTML = msgHtml(l);
     li.classList.toggle("is-short", shortOf(l) > 0 || !!(p && vial(p) && needsVial(l, p)));
     if (leftOn && p) paintLeft(li, l, p);
+    else if (p && !vial(p) && !shared(p) && (isKit(p) || p.tracked)) {   // "Selected" follows the amounts
+      const cards = li.querySelector(".cs-cards");
+      if (cards) cards.outerHTML = cardsHtml(l, p, sources(l));
+    }
+    paintLine(li, l);
     onChange();
   });
 
@@ -1323,6 +1411,20 @@ export function mountConsumablesField(w, f, { staff, kitFor = null, onChange = (
       const el = host.querySelector(`.cs-line[data-i="${li2}"] .cs-row[data-j="${j}"] input`);
       if (el) el.focus();
     }, 0);
+    if (act === "open") {   // + Use: opens the product (a shared one is ticked as used)
+      l.open = true;
+      const p = productOf(l);
+      if (p && shared(p) && l.rows[0]) l.rows[0].use = true;
+      onChange(); draw(); focusRow(0);
+      return;
+    }
+    if (act === "close") {   // Not used: folds it back up, with nothing entered
+      l.open = false;
+      l.split = false;
+      l.rows = [newRow()];
+      onChange(); draw();
+      return;
+    }
     if (act === "relink") { l.manual = false; l.split = false; l.linkVal = undefined; w.csSync(); onChange(); return; }
     if (act === "pick") {   // a batch card: use it (or, if it's already in the table, go to its row)
       const ref = b.dataset.ref;

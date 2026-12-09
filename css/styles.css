@@ -17906,3 +17906,42 @@ button.ph-tile:hover { border-color: #93c5fd; box-shadow: 0 4px 14px rgba(15, 23
   .ib.is-showcase.is-v-md .ib-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .ib.is-showcase.is-v-sm .ib-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
 }
+
+/* Products used (live form): each product coloured by what's happening with it */
+.cs-host .cs-line { border: 1.5px solid #e2e8f0; border-radius: 14px; background: #fff; transition: background-color .2s, border-color .2s; }
+.cs-host .cs-line.is-used { background: #e8f8f3; border-color: #5eead4; }
+.cs-host .cs-line.is-attn { background: #fffbeb; border-color: #f59e0b; }
+.cs-host .cs-line.is-empty { background: #f1f5f9; border-color: #e2e8f0; }
+.cs-host .cs-line.is-used .cs-head { border-color: #99f6e4; }
+.cs-host .cs-line .cs-cards { background: #f8fafc; border-color: #e2e8f0; }
+.cs-host .cs-line.is-used .cs-cards { background: rgba(255, 255, 255, .7); border-color: #99f6e4; }
+.cs-host .cs-card-top em.is-next { background: #e2e8f0; color: #475569; }
+
+/* The ✓ badge beside the product name */
+.cs-badge { display: inline-flex; align-items: center; gap: 4px; padding: 3px 10px; border-radius: 999px; background: #0f766e; color: #fff; font-size: 12px; font-weight: 700; white-space: nowrap; }
+.cs-badge.is-req { background: #b45309; }
+.cs-host .cs-line.is-pop { animation: cs-pop .9s ease-out; }
+.cs-host .cs-line.is-pop .cs-badge { animation: cs-badge-in .35s cubic-bezier(.2, .9, .3, 1.4); }
+@keyframes cs-pop { 0% { box-shadow: 0 0 0 0 rgba(20, 184, 166, .55); } 100% { box-shadow: 0 0 0 14px rgba(20, 184, 166, 0); } }
+@keyframes cs-badge-in { from { transform: scale(.5); opacity: 0; } }
+
+/* Not used yet: one slim row */
+.cs-host .cs-line.is-fold { padding: 10px 14px; }
+.cs-fold { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.cs-fold strong { font-weight: 600; color: #334155; }
+.cs-line.is-empty .cs-fold strong { color: #64748b; }
+.cs-fold small { color: #64748b; font-size: 13px; }
+.cs-nonepill { padding: 3px 10px; border-radius: 999px; background: #fef2f2; color: #b91c1c; font-size: 12px; font-weight: 600; }
+.cs-use { margin-left: auto; min-height: 34px; padding: 0 14px; border: 1.5px solid #0f766e; border-radius: 999px; background: #fff; color: #0f766e; font: inherit; font-size: 13px; font-weight: 700; cursor: pointer; }
+.cs-use:hover { background: #f0fdfa; }
+.cs-unuse { padding: 4px 10px; border: 0; border-radius: 8px; background: none; color: #64748b; font: inherit; font-size: 12.5px; font-weight: 600; cursor: pointer; }
+.cs-unuse:hover { background: #f1f5f9; color: #334155; }
+
+/* Restock: grey while there's stock, red when there's none left */
+.cs-host .cs-restock { background: #f1f5f9; border-color: #cbd5e1; color: #334155; }
+.cs-host .cs-restock:hover { background: #e2e8f0; }
+.cs-host .cs-restock.is-out { background: #fef2f2; border-color: #fecaca; color: #b91c1c; }
+
+@media (prefers-reduced-motion: reduce) {
+  .cs-host .cs-line.is-pop, .cs-host .cs-line.is-pop .cs-badge { animation: none; }
+}
