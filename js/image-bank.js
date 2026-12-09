@@ -611,7 +611,7 @@ function createBank(host, { mode = "manage", canEdit = false, onPick = null, sta
     renderCrumbs();
     renderTags();
     renderPhotoBar();
-    qInput.placeholder = state.photos && !state.searching ? "Search treatment, area or concern" : "Search names and tags";
+    qInput.placeholder = state.photos && !state.searching ? "Search treatment, area, concern or date" : "Search names and tags";
     // A patient photos folder has its own buttons (Create before and after, Upload before and after)
     const upBtn = $('[data-role="upbtn"]');
     if (upBtn) upBtn.style.display = state.photos && !state.searching ? "none" : "";
@@ -1006,8 +1006,19 @@ function createBank(host, { mode = "manage", canEdit = false, onPick = null, sta
     }
     const q = state.pq;
     // Staff can still search by patient name or ID; the results never show it
-    const list = state.pics.filter((p) => pfHit(p)
-      && (!q || `${p.patientName} ${p.pttId} ${p.treatment} ${p.area} ${p.concern}`.toLowerCase().includes(q)));
+    // Every word typed must be somewhere: treatments, areas, concerns, dates, or (for staff) the patient's name or ID
+    const words = q.split(/\s+/).filter(Boolean);
+    const month = (k) => {
+      const d = k ? new Date(`${k}T00:00:00`) : null;
+      return d && !isNaN(d) ? d.toLocaleDateString("en-AU", { day: "numeric", month: "long", year: "numeric" }) : "";
+    };
+    const list = state.pics.filter((p) => {
+      if (!pfHit(p)) return false;
+      if (!words.length) return true;
+      const hay = [p.patientName, p.pttId, p.treatment, p.area, p.concern, ...(p.treatments || []), ...(p.areas || []),
+        ...(p.concerns || []), photoWhen(p), month(p.apptDate), month(p.takenDate)].join(" ").toLowerCase();
+      return words.every((w) => hay.includes(w));
+    });
     if (!list.length) {
       return `<div class="ib-empty">${q || pfOn() ? "No photos match. Try fewer filters." : "No patient photos here yet. Add one: you'll be asked who it's for, the treatment and the date."}</div>`;
     }

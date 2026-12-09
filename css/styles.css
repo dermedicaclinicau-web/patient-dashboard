@@ -17869,5 +17869,9 @@ button.ph-tile:hover { border-color: #93c5fd; box-shadow: 0 4px 14px rgba(15, 23
   font-size: 20px; line-height: 1.2; color: #94a3b8; cursor: pointer; }
 .pp-info-x:hover { color: #0f172a; background: #f1f5f9; }
 
-/* Patient Photos page: no folder path, view buttons, search or New folder */
-.ib.is-showcase > .ib-bar { display: none; }
+/* Before/After Gallery: only the search box from the top bar */
+.ib.is-showcase .ib-crumbs,
+.ib.is-showcase .ib-views { display: none; }
+.ib.is-showcase > .ib-bar { justify-content: flex-start; }
+.ib.is-showcase .ib-actions { flex: 1; margin-left: 0; }
+.ib.is-showcase .ib-search { flex: 1 1 420px; max-width: 520px; }
