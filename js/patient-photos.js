@@ -573,6 +573,23 @@ export function openPhoto(p, { onChange = () => {}, showName = false, showcase =
   let links = null;     // services and categories linked to treatments (null: match words only)
   let infoErr = false;
   const back = [];      // photos opened from Before and after, to go back to
+  const PANEL_W = 520;  // Treatment info's width beside the photo
+  // Treatment info open: the window grows by the panel's width, so the photo stays the size it was
+  // (as far as the screen allows). Under 900px wide the panel goes under the photo instead.
+  function sizeShow() {
+    if (!showcase) return;
+    dlg.style.width = "";
+    dlg.style.maxWidth = "";
+    if (!info || window.innerWidth < 900) return;
+    dlg.classList.remove("has-info");
+    const base = dlg.getBoundingClientRect().width;
+    dlg.classList.add("has-info");
+    dlg.style.width = `${Math.round(Math.min(base + PANEL_W + 24, window.innerWidth - 24))}px`;
+    dlg.style.maxWidth = "none";
+  }
+  const onResize = () => sizeShow();
+  window.addEventListener("resize", onResize);
+  dlg.addEventListener("close", () => window.removeEventListener("resize", onResize));
   const NO_VIEW = { treatments: [], tabs: {}, reviewedBy: "", reviewedAt: "", any: false };
 
   function loadInfo() {
@@ -586,7 +603,8 @@ export function openPhoto(p, { onChange = () => {}, showName = false, showcase =
       .finally(() => { if (want === p && dlg.isConnected) drawInfo(); });
   }
 
-  // Other photos of the same treatment that the patients agreed can be shown: the same area and concern first
+  // Other photos of the same treatment and the same area that the patients agreed can be shown: the same concern first.
+  // A photo with no area: any photo of the same treatment.
   function relatedOf() {
     // The same treatment: the same name, or both photos belong to the same treatment in the library
     const mine = listOf(p.treatments, p.treatment).map(tlNorm);
@@ -596,10 +614,10 @@ export function openPhoto(p, { onChange = () => {}, showName = false, showcase =
     const overlap = (a, b) => a.some((v) => b.some((w) => tlNorm(v) === tlNorm(w)));
     const ar = listOf(p.areas, p.area);
     const co = listOf(p.concerns, p.concern);
-    return (related || []).filter((x) => x.id !== p.id && x.marketingOk && same(x)).map((x) => {
-      const a = overlap(listOf(x.areas, x.area), ar);
+    return (related || []).filter((x) => x.id !== p.id && x.marketingOk && same(x)
+      && (!ar.length || overlap(listOf(x.areas, x.area), ar))).map((x) => {
       const c = overlap(listOf(x.concerns, x.concern), co);
-      return { x, s: (a ? 2 : 0) + (c ? 1 : 0), why: a && c ? "Same area and concern" : a ? "Same area" : c ? "Same concern" : "Same treatment" };
+      return { x, s: c ? 1 : 0, why: ar.length ? (c ? "Same area and concern" : "Same area") : c ? "Same concern" : "Same treatment" };
     }).sort((m, n) => n.s - m.s || String(n.x.takenDate).localeCompare(String(m.x.takenDate))).slice(0, 12);
   }
 
@@ -622,12 +640,13 @@ export function openPhoto(p, { onChange = () => {}, showName = false, showcase =
     let body;
     if (tab === "ba") {
       const rel = relatedOf();
-      body = `<h4 class="pp-ti-q">Before and after: the same treatment</h4>${rel.length
+      const arTxt = listOf(p.areas, p.area).join(", ");
+      body = `<h4 class="pp-ti-q">Before and after: the same treatment${arTxt ? ` on the ${esc(arTxt)}` : ""}</h4>${rel.length
         ? `<div class="pp-ti-rel">${rel.map(({ x, why }) => `<button type="button" class="pp-ti-pair" data-rel="${esc(x.id)}" title="${esc(photoTitle(x))}">
             <span class="pp-ti-th${baClass(x.layout)}"><span class="pph-pic" data-ph-th="${esc(x.id)}">${CAM}</span>${shownBa(x) ? baTags(x.layout) : ""}</span>
             <b>${esc(photoTitle(x))}</b><small>${esc([why, resultText(x)].filter(Boolean).join(" · "))}</small></button>`).join("")}</div>
           <p class="pp-ti-small">Only photos the patients agreed can be shown. Names are never shown.</p>`
-        : '<p class="pp-ti-none">No other photos of this treatment that patients agreed can be shown.</p>'}`;
+        : `<p class="pp-ti-none">No other photos of this treatment${arTxt ? ` on the ${esc(arTxt)}` : ""} that patients agreed can be shown.</p>`}`;
     } else {
       const q = INFO_TABS.find(([k]) => k === tab);
       const cur = tabOf(tab);
@@ -666,6 +685,7 @@ export function openPhoto(p, { onChange = () => {}, showName = false, showcase =
         <div class="ib-prev-body" data-role="pic"><div class="skeleton" style="height:320px;width:100%;border-radius:10px"></div></div>
         <section class="pp-ti" data-role="info" aria-label="Treatment information"${info ? "" : " hidden"}></section>
       </div>`;
+    sizeShow();
     loadInfo();
     // The privacy copy when there is one
     (p.maskedPath ? photoMasked(p) : photoFull(p))
@@ -755,6 +775,7 @@ export function openPhoto(p, { onChange = () => {}, showName = false, showcase =
       b.classList.toggle("is-on", info);
       b.setAttribute("aria-expanded", String(info));
       drawInfo();
+      sizeShow();
       return;
     }
     if (b.dataset.act === "back") { const prev = back.pop(); if (prev) { p = prev; drawShow(); } return; }

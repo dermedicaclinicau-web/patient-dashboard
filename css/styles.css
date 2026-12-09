@@ -18124,3 +18124,19 @@ dialog.tl-dlg.is-wide { width: min(920px, calc(100vw - 32px)); }
 .tl-ms-field { max-height: 168px; overflow-y: auto; }
 .tl-ms-caret { top: 21px; }
 .tl-ms-none.is-full { color: #b54708; background: #fffaeb; border-radius: 7px; margin-bottom: 4px; }
+
+/* Before/After Gallery: Treatment info beside the photo, as tall as the photo; the photo keeps its size */
+dialog.pp-view.is-show.has-info .pp-show-body {
+  display: grid; grid-template-columns: minmax(0, 1fr) 520px; gap: 20px; align-items: stretch;
+}
+dialog.pp-view.is-show.has-info .pp-ti {
+  contain: size;            /* the photo sets the height; the panel fills it */
+  align-self: stretch; width: auto; max-width: none; height: auto; max-height: none;
+  display: flex; flex-direction: column; overflow: hidden;
+}
+dialog.pp-view.is-show.has-info .pp-ti-body { flex: 1 1 auto; min-height: 0; overflow-y: auto; }
+dialog.pp-view.is-show.has-info .pp-ti-foot { margin-top: auto; }
+@media (max-width: 899px) {
+  dialog.pp-view.is-show.has-info .pp-show-body { grid-template-columns: 1fr; }
+  dialog.pp-view.is-show.has-info .pp-ti { contain: none; overflow: visible; }
+}
