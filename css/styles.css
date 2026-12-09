@@ -17838,3 +17838,14 @@ button.ph-tile:hover { border-color: #93c5fd; box-shadow: 0 4px 14px rgba(15, 23
   border-radius: 50%; cursor: pointer; }
 .pp-tag button:hover { background: rgba(15, 95, 90, .12); }
 .pp-cons { display: flex; flex-wrap: wrap; gap: 6px; }
+
+/* Patient photo window: a clean view for showing patients (More details shows everything else) */
+.lh-dialog.pp-view.is-present { width: min(1200px, 96vw); max-width: 96vw; }
+.pp-view.is-present .ib-prev-acts > :not([data-act="more"]):not([data-act="close"]),
+.pp-view.is-present .pp-sw,
+.pp-view.is-present .pp-warn,
+.pp-view.is-present .pp-dl,
+.pp-view.is-present .pp-view-foot { display: none; }
+.pp-view.is-present .pp-view-body { display: block; }
+.pp-view.is-present .ib-prev-body { display: flex; justify-content: center; }
+.pp-view.is-present .ib-prev-body img { max-height: calc(100vh - 160px); }

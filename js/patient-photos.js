@@ -541,6 +541,9 @@ export function photoDetailsDialog({ file = null, photo = null, last = null, cou
 // pressed, so photos can be shown to other patients.
 export function openPhoto(p, { onChange = () => {}, showName = false } = {}) {
   let named = showName;
+  // The buttons and details show straight away on the patient's own page. Elsewhere it opens as a clean view
+  // for showing patients, with everything else behind More details.
+  let more = showName;
   const dlg = document.createElement("dialog");
   dlg.className = "lh-dialog ib-preview pp-view";
   const stamp = (t) => (t ? new Date(t).toLocaleString("en-AU", { day: "numeric", month: "short", year: "numeric", hour: "numeric", minute: "2-digit" }) : "");
@@ -550,6 +553,7 @@ export function openPhoto(p, { onChange = () => {}, showName = false } = {}) {
     const hid = !!p.maskedPath;
     const masked = hid && !orig;
     const t = ++tok;
+    dlg.classList.toggle("is-present", !more);
     dlg.innerHTML = `
       <div class="ib-prev-head"><strong>${esc(photoTitle(p))}</strong>
         <div class="ib-prev-acts">
@@ -557,6 +561,7 @@ export function openPhoto(p, { onChange = () => {}, showName = false } = {}) {
           <button type="button" class="lh-btn" data-act="edit">Edit details</button>
           <button type="button" class="lh-btn" data-act="mask">${hid ? "Edit privacy copy" : "Hide identifying features"}</button>
           ${hid ? '<button type="button" class="lh-btn" data-act="download">Download privacy copy</button>' : ""}
+          <button type="button" class="lh-btn" data-act="more" aria-expanded="${more}">${more ? "Hide details" : "More details"}</button>
           <button type="button" class="lh-btn is-quiet" data-act="close">Close</button>
         </div></div>
       ${p.marketingOk && !hid ? `<p class="pp-warn">${SHIELD}<span>Agreed for marketing, but the eyes and other identifying features
@@ -605,6 +610,13 @@ export function openPhoto(p, { onChange = () => {}, showName = false } = {}) {
     const b = e.target.closest("[data-act]");
     if (!b) return;
     if (b.dataset.act === "close") { dlg.close(); return; }
+    if (b.dataset.act === "more") {   // no redraw, so the photo doesn't reload
+      more = !more;
+      dlg.classList.toggle("is-present", !more);
+      b.textContent = more ? "Hide details" : "More details";
+      b.setAttribute("aria-expanded", String(more));
+      return;
+    }
     if (b.dataset.act === "who") { named = !named; draw(); return; }
     if (b.dataset.act === "mask") {
       if (await openMaskEditor(p)) { orig = false; if (dlg.isConnected) draw(); onChange(); }
