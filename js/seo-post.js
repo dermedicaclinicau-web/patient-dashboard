@@ -1475,7 +1475,7 @@ export async function openPostEditor(opts = {}) {
       let ok = false;
       try {
         if (await ensureCopy()) reload = true;
-        const r = await api("designSave", { id: did, ops });
+        const r = await api("designSave", { id: did, ops, page: st.id });
         if (r.changed) {
           D.changed = true;
           if (liveMode && item.pending) item.pending.changed = true;

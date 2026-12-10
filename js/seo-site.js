@@ -202,6 +202,38 @@ function rankCell(it) {
       ? `<small class="ws-rk-q" title="The search it's seen for most: “${esc(r.q)}”, average position ${r.qp}">“${esc(cut(r.q, 30))}” #${posTxt(r.qp)}</small>` : ""}`;
 }
 
+/* ---------- Who changed each page last, and when (so two people don't work on the same page) ---------- */
+let edits = null;   // Map: page id → { at, by, what, src: "p" from the portal · "w" in WordPress or Elementor }
+async function loadEdits() {
+  try { const r = await api("edits"); edits = new Map(Object.entries(r.edits || {})); }
+  catch (e) { console.warn("Who changed what not read:", e); edits = new Map(); }
+}
+// The newest of the portal's record and the page's own last save (WordPress saves reach the record each night)
+function lastEdit(it) {
+  const r = edits ? edits.get(String(it.id)) || null : null;
+  const wp = Date.parse(String(it.modified || "").replace(" ", "T")) || 0;
+  if (wp && (!r || wp > r.at + 120000)) return { at: wp, by: it.editedBy || "", what: r ? (it.elementor ? "In Elementor" : "In WordPress") : "", src: "w" };
+  return r;
+}
+const whenTxt = (ms) => {
+  const d = new Date(ms), now = new Date(), mins = Math.round((now - d) / 60000);
+  if (mins < 1) return "Just now";
+  if (mins < 60) return `${mins} min ago`;
+  const day = (x) => new Date(x.getFullYear(), x.getMonth(), x.getDate()).getTime();
+  const diff = Math.round((day(now) - day(d)) / 864e5);
+  const time = d.toLocaleTimeString("en-AU", { hour: "numeric", minute: "2-digit" });
+  if (diff === 0) return `Today, ${time}`;
+  if (diff === 1) return `Yesterday, ${time}`;
+  return d.toLocaleDateString("en-AU", diff > 300 ? { day: "numeric", month: "short", year: "numeric" } : { day: "numeric", month: "short" });
+};
+function editedCell(it) {
+  const e = lastEdit(it);
+  if (!e) return '<span class="muted">—</span>';
+  const who = [e.by, e.what].filter(Boolean).join(" · ");
+  return `<span class="ws-ed${Date.now() - e.at < 864e5 ? " is-fresh" : ""}" title="${esc(new Date(e.at).toLocaleString("en-AU"))}">${esc(whenTxt(e.at))}</span>${
+    who ? `<small class="ws-ed-by" title="${esc(who)}">${esc(cut(who, 40))}</small>` : ""}`;
+}
+
 /* ---------- Sorting and column filters ---------- */
 let keep = null;   // sort and filters, kept while you move between SEO tabs
 const DEF = { type: "", status: "publish", rank: "", use: "", title: "", desc: "", focus: "", edited: "" };
@@ -220,7 +252,7 @@ const COLS = [
   { key: "focus", label: "Focus keyphrase", f: "focus", dir: 1, sm: true, get: (it) => (aio(it).focus || "").toLowerCase() || null },
   { key: "use", label: "In the portal", f: "use", dir: 1, sm: true,
     get: (it) => { const u = usesOf(it); const i = u ? USE_ORDER.findIndex((k) => u[k].length) : -1; return i < 0 ? null : i; } },
-  { key: "edited", label: "Edited", f: "edited", dir: -1, sm: true, get: (it) => Date.parse(it.modified || "") || null },
+  { key: "edited", label: "Last changed", f: "edited", dir: -1, sm: true, get: (it) => { const e = lastEdit(it); return e ? e.at : null; } },
 ];
 
 // all: the option that means "no filter"
@@ -238,9 +270,13 @@ const FILTERS = {
     test: (it, v) => (v === "set" ? !!aio(it).focus : !aio(it).focus) },
   use: { all: "", opts: [["", "Used or not"], ["any", "Used in the portal"], ["none", "Not used in the portal"],
     ...USE_ORDER.map((k) => [k, USE_KINDS[k].label])], test: (it, v) => usedFor(it, v) },
-  edited: { all: "", opts: [["", "Any time"], ["7", "In the last 7 days"], ["30", "In the last 30 days"],
+  edited: { all: "", opts: [["", "Any time"], ["1", "In the last 24 hours"], ["7", "In the last 7 days"], ["30", "In the last 30 days"],
     ["90", "In the last 3 months"], ["old", "More than a year ago"]],
-    test: (it, v) => (v === "old" ? daysAgo(it.modified) > 365 : daysAgo(it.modified) <= +v) },
+    test: (it, v) => {
+      const e = lastEdit(it);
+      const d = e ? (Date.now() - e.at) / 864e5 : Infinity;
+      return v === "old" ? d > 365 : d <= +v;
+    } },
 };
 const filterLabel = (fk, v) => (FILTERS[fk].opts.find((o) => o[0] === v) || [])[1] || "";
 
@@ -298,7 +334,7 @@ export async function mountSeoSite(container, { param = "" } = {}) {
   // skip: leave one column's filter out (for the counts in that column's menu)
   const pool = (skip = "") => cache.items.filter((it) =>
     Object.keys(FILTERS).every((k) => k === skip || st[k] === FILTERS[k].all || FILTERS[k].test(it, st[k]))
-    && (!st.q || `${it.title} ${it.path} ${seoTitle(it)} ${aio(it).focus || ""} ${useText(it)}`.toLowerCase().includes(st.q)));
+    && (!st.q || `${it.title} ${it.path} ${seoTitle(it)} ${aio(it).focus || ""} ${useText(it)} ${(lastEdit(it) || {}).by || ""}`.toLowerCase().includes(st.q)));
 
   const narrowed = () => !!(st.q || st.chk || Object.keys(DEF).some((k) => st[k] !== DEF[k]));
 
@@ -407,7 +443,7 @@ export async function mountSeoSite(container, { param = "" } = {}) {
       <td>${lenTag((a.description || "").length, LIM.desc)}</td>
       <td class="ws-hide-sm">${a.focus ? esc(a.focus) : '<span class="muted">None</span>'}</td>
       <td class="ws-hide-sm ws-usecell">${!uses ? '<span class="muted">Checking…</span>' : useBadges(it) || '<span class="muted">—</span>'}</td>
-      <td class="ws-hide-sm">${esc(niceDate(it.modified))}</td></tr>`;
+      <td class="ws-hide-sm">${editedCell(it)}</td></tr>`;
   };
   // Where the pages in view stand in Google (the Google filter itself left out, so the numbers don't change when you click one)
   const rankSumHtml = () => {
@@ -464,6 +500,9 @@ export async function mountSeoSite(container, { param = "" } = {}) {
   // Where each page stands in Google: read in the background, then the column fills in
   const startRanks = (fresh) => { loadRanks(fresh).finally(() => { if (root.isConnected) drawBody(); }); };
   if (!ranks) startRanks(false);
+  // Who changed what: read each time the tab opens, because it changes as the team works
+  const startEdits = () => { loadEdits().finally(() => { if (root.isConnected) drawBody(); }); };
+  startEdits();
 
   const byId = (id) => cache.items.find((x) => String(x.id) === String(id));
   const openId = (id, opts) => { const it = byId(id); if (it) openEditor(it, opts); };
@@ -472,6 +511,7 @@ export async function mountSeoSite(container, { param = "" } = {}) {
     const i = cache.items.findIndex((x) => x.id === item.id);
     if (i >= 0) cache.items[i] = { ...cache.items[i], ...item }; else cache.items.unshift(item);
     if (root.isConnected) drawBody();
+    startEdits();
   };
   // Edit content: Elementor pages and posts open on the page itself, everything else in the editor
   const editContent = (it) => openPostEditor({ id: it.id, design: !!it.elementor, onSaved: upsert,
@@ -503,7 +543,11 @@ export async function mountSeoSite(container, { param = "" } = {}) {
     const el = document.createElement("div");
     el.className = "ws-pop ws-rmenu";
     el.setAttribute("role", "menu");
-    el.innerHTML = `<p class="ws-pop-h">${esc(cut(it.title || "(no title)", 46))}</p>${[
+    const le = lastEdit(it);
+    const soon = le && Date.now() - le.at < 2 * 3600e3;   // in the last 2 hours: someone may still be working on it
+    el.innerHTML = `<p class="ws-pop-h">${esc(cut(it.title || "(no title)", 46))}</p>${le && le.by
+      ? `<p class="ws-pop-last${soon ? " is-soon" : ""}">${soon ? "⚠ " : ""}Changed ${esc(whenTxt(le.at).replace(/^(Today|Yesterday|Just now)/, (m) => m.toLowerCase()))} by ${
+        esc(le.by)}${le.what ? ` · ${esc(cut(le.what, 40))}` : ""}${soon ? ". If that wasn't you, check with them before you start." : ""}</p>` : ""}${[
       edit ? item("button", 'type="button" data-rm="edit"', "✎", "Edit content",
         it.pending ? "Changes waiting to publish" : it.elementor ? "Change the words and photos on the page itself" : "Open it in the editor") : "",
       item("button", 'type="button" data-rm="seo"', "G", "SEO title and description", "How it shows in Google"),
@@ -580,7 +624,7 @@ export async function mountSeoSite(container, { param = "" } = {}) {
     if (a.dataset.act === "refresh") {
       a.disabled = true;
       a.textContent = "Reading the website…";
-      try { await load(true); uses = null; startUses(); ranks = null; startRanks(true); drawBody(); showToast("Up to date"); }
+      try { await load(true); uses = null; startUses(); ranks = null; startRanks(true); startEdits(); drawBody(); showToast("Up to date"); }
       catch (err) { showToast(errText(err)); }
       finally { a.disabled = false; a.textContent = "Refresh"; }
     }
@@ -788,6 +832,7 @@ export async function mountSeoSite(container, { param = "" } = {}) {
         if (i >= 0 && r.item) cache.items[i] = r.item;
         dlg.close();
         drawBody();
+        startEdits();
         if (r.redirect && !r.redirect.ok) showToast(`Saved, but the redirect wasn't made: ${r.redirect.why}`);
         else showToast(isPub ? "Saved. It's live on the website now." : "Saved");
       } catch (ex) {

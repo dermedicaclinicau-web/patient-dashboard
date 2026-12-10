@@ -18240,3 +18240,10 @@ a.ws-pop-o { text-decoration: none; }
 .ws-rs:hover { border-color: #14b8a6; }
 .ws-rs.is-on { border-color: #0f766e; background: #0f766e; color: #fff; }
 .ws-rs.is-on b { color: #fff; }
+
+/* SEO → Website: who changed each page last */
+.ws-ed { white-space: nowrap; }
+.ws-ed.is-fresh { font-weight: 600; color: #0f766e; }
+.ws-table td .ws-ed-by { display: block; max-width: 170px; margin-top: 2px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11.5px; color: #64748b; }
+.ws-pop-last { margin: -2px 8px 6px; font-size: 11.5px; line-height: 1.4; color: #64748b; }
+.ws-pop-last.is-soon { padding: 6px 8px; border-radius: 8px; background: #fffbeb; color: #92400e; }

@@ -264,6 +264,12 @@ function dpc_out($p, $full = false) {
     'editUrl' => admin_url('post.php?post=' . $id . '&action=edit'),
   ];
   if ($o['elementor']) $o['elementorUrl'] = admin_url('post.php?post=' . $id . '&action=elementor');
+  // Who saved it last in WordPress (blank for the portal's own users: the portal records the staff member's name)
+  static $portal = null;
+  if ($portal === null) $portal = dpc_portal_users();
+  $eu = (int) get_post_meta($id, '_edit_last', true);
+  $eud = $eu && !isset($portal[$eu]) ? get_userdata($eu) : null;
+  $o['editedBy'] = $eud ? $eud->display_name : '';
   // Changes made on the page in the portal, waiting on a copy to be published
   if ($o['elementor'] && $p->post_status !== 'draft') { $c = dpc_draft_of($id); $o['pending'] = $c ? dpc_draft_info($id, $c) : null; }
   if ($full) {
