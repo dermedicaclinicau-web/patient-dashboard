@@ -135,7 +135,9 @@ async function loadUses() {
 const usesOf = (it) => (uses ? uses.get(normPath(it.path)) || null : null);
 const usedFor = (it, k) => {
   const u = usesOf(it);
-  return !!u && (k === "any" ? USE_ORDER.some((x) => u[x].length) : !!(u[k] && u[k].length));
+  const any = !!u && USE_ORDER.some((x) => u[x].length);
+  if (k === "none") return !any;
+  return !!u && (k === "any" ? any : !!(u[k] && u[k].length));
 };
 const useText = (it) => {
   const u = usesOf(it);
@@ -152,6 +154,45 @@ const useLine = (it) => {
   return parts.length ? `<p class="ws-uses">Used in the portal: ${parts.join(" · ")}</p>` : "";
 };
 
+/* ---------- Sorting and column filters ---------- */
+let keep = null;   // sort and filters, kept while you move between SEO tabs
+const DEF = { type: "", status: "publish", use: "", title: "", desc: "", focus: "", edited: "" };
+const titleBand = (it) => { const n = seoTitle(it).length; return n > LIM.title[1] ? "long" : n < LIM.title[0] ? "short" : "good"; };
+const descBand = (it) => { const n = (aio(it).description || "").length; return !n ? "none" : n > LIM.desc[1] ? "long" : n < LIM.desc[0] ? "short" : "good"; };
+const daysAgo = (s) => { const t = Date.parse(s || ""); return isNaN(t) ? Infinity : (Date.now() - t) / 864e5; };
+const FUNNEL = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 5h18l-7 8.5V19l-4 2v-7.5z"/></svg>';
+
+// dir: which way the first click sorts (1 = A to Z / smallest first, -1 = largest or newest first)
+const COLS = [
+  { key: "page", label: "Page", f: "type", dir: 1, get: (it) => (it.title || "").toLowerCase() || null },
+  { key: "status", label: "Status", f: "status", dir: 1, get: (it) => STATUS[it.status] || it.status },
+  { key: "google", label: "How it shows in Google", f: "title", dir: -1, get: (it) => seoTitle(it).length },
+  { key: "desc", label: "Description", f: "desc", dir: 1, get: (it) => (aio(it).description || "").length },
+  { key: "focus", label: "Focus keyphrase", f: "focus", dir: 1, sm: true, get: (it) => (aio(it).focus || "").toLowerCase() || null },
+  { key: "use", label: "In the portal", f: "use", dir: 1, sm: true,
+    get: (it) => { const u = usesOf(it); const i = u ? USE_ORDER.findIndex((k) => u[k].length) : -1; return i < 0 ? null : i; } },
+  { key: "edited", label: "Edited", f: "edited", dir: -1, sm: true, get: (it) => Date.parse(it.modified || "") || null },
+];
+
+// all: the option that means "no filter"
+const FILTERS = {
+  type: { all: "", opts: [["", "Pages and blog posts"], ["page", "Pages"], ["post", "Blog posts"]], test: (it, v) => it.type === v },
+  status: { all: "all", opts: STATUSES, test: (it, v) => it.status === v },
+  title: { all: "", opts: [["", "Any length"], ["good", "Good length (30 to 60)"], ["long", "Too long (over 60)"],
+    ["short", "Short (under 30)"], ["default", "Uses the default title"]],
+    test: (it, v) => (v === "default" ? !aio(it).title : titleBand(it) === v) },
+  desc: { all: "", opts: [["", "Any"], ["none", "No description"], ["short", "Short (under 120)"],
+    ["good", "Good length (120 to 160)"], ["long", "Too long (over 160)"]], test: (it, v) => descBand(it) === v },
+  focus: { all: "", opts: [["", "Any"], ["set", "Has a focus keyphrase"], ["none", "No focus keyphrase"]],
+    test: (it, v) => (v === "set" ? !!aio(it).focus : !aio(it).focus) },
+  use: { all: "", opts: [["", "Used or not"], ["any", "Used in the portal"], ["none", "Not used in the portal"],
+    ...USE_ORDER.map((k) => [k, USE_KINDS[k].label])], test: (it, v) => usedFor(it, v) },
+  edited: { all: "", opts: [["", "Any time"], ["7", "In the last 7 days"], ["30", "In the last 30 days"],
+    ["90", "In the last 3 months"], ["old", "More than a year ago"]],
+    test: (it, v) => (v === "old" ? daysAgo(it.modified) > 365 : daysAgo(it.modified) <= +v) },
+};
+const filterLabel = (fk, v) => (FILTERS[fk].opts.find((o) => o[0] === v) || [])[1] || "";
+
 /* ===================== The list ===================== */
 
 export async function mountSeoSite(container, { param = "" } = {}) {
@@ -160,7 +201,7 @@ export async function mountSeoSite(container, { param = "" } = {}) {
   container.replaceChildren(root);
   const edit = can("seo.pages");
   const pub = can("seo.publish");
-  const st = { type: "", status: "publish", use: "", q: "", chk: "", n: PAGE };
+  const st = { ...DEF, q: "", chk: "", sort: { key: "", dir: 1 }, ...(keep || {}), n: PAGE };
 
   if (!info) api("info").then((r) => { info = r; }).catch(() => { info = {}; });
   root.innerHTML = '<div class="skeleton" style="height:320px;border-radius:14px"></div>';
@@ -194,18 +235,132 @@ export async function mountSeoSite(container, { param = "" } = {}) {
       <select class="fe-input" data-role="use" aria-label="Used in the portal">
         <option value="">Used in the portal or not</option>
         <option value="any">Used in the portal</option>
+        <option value="none">Not used in the portal</option>
         ${USE_ORDER.map((k) => `<option value="${k}">${esc(USE_KINDS[k].label)}</option>`).join("")}</select>
     </div>
     <div class="ws-chips" data-role="chips" role="group" aria-label="Show"></div>
     <div data-role="body"></div>`;
   const $ = (r) => root.querySelector(`[data-role="${r}"]`);
+  $("q").value = st.q;
 
-  const pool = () => cache.items.filter((it) => (!st.type || it.type === st.type)
-    && (st.status === "all" || it.status === st.status)
-    && (!st.use || usedFor(it, st.use))
+  // skip: leave one column's filter out (for the counts in that column's menu)
+  const pool = (skip = "") => cache.items.filter((it) =>
+    Object.keys(FILTERS).every((k) => k === skip || st[k] === FILTERS[k].all || FILTERS[k].test(it, st[k]))
     && (!st.q || `${it.title} ${it.path} ${seoTitle(it)} ${aio(it).focus || ""} ${useText(it)}`.toLowerCase().includes(st.q)));
 
+  const narrowed = () => !!(st.q || st.chk || Object.keys(DEF).some((k) => st[k] !== DEF[k]));
+
+  function sortRows(rows) {
+    const c = COLS.find((x) => x.key === st.sort.key);
+    if (!c) return rows;
+    const d = st.sort.dir;
+    return rows.map((it, i) => ({ it, i, v: c.get(it) })).sort((A, B) => {
+      if (A.v == null && B.v == null) return A.i - B.i;
+      if (A.v == null) return 1;   // empty always last
+      if (B.v == null) return -1;
+      const r = typeof A.v === "string" ? A.v.localeCompare(B.v) : A.v - B.v;
+      return r * d || A.i - B.i;
+    }).map((x) => x.it);
+  }
+
+  /* ----- A column's filter menu ----- */
+  let pop = null;
+  const onOut = (e) => {
+    if (pop && !pop.el.contains(e.target) && !(e.target.closest && e.target.closest(`[data-colf="${pop.key}"]`))) closePop();
+  };
+  const onScroll = (e) => { if (pop && !(e.target instanceof Node && pop.el.contains(e.target))) closePop(); };
+  function closePop() {
+    if (!pop) return;
+    const b = root.querySelector(`[data-colf="${pop.key}"]`);
+    if (b) b.setAttribute("aria-expanded", "false");
+    pop.el.remove();
+    pop = null;
+    document.removeEventListener("pointerdown", onOut, true);
+    window.removeEventListener("scroll", onScroll, true);
+    window.removeEventListener("resize", closePop);
+    window.removeEventListener("hashchange", closePop);
+  }
+  function openPop(btn, fk) {
+    const same = pop && pop.key === fk;
+    closePop();
+    if (same) return;
+    const F = FILTERS[fk];
+    const base = pool(fk).filter((it) => !st.chk || hasCheck(it, st.chk));
+    const el = document.createElement("div");
+    el.className = "ws-pop";
+    el.setAttribute("role", "menu");
+    el.innerHTML = `<p class="ws-pop-h">${esc(COLS.find((c) => c.f === fk).label)}</p>` + F.opts.map(([v, l]) => {
+      const n = fk === "use" && !uses && v ? "…" : v === F.all ? base.length : base.filter((it) => F.test(it, v)).length;
+      const on = st[fk] === v;
+      return `<button type="button" role="menuitemradio" aria-checked="${on}" class="ws-pop-o${on ? " is-on" : ""}${n === 0 && !on ? " is-zero" : ""}" data-v="${esc(v)}">
+        <span class="ws-pop-tick" aria-hidden="true">${on ? "✓" : ""}</span><span>${esc(l)}</span><em>${n}</em></button>`;
+    }).join("");
+    document.body.appendChild(el);
+    const r = btn.getBoundingClientRect();
+    el.style.top = `${Math.max(8, Math.min(r.bottom + 6, innerHeight - el.offsetHeight - 8))}px`;
+    el.style.left = `${Math.max(8, Math.min(r.left - 12, innerWidth - el.offsetWidth - 8))}px`;
+    btn.setAttribute("aria-expanded", "true");
+    pop = { el, key: fk };
+    el.addEventListener("click", (e) => {
+      const o = e.target.closest("[data-v]");
+      if (!o) return;
+      st[fk] = o.dataset.v;
+      st.n = PAGE;
+      closePop();
+      drawBody();
+      const b = root.querySelector(`[data-colf="${fk}"]`);
+      if (b) b.focus();
+    });
+    el.addEventListener("keydown", (e) => {
+      const items = [...el.querySelectorAll("button")];
+      const i = items.indexOf(document.activeElement);
+      if (e.key === "Escape") {
+        e.preventDefault();
+        closePop();
+        const b = root.querySelector(`[data-colf="${fk}"]`);
+        if (b) b.focus();
+      } else if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+        e.preventDefault();
+        items[(i + (e.key === "ArrowDown" ? 1 : -1) + items.length) % items.length].focus();
+      }
+    });
+    document.addEventListener("pointerdown", onOut, true);
+    window.addEventListener("scroll", onScroll, true);
+    window.addEventListener("resize", closePop);
+    window.addEventListener("hashchange", closePop);
+    (el.querySelector(".is-on") || el.querySelector("button")).focus();
+  }
+
+  const thHtml = (c) => {
+    const on = st.sort.key === c.key;
+    const act = c.f && st[c.f] !== FILTERS[c.f].all;
+    const lbl = c.label.toLowerCase();
+    return `<th class="ws-th${c.sm ? " ws-hide-sm" : ""}${on ? " is-sorted" : ""}" aria-sort="${on ? (st.sort.dir > 0 ? "ascending" : "descending") : "none"}"><span class="ws-th-in">
+      <button type="button" class="ws-th-sort" data-sort="${c.key}" title="Sort by ${esc(lbl)}">${esc(c.label)}<span class="ws-th-ar" aria-hidden="true">${on ? (st.sort.dir > 0 ? "▲" : "▼") : "↕"}</span></button>
+      ${c.f ? `<button type="button" class="ws-th-f${act ? " is-on" : ""}" data-colf="${c.f}" aria-haspopup="menu" aria-expanded="false"
+        aria-label="Filter by ${esc(lbl)}" title="${esc(act ? `Showing: ${filterLabel(c.f, st[c.f])}` : `Filter by ${lbl}`)}">${FUNNEL}</button>` : ""}</span></th>`;
+  };
+
+  const rowHtml = (it) => {
+    const a = aio(it);
+    const t = seoTitle(it);
+    const fx = edit ? fixOf(it) : "";
+    return `<tr data-id="${it.id}" tabindex="0">
+      <td><strong>${esc(it.title || "(no title)")}</strong><small>${esc(it.path)}</small>
+        ${it.type === "post" ? '<span class="ws-badge">Blog post</span>' : ""}${it.elementor ? '<span class="ws-badge is-el">Elementor</span>' : ""}<span class="ws-use-sm">${useBadges(it)}</span>
+        ${checksOf(it).filter((c) => c[2] !== "info").map((c) => `<span class="ws-badge is-${c[2]}">${esc(c[1])}</span>`).join("")}</td>
+      <td><span class="ws-pill is-${esc(it.status)}">${esc(STATUS[it.status] || it.status)}</span></td>
+      <td class="ws-st">${lenTag(t.length, LIM.title)} ${esc(cut(t, 70))}${a.title ? "" : '<small>Default title</small>'}</td>
+      <td>${lenTag((a.description || "").length, LIM.desc)}</td>
+      <td class="ws-hide-sm">${a.focus ? esc(a.focus) : '<span class="muted">None</span>'}</td>
+      <td class="ws-hide-sm ws-usecell">${!uses ? '<span class="muted">Checking…</span>' : useBadges(it) || '<span class="muted">—</span>'}</td>
+      <td class="ws-hide-sm">${esc(niceDate(it.modified))}</td>
+      ${edit ? `<td>${fx ? `<button type="button" class="lh-btn ws-fix" data-fix="${it.id}" data-what="${fx}">✨ Fix it</button>` : ""}</td>` : ""}</tr>`;
+  };
+
   function drawBody() {
+    keep = { ...st, sort: { ...st.sort } };
+    ["type", "status", "use"].forEach((k) => { const s = $(k); if (s && s.value !== st[k]) s.value = st[k]; });
     $("at").textContent = `Read ${new Date(cache.at).toLocaleTimeString("en-AU", { hour: "numeric", minute: "2-digit" })}`;
     if (st.use && !uses) {
       $("chips").innerHTML = "";
@@ -213,35 +368,21 @@ export async function mountSeoSite(container, { param = "" } = {}) {
       return;
     }
     const list = pool();
+    const nar = narrowed();
     $("chips").innerHTML = CHECKS.map(([k, l]) => {
       const n = k ? list.filter((it) => hasCheck(it, k)).length : list.length;
       const on = st.chk === k;
       return `<button type="button" class="ws-chip${on ? " is-on" : ""}${!n && !on && k ? " is-zero" : ""}" data-chk="${k}" aria-pressed="${on}">${esc(l)}<em>${n}</em></button>`;
-    }).join("");
-    const rows = list.filter((it) => !st.chk || hasCheck(it, st.chk));
-    if (!rows.length) { $("body").innerHTML = '<p class="ws-empty">Nothing matches.</p>'; return; }
-    $("body").innerHTML = `<div class="ws-wrap"><table class="ws-table"><thead><tr>
-        <th>Page</th><th>Status</th><th>How it shows in Google</th><th>Description</th><th class="ws-hide-sm">Focus keyphrase</th><th class="ws-hide-sm">In the portal</th><th class="ws-hide-sm">Edited</th>${edit ? "<th></th>" : ""}
-      </tr></thead><tbody>${rows.slice(0, st.n).map((it) => {
-        const a = aio(it);
-        const t = seoTitle(it);
-        const fx = edit ? fixOf(it) : "";
-        return `<tr data-id="${it.id}" tabindex="0">
-          <td><strong>${esc(it.title || "(no title)")}</strong><small>${esc(it.path)}</small>
-            ${it.type === "post" ? '<span class="ws-badge">Blog post</span>' : ""}${it.elementor ? '<span class="ws-badge is-el">Elementor</span>' : ""}<span class="ws-use-sm">${useBadges(it)}</span>
-            ${checksOf(it).filter((c) => c[2] !== "info").map((c) => `<span class="ws-badge is-${c[2]}">${esc(c[1])}</span>`).join("")}</td>
-          <td><span class="ws-pill is-${esc(it.status)}">${esc(STATUS[it.status] || it.status)}</span></td>
-          <td class="ws-st">${lenTag(t.length, LIM.title)} ${esc(cut(t, 70))}${a.title ? "" : '<small>Default title</small>'}</td>
-          <td>${lenTag((a.description || "").length, LIM.desc)}</td>
-          <td class="ws-hide-sm">${a.focus ? esc(a.focus) : '<span class="muted">None</span>'}</td>
-          <td class="ws-hide-sm ws-usecell">${!uses ? '<span class="muted">Checking…</span>'
-            : useBadges(it) || '<span class="muted">—</span>'}</td>
-          <td class="ws-hide-sm">${esc(niceDate(it.modified))}</td>
-          ${edit ? `<td>${fx ? `<button type="button" class="lh-btn ws-fix" data-fix="${it.id}" data-what="${fx}">✨ Fix it</button>` : ""}</td>` : ""}</tr>`;
-      }).join("")}</tbody></table></div>
+    }).join("") + (nar ? '<button type="button" class="ws-chip is-clear" data-act="clearf">Clear filters</button>' : "");
+    const rows = sortRows(list.filter((it) => !st.chk || hasCheck(it, st.chk)));
+    const span = COLS.length + (edit ? 1 : 0);
+    $("body").innerHTML = `<div class="ws-wrap"><table class="ws-table"><thead><tr>${COLS.map(thHtml).join("")}${edit ? "<th></th>" : ""}</tr></thead>
+      <tbody>${rows.length ? rows.slice(0, st.n).map(rowHtml).join("")
+        : `<tr class="ws-none"><td colspan="${span}"><p class="ws-empty">Nothing matches.${nar
+          ? ' <button type="button" class="lh-btn is-quiet" data-act="clearf">Clear filters</button>' : ""}</p></td></tr>`}</tbody></table></div>
       ${rows.length > st.n ? `<button type="button" class="lh-btn is-quiet ws-more" data-act="more">Show ${Math.min(PAGE, rows.length - st.n)} more of ${rows.length - st.n}</button>` : ""}`;
   }
-  drawBody();
+    drawBody();
   // Which pages the portal links to: read in the background, then the tags appear
   const startUses = () => {
     loadUses().then((m) => { uses = m; })
@@ -278,6 +419,19 @@ export async function mountSeoSite(container, { param = "" } = {}) {
     if (tr && e.target === tr && (e.key === "Enter" || e.key === " ")) { e.preventDefault(); openRow(tr.dataset.id); }
   });
   root.addEventListener("click", async (e) => {
+    const so = e.target.closest("[data-sort]");
+    if (so) {
+      const c = COLS.find((x) => x.key === so.dataset.sort);
+      if (st.sort.key !== c.key) st.sort = { key: c.key, dir: c.dir };
+      else if (st.sort.dir === c.dir) st.sort.dir = -c.dir;
+      else st.sort = { key: "", dir: 1 };   // third click: back to WordPress's order
+      drawBody();
+      const b = root.querySelector(`[data-sort="${c.key}"]`);
+      if (b) b.focus();
+      return;
+    }
+    const cf = e.target.closest("[data-colf]");
+    if (cf) { openPop(cf, cf.dataset.colf); return; }
     const fx = e.target.closest("[data-fix]");
     if (fx) { openId(fx.dataset.fix, { fix: fx.dataset.what || "both" }); return; }
     const ch = e.target.closest("[data-chk]");
@@ -287,6 +441,7 @@ export async function mountSeoSite(container, { param = "" } = {}) {
     const a = e.target.closest("[data-act]");
     if (!a) return;
     if (a.dataset.act === "more") { st.n += PAGE; drawBody(); }
+    if (a.dataset.act === "clearf") { Object.assign(st, DEF, { q: "", chk: "", n: PAGE }); $("q").value = ""; drawBody(); return; }
     if (a.dataset.act === "newpost") location.hash = "#/seo/write";
     if (a.dataset.act === "refresh") {
       a.disabled = true;
