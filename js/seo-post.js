@@ -1111,6 +1111,7 @@ export async function openPostEditor(opts = {}) {
   async function locate(x) {
     const text = locOf(x);
     if (!text || !st.dv || !st.dv.cmd) return;
+    if (st.dv.show) st.dv.show();
     const r = await st.dv.cmd({ type: "find", text });
     if (!r.ok) showToast(PAGE_WHY[r.why] || "Couldn't find that on the page.");
   }
@@ -1122,6 +1123,7 @@ export async function openPostEditor(opts = {}) {
       x.done = "applied"; changed(); drawChecks(); return true;
     }
     if (!dv || !dv.cmd) { if (!quiet) showToast(PAGE_WHY.loading); return false; }
+    if (dv.show && !quiet) dv.show();
     if (btn) { btn.disabled = true; btn.textContent = "Applying…"; }
     const r = a.kind === "insert" ? { ok: await dv.queue([{ op: "insert", value: a.html, at: -1 }], true) }
       : await dv.cmd(a.kind === "link" ? { type: "link", find: a.find, href: a.href } : { type: "replace", find: a.find, text: a.text });
@@ -1400,13 +1402,25 @@ export async function openPostEditor(opts = {}) {
       <p class="np-pv-note">Click any words to change them, or a photo to replace it. Hover a section for ↑ ↓, hide and remove, and use + to add a section. Each change saves straight away.</p>`;
     if (inline) { $("lock").hidden = true; $("wrap").style.display = "none"; $("wrap").after(m); }
     else ov.appendChild(m);
-    st.dv = { full: () => { if (inline) { m.classList.add("is-full"); syncFull(); } } };
+    st.dv = { full: () => { if (inline) { m.classList.add("is-full"); syncFull(); } },
+      // Brings the page into view first (on narrow screens it sits above the check, not beside it)
+      show: () => { const r = m.getBoundingClientRect(); if (r.top < 0 || r.bottom > innerHeight + 40) m.scrollIntoView({ behavior: "smooth", block: "start" }); } };
+    // Inside the editor, the page stays in view under the top bar while the right-hand side scrolls
+    const pin = () => {
+      if (!inline) return;
+      const bar = ov.querySelector(".ws-pe-bar");
+      const t = (bar ? bar.offsetHeight : 64) + 8;
+      m.style.top = `${t}px`;
+      m.style.height = `calc(100vh - ${t + 16}px)`;
+    };
+    pin();
     const stage = m.querySelector(".np-pv-stage"), frame = m.querySelector(".np-pv-frame"), ifr = m.querySelector("iframe");
     const lib = m.querySelector(".np-lib"), stEl = m.querySelector('[data-role="st"]');
     const status = (t) => { stEl.textContent = t; };
     const drawUndo = () => { m.querySelector('[data-dv="undo"]').disabled = !D.undo; };
     const fit = () => {
       if (!m.isConnected) { window.removeEventListener("resize", fit); return; }
+      pin();
       const w = W[D.dev], h = stage.clientHeight - 32;
       const k = Math.min(1, (stage.clientWidth - 32) / w);
       frame.className = `np-pv-frame is-${D.dev === "mob" ? "mob" : "desk"}`;
@@ -2350,10 +2364,10 @@ export async function mountNewContent(container, { param = "" } = {}) {
 }
 
 function injectCss() {
-  if (document.getElementById("np-css-9")) return;
-  ["np-css", "np-css-2", "np-css-3", "np-css-4", "np-css-5", "np-css-6", "np-css-7", "np-css-8"].forEach((id) => document.getElementById(id)?.remove());
+  if (document.getElementById("np-css-10")) return;
+  ["np-css", "np-css-2", "np-css-3", "np-css-4", "np-css-5", "np-css-6", "np-css-7", "np-css-8", "np-css-9"].forEach((id) => document.getElementById(id)?.remove());
   const s = document.createElement("style");
-  s.id = "np-css-9";
+  s.id = "np-css-10";
   s.textContent = `
 .np{max-width:1000px}
 .np-head h3{margin:0 0 4px;font-size:18px}
@@ -2554,8 +2568,9 @@ function injectCss() {
 .np-dv-live{padding:8px 14px;background:#fffbeb;border-top:1px solid #fde68a;color:#92400e;font-size:13px}
 .np-dv-live[hidden]{display:none}
 .np-dv-acts{display:inline-flex;gap:6px}
-.np-dv.is-inline{display:flex;flex-direction:column;height:calc(100vh - 110px);min-height:520px;margin:12px 16px 16px;border:1px solid #e2e8f0;border-radius:14px;overflow:hidden;background:#1e293b}
-.np-dv.is-inline.is-full{position:fixed;inset:0;z-index:100;margin:0;height:auto;border:0;border-radius:0}
+.np-dv.is-inline{display:flex;flex-direction:column;height:calc(100vh - 110px);min-height:460px;margin:12px 16px 16px;border:1px solid #e2e8f0;border-radius:14px;overflow:hidden;background:#1e293b}
+@media (min-width:1000px){.np-dv.is-inline{position:sticky;top:72px;z-index:3}.ws-pe-main:has(> .np-dv.is-inline){align-self:stretch}}
+.np-dv.is-inline.is-full{position:fixed;inset:0;z-index:100;margin:0;top:0!important;height:auto!important;border:0;border-radius:0}
 .np-dv.is-inline .np-pv-stage{padding:12px}
 @media (max-width:900px){.bb-wrap{grid-template-columns:minmax(0,1fr)}.bb-pal{border-right:0;border-bottom:1px solid #eef0f3;border-radius:14px 14px 0 0}.bb-pal-in{position:static}.bb-tiles{grid-template-columns:repeat(auto-fill,minmax(84px,1fr))}.bb-cv{padding:60px 12px 32px;border-radius:0 0 14px 14px}.bb-page{padding:22px 16px 28px 52px}}`;
  document.head.appendChild(s);
