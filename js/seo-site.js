@@ -5,7 +5,7 @@
 import { callApi } from "./appointments.js";
 import { can } from "./perms.js";
 import { showToast } from "./utils.js";
-import { openPostEditor } from "./seo-post.js?v=7";
+import { openPostEditor } from "./seo-post.js?v=8";
 import { db } from "./firebase-config.js";
 import { collection, getDocs } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
 
@@ -154,9 +154,56 @@ const useLine = (it) => {
   return parts.length ? `<p class="ws-uses">Used in the portal: ${parts.join(" · ")}</p>` : "";
 };
 
+/* ---------- Where each page stands in Google (Search Console, last 28 days) ---------- */
+let ranks = null;   // Map: page address → { p: position, c: clicks, i: times seen, pp: position the 28 days before, q: top search, qp }
+let rankNote = "", rankPeriod = "";
+async function loadRanks(fresh) {
+  try {
+    const r = await api("ranks", { fresh: !!fresh });
+    ranks = new Map(Object.entries(r.pages || {}));
+    rankNote = r.note || "";
+    rankPeriod = r.period || "";
+  } catch (e) {
+    console.warn("Google positions not read:", e);
+    ranks = new Map();
+    rankNote = `Google's numbers couldn't be read: ${errText(e)}`;
+  }
+}
+// Published pages only (a draft's address is "/?page_id=…", which would look like the home page)
+const rankOf = (it) => (ranks && it.status === "publish" ? ranks.get(normPath(it.path)) || null : null);
+const posTxt = (p) => String(Math.max(1, Math.round(p)));
+const nice = (n) => (n >= 10000 ? `${Math.round(n / 1000)}k` : n >= 1000 ? `${(n / 1000).toFixed(1)}k` : String(n));
+const rankTest = (it, v) => {
+  const r = rankOf(it);
+  if (v === "none") return !r || !r.i;
+  if (!r || !r.i) return false;
+  if (v === "top3") return r.p <= 3;
+  if (v === "p1") return r.p <= 10;
+  if (v === "p2") return r.p > 10 && r.p <= 20;
+  if (v === "low") return r.p > 20;
+  const d = r.pp == null ? 0 : r.pp - r.p;   // more than 0: moved up
+  if (v === "up") return d >= 1;
+  if (v === "down") return d <= -1;
+  return true;
+};
+function rankCell(it) {
+  if (it.status !== "publish") return '<span class="muted">—</span>';
+  if (!ranks) return '<span class="muted">…</span>';
+  const r = rankOf(it);
+  if (!r || !r.i) return '<span class="ws-rk is-none" title="Not seen in Google searches in the last 28 days">Not seen</span>';
+  const band = r.p <= 3 ? "top" : r.p <= 10 ? "p1" : r.p <= 20 ? "p2" : "low";
+  const d = r.pp == null ? null : r.pp - r.p;
+  const mv = d == null ? '<small class="ws-rk-mv is-new" title="Not seen in the 28 days before">New</small>'
+    : Math.abs(d) < 1 ? "" : `<small class="ws-rk-mv is-${d > 0 ? "up" : "down"}" title="Was #${posTxt(r.pp)} in the 28 days before">${
+      d > 0 ? "▲" : "▼"} ${Math.round(Math.abs(d))}</small>`;
+  return `<span class="ws-rk is-${band}" title="Average position ${r.p} in Google searches, last 28 days">#${posTxt(r.p)}</span>${mv}
+    <small class="ws-rk-n">${nice(r.c)} click${r.c === 1 ? "" : "s"} · ${nice(r.i)} seen</small>${r.q
+      ? `<small class="ws-rk-q" title="The search it's seen for most: “${esc(r.q)}”, average position ${r.qp}">“${esc(cut(r.q, 30))}” #${posTxt(r.qp)}</small>` : ""}`;
+}
+
 /* ---------- Sorting and column filters ---------- */
 let keep = null;   // sort and filters, kept while you move between SEO tabs
-const DEF = { type: "", status: "publish", use: "", title: "", desc: "", focus: "", edited: "" };
+const DEF = { type: "", status: "publish", rank: "", use: "", title: "", desc: "", focus: "", edited: "" };
 const titleBand = (it) => { const n = seoTitle(it).length; return n > LIM.title[1] ? "long" : n < LIM.title[0] ? "short" : "good"; };
 const descBand = (it) => { const n = (aio(it).description || "").length; return !n ? "none" : n > LIM.desc[1] ? "long" : n < LIM.desc[0] ? "short" : "good"; };
 const daysAgo = (s) => { const t = Date.parse(s || ""); return isNaN(t) ? Infinity : (Date.now() - t) / 864e5; };
@@ -166,6 +213,7 @@ const FUNNEL = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strok
 const COLS = [
   { key: "page", label: "Page", f: "type", dir: 1, get: (it) => (it.title || "").toLowerCase() || null },
   { key: "status", label: "Status", f: "status", dir: 1, get: (it) => STATUS[it.status] || it.status },
+  { key: "rank", label: "In Google", f: "rank", dir: 1, get: (it) => { const r = rankOf(it); return r && r.i ? r.p : null; } },
   { key: "google", label: "How it shows in Google", f: "title", dir: -1, get: (it) => seoTitle(it).length },
   { key: "desc", label: "Description", f: "desc", dir: 1, get: (it) => (aio(it).description || "").length },
   { key: "focus", label: "Focus keyphrase", f: "focus", dir: 1, sm: true, get: (it) => (aio(it).focus || "").toLowerCase() || null },
@@ -178,6 +226,8 @@ const COLS = [
 const FILTERS = {
   type: { all: "", opts: [["", "Pages and blog posts"], ["page", "Pages"], ["post", "Blog posts"]], test: (it, v) => it.type === v },
   status: { all: "all", opts: STATUSES, test: (it, v) => it.status === v },
+  rank: { all: "", opts: [["", "Any"], ["top3", "Top 3"], ["p1", "Page 1 (1 to 10)"], ["p2", "Page 2 (11 to 20)"],
+    ["low", "Lower than 20"], ["none", "Not seen in Google"], ["up", "Moved up"], ["down", "Moved down"]], test: rankTest },
   title: { all: "", opts: [["", "Any length"], ["good", "Good length (30 to 60)"], ["long", "Too long (over 60)"],
     ["short", "Short (under 30)"], ["default", "Uses the default title"]],
     test: (it, v) => (v === "default" ? !aio(it).title : titleBand(it) === v) },
@@ -238,6 +288,7 @@ export async function mountSeoSite(container, { param = "" } = {}) {
         <option value="none">Not used in the portal</option>
         ${USE_ORDER.map((k) => `<option value="${k}">${esc(USE_KINDS[k].label)}</option>`).join("")}</select>
     </div>
+    <div class="ws-rank-sum" data-role="ranksum"></div>
     <div class="ws-chips" data-role="chips" role="group" aria-label="Show"></div>
     <div data-role="body"></div>`;
   const $ = (r) => root.querySelector(`[data-role="${r}"]`);
@@ -290,7 +341,7 @@ export async function mountSeoSite(container, { param = "" } = {}) {
     el.className = "ws-pop";
     el.setAttribute("role", "menu");
     el.innerHTML = `<p class="ws-pop-h">${esc(COLS.find((c) => c.f === fk).label)}</p>` + F.opts.map(([v, l]) => {
-      const n = fk === "use" && !uses && v ? "…" : v === F.all ? base.length : base.filter((it) => F.test(it, v)).length;
+      const n = ((fk === "use" && !uses) || (fk === "rank" && !ranks)) && v ? "…" : v === F.all ? base.length : base.filter((it) => F.test(it, v)).length;
       const on = st[fk] === v;
       return `<button type="button" role="menuitemradio" aria-checked="${on}" class="ws-pop-o${on ? " is-on" : ""}${n === 0 && !on ? " is-zero" : ""}" data-v="${esc(v)}">
         <span class="ws-pop-tick" aria-hidden="true">${on ? "✓" : ""}</span><span>${esc(l)}</span><em>${n}</em></button>`;
@@ -344,28 +395,46 @@ export async function mountSeoSite(container, { param = "" } = {}) {
   const rowHtml = (it) => {
     const a = aio(it);
     const t = seoTitle(it);
-    const fx = edit ? fixOf(it) : "";
     return `<tr data-id="${it.id}" tabindex="0">
       <td><strong>${esc(it.title || "(no title)")}</strong><small>${esc(it.path)}</small>
         ${it.type === "post" ? '<span class="ws-badge">Blog post</span>' : ""}${it.elementor ? '<span class="ws-badge is-el">Elementor</span>' : ""}${
           it.pending ? `<span class="ws-badge is-warn" title="Changes made on the page are waiting to be published${it.pending.by ? ` (started by ${esc(it.pending.by)})` : ""}">Changes waiting</span>` : ""}<span class="ws-use-sm">${useBadges(it)}</span>
         ${checksOf(it).filter((c) => c[2] !== "info").map((c) => `<span class="ws-badge is-${c[2]}">${esc(c[1])}</span>`).join("")}</td>
       <td><span class="ws-pill is-${esc(it.status)}">${esc(STATUS[it.status] || it.status)}</span></td>
+      <td class="ws-rkcell">${rankCell(it)}</td>
       <td class="ws-st">${lenTag(t.length, LIM.title)} ${esc(cut(t, 70))}${a.title ? "" : '<small>Default title</small>'}</td>
       <td>${lenTag((a.description || "").length, LIM.desc)}</td>
       <td class="ws-hide-sm">${a.focus ? esc(a.focus) : '<span class="muted">None</span>'}</td>
       <td class="ws-hide-sm ws-usecell">${!uses ? '<span class="muted">Checking…</span>' : useBadges(it) || '<span class="muted">—</span>'}</td>
-      <td class="ws-hide-sm">${esc(niceDate(it.modified))}</td>
-      ${edit ? `<td>${fx ? `<button type="button" class="lh-btn ws-fix" data-fix="${it.id}" data-what="${fx}">✨ Fix it</button>` : ""}</td>` : ""}</tr>`;
+      <td class="ws-hide-sm">${esc(niceDate(it.modified))}</td></tr>`;
+  };
+  // Where the pages in view stand in Google (the Google filter itself left out, so the numbers don't change when you click one)
+  const rankSumHtml = () => {
+    if (!ranks) return '<span class="ws-rs-h">In Google</span><span class="muted">Reading Search Console…</span>';
+    if (!ranks.size) return `<span class="ws-rs-h">In Google</span><span class="muted">${esc(rankNote || "No Google numbers yet.")}</span>`;
+    let c = 0, i = 0;
+    const n = { top3: 0, p1: 0, up: 0, down: 0, none: 0 };
+    pool("rank").forEach((it) => {
+      const r = rankOf(it);
+      if (!r || !r.i) { n.none++; return; }
+      c += r.c; i += r.i;
+      ["top3", "p1", "up", "down"].forEach((k) => { if (rankTest(it, k)) n[k]++; });
+    });
+    const b = (k, label) => `<button type="button" class="ws-rs${st.rank === k ? " is-on" : ""}" data-rk="${k}" aria-pressed="${st.rank === k}"><b>${n[k]}</b> ${label}</button>`;
+    return `<span class="ws-rs-h" title="${esc(rankPeriod)}">In Google, last 28 days</span>
+      <span class="ws-rs-t"><b>${nice(c)}</b> clicks · <b>${nice(i)}</b> times seen</span>
+      ${b("top3", "in the top 3")}${b("p1", "on page 1")}${b("up", "moved up")}${b("down", "moved down")}${b("none", "not seen")}`;
   };
 
   function drawBody() {
     keep = { ...st, sort: { ...st.sort } };
     ["type", "status", "use"].forEach((k) => { const s = $(k); if (s && s.value !== st[k]) s.value = st[k]; });
     $("at").textContent = `Read ${new Date(cache.at).toLocaleTimeString("en-AU", { hour: "numeric", minute: "2-digit" })}`;
-    if (st.use && !uses) {
+    $("ranksum").innerHTML = rankSumHtml();
+    if ((st.use && !uses) || (st.rank && !ranks)) {
       $("chips").innerHTML = "";
-      $("body").innerHTML = '<p class="ws-empty">Checking which pages Task Manager and the gallery use…</p>';
+      $("body").innerHTML = `<p class="ws-empty">${st.rank && !ranks ? "Reading where the pages stand in Google…"
+        : "Checking which pages Task Manager and the gallery use…"}</p>`;
       return;
     }
     const list = pool();
@@ -376,14 +445,14 @@ export async function mountSeoSite(container, { param = "" } = {}) {
       return `<button type="button" class="ws-chip${on ? " is-on" : ""}${!n && !on && k ? " is-zero" : ""}" data-chk="${k}" aria-pressed="${on}">${esc(l)}<em>${n}</em></button>`;
     }).join("") + (nar ? '<button type="button" class="ws-chip is-clear" data-act="clearf">Clear filters</button>' : "");
     const rows = sortRows(list.filter((it) => !st.chk || hasCheck(it, st.chk)));
-    const span = COLS.length + (edit ? 1 : 0);
-    $("body").innerHTML = `<div class="ws-wrap"><table class="ws-table"><thead><tr>${COLS.map(thHtml).join("")}${edit ? "<th></th>" : ""}</tr></thead>
+    $("body").innerHTML = `<div class="ws-wrap"><table class="ws-table"><thead><tr>${COLS.map(thHtml).join("")}</tr></thead>
       <tbody>${rows.length ? rows.slice(0, st.n).map(rowHtml).join("")
-        : `<tr class="ws-none"><td colspan="${span}"><p class="ws-empty">Nothing matches.${nar
+        : `<tr class="ws-none"><td colspan="${COLS.length}"><p class="ws-empty">Nothing matches.${nar
           ? ' <button type="button" class="lh-btn is-quiet" data-act="clearf">Clear filters</button>' : ""}</p></td></tr>`}</tbody></table></div>
       ${rows.length > st.n ? `<button type="button" class="lh-btn is-quiet ws-more" data-act="more">Show ${Math.min(PAGE, rows.length - st.n)} more of ${rows.length - st.n}</button>` : ""}`;
   }
-    drawBody();
+  
+  drawBody();
   // Which pages the portal links to: read in the background, then the tags appear
   const startUses = () => {
     loadUses().then((m) => { uses = m; })
@@ -391,6 +460,9 @@ export async function mountSeoSite(container, { param = "" } = {}) {
       .finally(() => { if (root.isConnected) drawBody(); });
   };
   if (!uses) startUses();
+  // Where each page stands in Google: read in the background, then the column fills in
+  const startRanks = (fresh) => { loadRanks(fresh).finally(() => { if (root.isConnected) drawBody(); }); };
+  if (!ranks) startRanks(false);
 
   const byId = (id) => cache.items.find((x) => String(x.id) === String(id));
   const openId = (id, opts) => { const it = byId(id); if (it) openEditor(it, opts); };
@@ -493,6 +565,8 @@ export async function mountSeoSite(container, { param = "" } = {}) {
     if (cf) { openPop(cf, cf.dataset.colf); return; }
     const fx = e.target.closest("[data-fix]");
     if (fx) { openId(fx.dataset.fix, { fix: fx.dataset.what || "both" }); return; }
+    const rk = e.target.closest("[data-rk]");
+    if (rk) { st.rank = st.rank === rk.dataset.rk ? "" : rk.dataset.rk; st.n = PAGE; drawBody(); return; }
     const ch = e.target.closest("[data-chk]");
     if (ch) { st.chk = st.chk === ch.dataset.chk ? "" : ch.dataset.chk; st.n = PAGE; drawBody(); return; }
     const tr = e.target.closest("tr[data-id]");
@@ -505,7 +579,7 @@ export async function mountSeoSite(container, { param = "" } = {}) {
     if (a.dataset.act === "refresh") {
       a.disabled = true;
       a.textContent = "Reading the website…";
-      try { await load(true); uses = null; startUses(); drawBody(); showToast("Up to date"); }
+      try { await load(true); uses = null; startUses(); ranks = null; startRanks(true); drawBody(); showToast("Up to date"); }
       catch (err) { showToast(errText(err)); }
       finally { a.disabled = false; a.textContent = "Refresh"; }
     }

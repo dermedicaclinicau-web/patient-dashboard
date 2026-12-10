@@ -18218,3 +18218,25 @@ dialog.ts-dlg { margin: auto; height: fit-content; width: min(640px, calc(100vw 
 a.ws-pop-o { text-decoration: none; }
 .ws-pop-o small { display: block; margin-top: 1px; font-size: 11.5px; font-weight: 400; color: #64748b; }
 .ws-rmenu .ws-pop-tick { color: #0f766e; text-align: center; }
+
+/* SEO → Website: where each page stands in Google */
+.ws-rkcell { min-width: 130px; }
+.ws-rk { display: inline-block; min-width: 34px; padding: 2px 8px; border-radius: 999px; font-size: 13px; font-weight: 700; text-align: center; }
+.ws-rk.is-top { background: #dcfce7; color: #166534; }
+.ws-rk.is-p1 { background: #ccfbf1; color: #115e59; }
+.ws-rk.is-p2 { background: #fef3c7; color: #92400e; }
+.ws-rk.is-low { background: #f1f5f9; color: #475569; }
+.ws-rk.is-none { min-width: 0; padding: 0; background: none; font-size: 12.5px; font-weight: 400; color: #94a3b8; }
+.ws-table td .ws-rk-mv { display: inline; margin-left: 6px; font-size: 11.5px; font-weight: 600; }
+.ws-rk-mv.is-up { color: #15803d; }
+.ws-rk-mv.is-down { color: #b91c1c; }
+.ws-rk-mv.is-new { color: #2563eb; }
+.ws-table td .ws-rk-n, .ws-table td .ws-rk-q { display: block; margin-top: 3px; font-size: 11.5px; color: #64748b; white-space: nowrap; }
+.ws-table td .ws-rk-q { max-width: 200px; overflow: hidden; text-overflow: ellipsis; color: #475569; }
+.ws-rank-sum { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; margin: 0 0 10px; font-size: 13px; color: #475569; }
+.ws-rs-h { font-weight: 600; color: #0f172a; }
+.ws-rs-t b, .ws-rs b { color: #0f172a; }
+.ws-rs { padding: 3px 10px; border: 1px solid #e2e8f0; border-radius: 999px; background: #fff; font: inherit; font-size: 12.5px; color: #475569; cursor: pointer; }
+.ws-rs:hover { border-color: #14b8a6; }
+.ws-rs.is-on { border-color: #0f766e; background: #0f766e; color: #fff; }
+.ws-rs.is-on b { color: #fff; }
