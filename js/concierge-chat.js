@@ -538,36 +538,6 @@ export function openPatientConcierge(patient) {
   panel.querySelector("textarea").focus();
 }
 
-// Opened from a patient's page: a window over the page, about that patient. Each patient has their own chat.
-export function openPatientConcierge(patient) {
-  if (!patient || !patient.id) return;
-  const next = `patient:${patient.id}`;
-  if (busy && scope !== next) { showToast("The Concierge is still answering another question. Try again in a moment."); return; }
-  if (!panel) build();
-  if (!(popup && popup.open)) close();   // the calendar's side panel, if it's open
-  useScope(next);
-  const ids = [...new Set([patient.id, ...patientIds(patient)].filter(Boolean).map((s) => String(s).trim().toLowerCase()))];
-  focusPt = {
-    id: String(patient.id), pttId: String(patient.pttId || ""), name: String(patient.name || "this patient"),
-    first: String(patient.firstName || String(patient.name || "").split(" ")[0] || "them"), ids,
-  };
-  if (!popup) {
-    popup = document.createElement("dialog");
-    popup.className = "ccc-pop";
-    popup.setAttribute("aria-label", "Concierge");
-    // Closed: the chat goes back to where the calendar's side panel lives (hidden)
-    popup.addEventListener("close", () => { if (panel && panel.parentNode === popup) { panel.hidden = true; document.body.appendChild(panel); } });
-    popup.addEventListener("click", (e) => { if (e.target === popup) popup.close(); });   // a click on the dimmed page
-    document.body.appendChild(popup);
-  }
-  popup.appendChild(panel);
-  panel.style.top = "";
-  panel.hidden = false;
-  labels();
-  if (!popup.open) popup.showModal();
-  draw();
-  panel.querySelector("textarea").focus();
-}
 
 // Leaving the calendar (side panel) or the patient's page (window) closes it; logging out forgets the chats
 window.addEventListener("hashchange", () => {
