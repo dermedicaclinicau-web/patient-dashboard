@@ -671,7 +671,7 @@ export async function mountPatientDashboard(container, patientId, { staff, onBac
     mountFormRecords(root, patient);
     mountHistory(root, patient);
     tasksView = mountPatientTasks(root, patient);
-    mountBillingRx(root, patient);
+    mountBillingRx(root, patient, { staff, onChange: () => loadPastForms() });
     interestsView = mountPatientInterests(root, patient, staff);
     photosView = mountPatientPhotos(root, patient, { onChange: () => loadPastForms() });
   };

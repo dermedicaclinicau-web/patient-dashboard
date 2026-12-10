@@ -1633,7 +1633,7 @@ match /inv_count_drafts/{id} {
       // Billing sheets and prescriptions: corrected or deleted from Scanner → Today, with the history kept
       allow update: if isStaff() && resource.data.kind in ['billing', 'rx']
         && resource.data.status != 'deleted'
-        && can('scanner.' + resource.data.kind)
+        && (can('scanner.' + resource.data.kind) || (resource.data.kind == 'rx' && can('rx.write')))
         && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
              'patientName', 'patientPttId', 'bookedWith', 'bookedAt', 'apptDate', 'apptTime', 'provider',
              'lines', 'productsTotal', 'flagCount', 'status', 'note',

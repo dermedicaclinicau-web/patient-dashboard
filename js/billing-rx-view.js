@@ -1,15 +1,16 @@
-import { db } from "./firebase-config.js";
-import { collection, query, where, getDocs, FieldPath }
+import { db, auth } from "./firebase-config.js";
+import { collection, query, where, getDocs, FieldPath, doc, getDoc, runTransaction, serverTimestamp }
   from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
-import { escapeHtml, showToast } from "./utils.js";
+import { escapeHtml, showToast, toDateKey } from "./utils.js";
 import { callApi } from "./appointments.js";
 import { confirmDialog } from "./dialog.js";
 import { parseRecordDate } from "./transcripts.js";
 import { patientIds } from "./patients.js";
 import { listSubmissionsForPatient } from "./form-submissions.js";
 import { getFormVersion, rxKindOf } from "./form-templates.js";
-import { cachedRead } from "./page-cache.js";
+import { cachedRead, clearPageCache } from "./page-cache.js";
 import { can } from "./perms.js";
+import { rxProductList, addRxProducts } from "./rx-products.js";
 
 const PAGE = 6;
 const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
@@ -119,7 +120,7 @@ async function loadBillingAndRx(patient) {
   const scannedRx = rxScanRes.status === "fulfilled"
     ? rxScanRes.value.docs.map((d) => ({ id: d.id, ...d.data() }))
         .filter((s) => s.kind === "rx" && s.status !== "deleted")
-        .flatMap((s) => (Array.isArray(s.items) ? s.items : []).map((it) => ({
+        .flatMap((s) => (Array.isArray(s.items) ? s.items : []).map((it, i) => ({
           title: String(it.product || "Prescription"),
           date: keyDate(s.recordDate), dateText: String(s.recordDate || ""),
           staff: s.source === "written" ? `Written by ${s.prescriber || s.by || "staff"}` : s.by ? `Scanned by ${s.by}` : "",
@@ -131,6 +132,9 @@ async function loadBillingAndRx(patient) {
           written: s.source === "written" ? s.id : "",
           copyUrl: s.source === "written" && s.copy && /^https:\/\//.test(String(s.copy.url || "")) ? String(s.copy.url) : "",
           itemCount: Array.isArray(s.items) ? s.items.length : 1,
+          scanId: s.source !== "written" ? s.id : "",   // scanned ones can be corrected here
+          itemIdx: i,
+          editNote: lastEditNote(s),
         })))
     : [];
   if (rxScanRes.status === "rejected") console.warn("Scanned prescriptions couldn't be loaded:", rxScanRes.reason);
@@ -203,7 +207,7 @@ export function billingRxSectionHtml() {
 
 /* ===================== Behaviour ===================== */
 
-export function mountBillingRx(root, patient) {
+export function mountBillingRx(root, patient, { staff = null, onChange = null } = {}) {
   const grid = root.querySelector(".bp-grid");
   if (!grid) return;
   const irGrid = root.querySelector(".ir-grid");
@@ -328,10 +332,86 @@ export function mountBillingRx(root, patient) {
     }
   }
 
+  // Correct a scanned prescription: the date and script number (shared by every medicine on that script) and this
+  // medicine's details. The first scanned values are kept, and each change is logged with who, when and what.
+  async function editScanned(btn) {
+    const scanId = btn.dataset.rxEdit;
+    const idx = Number(btn.dataset.i) || 0;
+    let s = null;
+    try {
+      const snap = await getDoc(doc(db, "scans", scanId));
+      s = snap.exists() ? snap.data() : null;
+    } catch (err) {
+      console.error("Scanned prescription not opened:", err);
+      showToast("Couldn't open it. Check your connection.");
+      return;
+    }
+    if (!s || s.status === "deleted" || !Array.isArray(s.items) || !s.items[idx]) {
+      showToast("This prescription can't be found any more. Refresh the page.");
+      return;
+    }
+    const res = await rxEditDialog({ s, it: s.items[idx], n: s.items.length });
+    if (!res) return;
+    const name = (staff && staff.name) || "";
+    const uid = auth.currentUser && auth.currentUser.uid;
+    let productChanged = false;
+    try {
+      await runTransaction(db, async (tx) => {
+        const ref = doc(db, "scans", scanId);
+        const snap = await tx.get(ref);
+        const cur = snap.exists() ? snap.data() : null;
+        if (!cur || cur.status === "deleted" || !Array.isArray(cur.items) || !cur.items[idx]) {
+          throw Object.assign(new Error("This prescription was deleted or changed. Refresh the page."), { code: "gone" });
+        }
+        const changes = [];
+        const same = (a, b) => String(a ?? "").trim() === String(b ?? "").trim();
+        if (!same(cur.recordDate, res.recordDate)) changes.push({ field: "Date", from: String(cur.recordDate || ""), to: res.recordDate });
+        if (!same(cur.scriptNumber, res.scriptNumber)) changes.push({ field: "Script no.", from: String(cur.scriptNumber || ""), to: res.scriptNumber });
+        const old = cur.items[idx];
+        const upd = { ...old };
+        RX_FIELDS.forEach(([k, label]) => {
+          if (same(old[k], res[k])) return;   // unchanged fields keep exactly what was saved
+          changes.push({ field: label, from: String(old[k] ?? ""), to: res[k] });
+          upd[k] = res[k];
+          if (k === "product") productChanged = true;
+        });
+        if (!changes.length) throw Object.assign(new Error("Nothing was changed."), { code: "same" });
+        const entry = { at: new Date().toISOString(), by: name, byUid: uid || "", from: "Patient page",
+          item: idx, reason: res.reason, changes };
+        tx.update(ref, {
+          recordDate: res.recordDate,
+          scriptNumber: res.scriptNumber,
+          items: cur.items.map((x, i) => (i === idx ? upd : x)),
+          ...(cur.original ? {} : { original: {   // the first scanned values, kept for good
+            recordDate: String(cur.recordDate || ""), scriptNumber: String(cur.scriptNumber || ""),
+            prescriber: String(cur.prescriber || ""), items: cur.items } }),
+          edits: [...(Array.isArray(cur.edits) ? cur.edits : []), entry].slice(-30),
+          editCount: Number(cur.editCount || 0) + 1,
+          editedAt: serverTimestamp(), editedBy: name, editedByUid: uid,
+        });
+      });
+    } catch (err) {
+      if (err && err.code === "same") { showToast("Nothing was changed."); return; }
+      console.error("Scanned prescription not corrected:", err);
+      showToast(err && err.code === "permission-denied"
+        ? "You don't have access to correct scanned prescriptions. Ask an Admin."
+        : (err && err.code === "gone" && err.message) || "Couldn't save the change. Try again.");
+      return;
+    }
+    if (productChanged) addRxProducts([res.product], staff).catch(() => {});   // the Scanner learns the corrected name
+    showToast("Prescription corrected");
+    clearPageCache();
+    data = null;
+    await load();
+    if (onChange) onChange();   // Past appointments: the Rx badge follows a new date
+  }
+
   [grid, irGrid].filter(Boolean).forEach((g) =>
     g.addEventListener("click", (e) => {
       const del = e.target.closest("[data-rx-del]");
       if (del) { deleteWritten(del); return; }
+      const ed = e.target.closest("[data-rx-edit]");
+      if (ed) { editScanned(ed); return; }
       const more = e.target.closest("[data-bp-more]");
       if (!more) return;
       const kind = more.dataset.bpMore;
@@ -412,6 +492,85 @@ export function interestsCommsSectionHtml() {
     </div>`;
 }
 
+/* ===================== Correcting a scanned prescription ===================== */
+
+// The Scanner prescriptions tick (Admins have it). Step 4 of the rules change adds prescription writers.
+const canEditScan = () => can("scanner.rx") || can("rx.write");
+const RX_FIELDS = [["product", "Product"], ["strengths", "Strength"], ["quantity", "Quantity"],
+  ["directions", "Directions"], ["repeats", "Repeats"]];
+
+// "Corrected 2 times. Last by Phoenix on 10 Dec 2026: Date, Product (scanner misread it)"
+function lastEditNote(s) {
+  const n = Number(s.editCount) || 0;
+  if (!n) return "";
+  const e = Array.isArray(s.edits) && s.edits.length ? s.edits[s.edits.length - 1] || {} : {};
+  const raw = e.at || s.editedAt;
+  const d = raw && typeof raw.toDate === "function" ? raw.toDate() : raw ? new Date(raw) : null;
+  const when = d && !isNaN(d) ? ` on ${d.toLocaleDateString("en-AU", { day: "numeric", month: "short", year: "numeric" })}` : "";
+  const what = Array.isArray(e.changes) && e.changes.length ? `: ${e.changes.map((c) => c.field).join(", ")}` : "";
+  return `Corrected${n > 1 ? ` ${n} times` : ""}. Last by ${e.by || s.editedBy || "staff"}${when}${what}${e.reason ? ` (${e.reason})` : ""}`;
+}
+
+// → { recordDate, scriptNumber, product, strengths, quantity, directions, repeats, reason }, or null if cancelled
+function rxEditDialog({ s, it, n }) {
+  return new Promise((resolve) => {
+    let out = null;
+    const v = (x) => escapeHtml(String(x ?? ""));
+    const today = toDateKey();
+    const dlg = document.createElement("dialog");
+    dlg.className = "lh-dialog";
+    dlg.innerHTML = `<form class="lh-form" novalidate>
+      <div class="lh-dialog-head"><h3>Correct this prescription</h3>
+        <p>Fix anything the Scanner read wrongly. The original scan is kept, and the change is saved with your name.</p></div>
+      <label class="lh-field"><span class="lh-label">Prescription date</span>
+        <input type="date" data-k="recordDate" max="${today}" value="${v(s.recordDate)}" /></label>
+      <label class="lh-field"><span class="lh-label">Script no.</span>
+        <input type="text" data-k="scriptNumber" maxlength="40" value="${v(s.scriptNumber)}" autocomplete="off" /></label>
+      ${n > 1 ? `<p class="muted">The date and script number are the same for all ${n} medicines on this script.</p>` : ""}
+      <label class="lh-field"><span class="lh-label">Product</span>
+        <input type="text" data-k="product" maxlength="150" list="rx-edit-names" value="${v(it.product)}" autocomplete="off" />
+        <datalist id="rx-edit-names">${rxProductList().map((p) => `<option value="${escapeHtml(p)}"></option>`).join("")}</datalist></label>
+      <label class="lh-field"><span class="lh-label">Strength or ingredients</span>
+        <input type="text" data-k="strengths" maxlength="300" value="${v(it.strengths)}" autocomplete="off" /></label>
+      <label class="lh-field"><span class="lh-label">Quantity</span>
+        <input type="text" data-k="quantity" maxlength="60" value="${v(it.quantity)}" autocomplete="off" /></label>
+      <label class="lh-field"><span class="lh-label">Directions</span>
+        <textarea data-k="directions" rows="2" maxlength="500">${v(it.directions)}</textarea></label>
+      <label class="lh-field"><span class="lh-label">Repeats</span>
+        <input type="text" data-k="repeats" maxlength="10" inputmode="numeric" value="${v(it.repeats)}" autocomplete="off" /></label>
+      <label class="lh-field"><span class="lh-label">Reason for the change (optional)</span>
+        <input type="text" data-k="reason" maxlength="200" placeholder="e.g. The Scanner misread the date" autocomplete="off" /></label>
+      <p class="lh-error" data-role="err" role="alert" hidden></p>
+      <div class="lh-actions">
+        <button type="button" class="lh-btn is-quiet" data-act="cancel">Cancel</button>
+        <button type="submit" class="lh-btn is-primary">Save changes</button>
+      </div>
+    </form>`;
+    const form = dlg.querySelector("form");
+    const err = dlg.querySelector('[data-role="err"]');
+    const val = (k) => String(form.querySelector(`[data-k="${k}"]`).value || "").replace(/\s+/g, " ").trim();
+    const fail = (msg, k) => { err.textContent = msg; err.hidden = false; form.querySelector(`[data-k="${k}"]`).focus(); };
+    form.addEventListener("submit", (e) => {
+      e.preventDefault();
+      const r = {
+        recordDate: val("recordDate"), scriptNumber: val("scriptNumber"), product: val("product"),
+        strengths: val("strengths"), quantity: val("quantity"),
+        directions: String(form.querySelector('[data-k="directions"]').value || "").trim(),
+        repeats: val("repeats"), reason: val("reason"),
+      };
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(r.recordDate)) { fail("Choose the prescription date.", "recordDate"); return; }
+      if (r.recordDate > today) { fail("The date can't be in the future.", "recordDate"); return; }
+      if (!r.product) { fail("Type the product name.", "product"); return; }
+      out = r;
+      dlg.close();
+    });
+    dlg.querySelector('[data-act="cancel"]').addEventListener("click", () => dlg.close());
+    dlg.addEventListener("close", () => { dlg.remove(); resolve(out); });
+    document.body.appendChild(dlg);
+    dlg.showModal();
+  });
+}
+
 /* ===================== Templates ===================== */
 
 function viewLink(link) {
@@ -436,9 +595,10 @@ function billingHtml(b) {
 }
 
 function rxHtml(r) {
-  const tag = r.written ? '<span class="bp-portal">Written</span>'
+  const tag = (r.written ? '<span class="bp-portal">Written</span>'
     : r.scanned ? '<span class="bp-portal is-scan">Scanned</span>'
-    : r.portalId ? '<span class="bp-portal">Portal form</span>' : "";
+    : r.portalId ? '<span class="bp-portal">Portal form</span>' : "")
+    + (r.editNote ? `<span class="bp-portal is-edited" title="${escapeHtml(r.editNote)}">Edited</span>` : "");
   // Every record opens in a new tab, so the patient page stays open
   // Written: View opens the copy on the form (saved when printed). Reprint is for prescribers.
   const acts = r.written
@@ -449,7 +609,8 @@ function rxHtml(r) {
        can("rx.write") ? `<button type="button" class="rc-act danger" data-rx-del="${escapeHtml(r.written)}" data-n="${Number(r.itemCount) || 1}">${ICONS.trash}Delete</button>` : ""].join("")
     : r.portalId
     ? `<a class="rc-act" href="#/form-record/${encodeURIComponent(r.portalId)}" target="_blank" rel="noopener">${ICONS.view}View</a>`
-    : r.scanned ? viewLink(r.link)
+    : r.scanned ? viewLink(r.link) + (r.scanId && canEditScan()
+      ? `<button type="button" class="rc-act" data-rx-edit="${escapeHtml(r.scanId)}" data-i="${Number(r.itemIdx) || 0}">${ICONS.edit}Edit</button>` : "")
     : `${viewLink(r.link)}
        <button type="button" class="rc-act" data-soon="Edit prescription">${ICONS.edit}Edit</button>
        <button type="button" class="rc-act danger" data-soon="Delete prescription">${ICONS.trash}Delete</button>`;
