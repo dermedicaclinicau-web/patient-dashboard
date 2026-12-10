@@ -985,7 +985,9 @@ export async function openPostEditor(opts = {}) {
       if (!L.length) return "";
       const n = L.filter((i) => !i.done).length;
       return `<div class="np-grp"><div class="np-gh"><span>${esc(g)}</span><em class="${n ? "" : "is-done"}">${n ? `${n} to do` : "Done"}</em></div>${L.map((i) => `
-        <div class="np-is is-${esc(i.sev)}${i.done ? " is-done" : ""}"><i></i><div><b>${esc(i.title)}</b>${i.why ? `<small>${esc(i.why)}</small>` : ""}</div>
+        <div class="np-is is-${esc(i.sev)}${i.done ? " is-done" : ""}"><i></i><div>${st.onPage && locOf(i)
+          ? `<button type="button" class="np-loc" data-loc="${esc(i.id)}" title="Show it on the page"><b>${esc(i.title)}</b></button>`
+          : `<b>${esc(i.title)}</b>`}${i.why ? `<small>${esc(i.why)}</small>` : ""}</div>
           ${i.done ? `<span class="np-ok">${i.done === "applied" ? "✓ Applied" : "Left as it is"}</span>`
             : `<span class="np-acts">${i.apply ? `<button type="button" class="lh-btn" data-ap="${esc(i.id)}">${esc(applyLabel(i.apply))}</button>` : ""}
               <button type="button" class="lh-btn is-quiet" data-skip="${esc(i.id)}" title="Leave it as it is" aria-label="Leave it as it is">✕</button></span>`}</div>`).join("")}</div>`;
@@ -1083,13 +1085,55 @@ export async function openPostEditor(opts = {}) {
     return false;
   }
 
-  function applyAll() {
+  async function applyAll() {
     const list = openIssues().filter((i) => i.apply);
     let ok = 0, miss = 0;
-    list.forEach((i) => { if (applyOne(i)) { i.done = "applied"; ok++; } else miss++; });
+    for (const i of list) {   // one at a time: on the page, each change saves before the next
+      const done = st.onPage && i.apply.kind !== "field" ? await applyOnPage(i, null, true) : applyOne(i);
+      if (done) { i.done = "applied"; ok++; } else miss++;
+    }
     chkSig = sigOf();
     changed(); drawChecks();
     showToast(`${ok} applied${miss ? ` · ${miss} couldn't be: change ${miss === 1 ? "it" : "them"} by hand` : ""}`);
+  }
+
+  /* ----- On an Elementor page: the check's suggestions are found and made on the page itself ----- */
+  const PAGE_WHY = {
+    not_found: "Couldn't find those words on the page any more. They may have changed: press Check again.",
+    locked: "Those words are in a part of the page that can't be changed here (a shared template or a special widget). Change them in Elementor.",
+    split: "Part of those words is bold or a link, so they couldn't be changed automatically. Click the issue to find them, then change them on the page.",
+    no_links: "Those words are in a heading or a button, which can't hold a link. Add the link in a text block instead.",
+    already_link: "Those words are already a link.",
+    loading: "The page is still loading. Try again in a moment.",
+  };
+  // The words an issue is about: what its fix changes, or the first “quoted” words in its title
+  const locOf = (x) => (x.apply && x.apply.find) || (/“([^”]{2,200})”/.exec(x.title || "") || [])[1] || "";
+  async function locate(x) {
+    const text = locOf(x);
+    if (!text || !st.dv || !st.dv.cmd) return;
+    const r = await st.dv.cmd({ type: "find", text });
+    if (!r.ok) showToast(PAGE_WHY[r.why] || "Couldn't find that on the page.");
+  }
+  // Makes the suggestion on the page, saved the same way as typing it there. true when it worked.
+  async function applyOnPage(x, btn, quiet) {
+    const a = x.apply, dv = st.dv;
+    // Wording in the title or Google details is changed there, as before
+    if (a.kind === "replace" && applyFix({ quote: a.find, fix: a.text }, true)) {
+      x.done = "applied"; changed(); drawChecks(); return true;
+    }
+    if (!dv || !dv.cmd) { if (!quiet) showToast(PAGE_WHY.loading); return false; }
+    if (btn) { btn.disabled = true; btn.textContent = "Applying…"; }
+    const r = a.kind === "insert" ? { ok: await dv.queue([{ op: "insert", value: a.html, at: -1 }], true) }
+      : await dv.cmd(a.kind === "link" ? { type: "link", find: a.find, href: a.href } : { type: "replace", find: a.find, text: a.text });
+    if (r.ok) {
+      x.done = "applied";
+      drawChecks();
+      if (!quiet) showToast(`Changed on the page.${isLive() ? " Publish the changes when you're ready." : ""}`);
+      return true;
+    }
+    if (btn && btn.isConnected) { btn.disabled = false; btn.textContent = applyLabel(a); }
+    if (!quiet) showToast(PAGE_WHY[r.why] || "That couldn't be changed here. Change it on the page.");
+    return false;
   }
   /* ----- suggestions (the same as Fix it) ----- */
   async function suggest(btn) {
@@ -1414,6 +1458,7 @@ export async function openPostEditor(opts = {}) {
     // One change at a time, in order
     async function saveOps(ops, reload) {
       status("Saving…");
+      let ok = false;
       try {
         if (await ensureCopy()) reload = true;
         const r = await api("designSave", { id: did, ops });
@@ -1435,6 +1480,7 @@ export async function openPostEditor(opts = {}) {
       } catch (ex) { status(""); showToast(errText(ex)); reload = true; }
       drawUndo();
       if (reload && m.isConnected) load();
+      return ok;
     }
     const queue = (ops, reload) => { D.q = D.q.then(() => saveOps(ops, reload)); return D.q; };
 
@@ -1459,6 +1505,17 @@ export async function openPostEditor(opts = {}) {
       inp.click();
     }
 
+    // Requests to the page (find, change or link some words), answered by the page's script
+    const waiting = new Map();
+    let cmdN = 0;
+    const cmd = (c) => new Promise((res) => {
+      if (!D.ready || !ifr.contentWindow) { res({ ok: false, why: "loading" }); return; }
+      const id = ++cmdN;
+      waiting.set(id, res);
+      ifr.contentWindow.postMessage({ ...c, t: "dpc-cmd", id }, origin);
+      setTimeout(() => { if (waiting.has(id)) { waiting.delete(id); res({ ok: false, why: "loading" }); } }, 5000);
+    });
+
     // Messages from the page: only from the website, only from this frame
     const onMsg = (e) => {
       if (!m.isConnected) { window.removeEventListener("message", onMsg); return; }
@@ -1468,6 +1525,7 @@ export async function openPostEditor(opts = {}) {
       else if (d.type === "scroll") D.y = Number(d.y) || 0;
       else if (d.type === "text") queue([{ op: "text", el: d.el, key: d.key, value: d.value }], false);
       else if (d.type === "image") swapImage(d);
+      else if (d.type === "result") { const f = waiting.get(d.id); if (f) { waiting.delete(d.id); f(d); } }
       else if (d.type === "section") {
         if (d.act === "remove" && !confirm("Remove this section from the page? You can undo it.")) return;
         queue([d.act === "hide" ? { op: "hide", el: d.el, device: d.device, on: !!d.on }
@@ -1475,6 +1533,8 @@ export async function openPostEditor(opts = {}) {
       } else if (d.type === "add") { D.at = Math.max(0, Number(d.at) || 0); lib.hidden = false; drawLib(); fit(); }
     };
     window.addEventListener("message", onMsg);
+    st.dv.cmd = cmd;       // the check uses these to find and fix things on the page
+    st.dv.queue = queue;
 
     // Add a section: copied from one of the website's Elementor pages
     function drawLib() {
@@ -2098,9 +2158,12 @@ export async function openPostEditor(opts = {}) {
     if (use) { F(use.dataset.use === "title" ? "seoTitle" : "desc").value = use.dataset.text; changed(); return; }
     const kp = e.target.closest("[data-kp]");
     if (kp) { F("focus").value = kp.dataset.kp; changed(); return; }
+    const lc = e.target.closest("[data-loc]");
+    if (lc) { const x = chk && chk.issues.find((i) => i.id === lc.dataset.loc); if (x) await locate(x); return; }
     const ap = e.target.closest("[data-ap]");
     if (ap) {
       const x = chk && chk.issues.find((i) => i.id === ap.dataset.ap);
+      if (x && st.onPage && x.apply && x.apply.kind !== "field") { await applyOnPage(x, ap); return; }
       if (x && applyOne(x)) { x.done = "applied"; chkSig = sigOf(); changed(); drawChecks(); }
       else showToast("Couldn't find those exact words any more. Change it by hand, or check again.");
       return;
@@ -2287,10 +2350,10 @@ export async function mountNewContent(container, { param = "" } = {}) {
 }
 
 function injectCss() {
-  if (document.getElementById("np-css-8")) return;
-  ["np-css", "np-css-2", "np-css-3", "np-css-4", "np-css-5", "np-css-6", "np-css-7"].forEach((id) => document.getElementById(id)?.remove());
+  if (document.getElementById("np-css-9")) return;
+  ["np-css", "np-css-2", "np-css-3", "np-css-4", "np-css-5", "np-css-6", "np-css-7", "np-css-8"].forEach((id) => document.getElementById(id)?.remove());
   const s = document.createElement("style");
-  s.id = "np-css-8";
+  s.id = "np-css-9";
   s.textContent = `
 .np{max-width:1000px}
 .np-head h3{margin:0 0 4px;font-size:18px}
@@ -2338,6 +2401,9 @@ function injectCss() {
 .np-is.is-done>i{background:#16a34a}
 .np-is b{display:block;font-size:12.5px;font-weight:600;color:#0f172a;line-height:1.4}
 .np-is small{display:block;font-size:11.5px;color:#64748b;line-height:1.45;margin-top:2px}
+.np-loc{display:block;padding:0;border:0;background:none;font:inherit;color:inherit;text-align:left;cursor:pointer}
+.np-loc b{text-decoration:underline dotted #94a3b8;text-underline-offset:3px}
+.np-loc:hover b,.np-loc:focus-visible b{color:#0f766e;text-decoration-color:#0f766e}
 .np-acts{display:flex;gap:4px;align-items:center}
 .np-acts .lh-btn{padding:4px 9px;font-size:12px;min-height:0}
 .np-ok{font-size:11.5px;color:#15803d;white-space:nowrap}

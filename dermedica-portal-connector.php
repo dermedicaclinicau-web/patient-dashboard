@@ -472,10 +472,10 @@ function dpc_new_ids($el) {
 }
 
 // The portal's text block (class "dpc-content"), in a container or a section, matching the copied page
-function dpc_content_block($html, $container) {
+function dpc_content_block($html, $container, $cls = 'dpc-content') {
   $nid = function () { return substr(md5(uniqid('', true)), 0, 7); };
   $w = ['id' => $nid(), 'elType' => 'widget', 'widgetType' => 'text-editor', 'isInner' => false, 'elements' => [],
-    'settings' => ['editor' => $html, '_css_classes' => 'dpc-content']];
+    'settings' => ['editor' => $html, '_css_classes' => $cls]];
   if ($container) return ['id' => $nid(), 'elType' => 'container', 'isInner' => false, 'settings' => ['content_width' => 'boxed'], 'elements' => [$w]];
   return ['id' => $nid(), 'elType' => 'section', 'isInner' => false, 'settings' => [], 'elements' => [
     ['id' => $nid(), 'elType' => 'column', 'isInner' => false, 'settings' => ['_column_size' => 100], 'elements' => [$w]]]];
@@ -761,6 +761,15 @@ function dpc_design_save(WP_REST_Request $r) {
       $done++;
       continue;
     }
+    if ($op === 'insert') {   // a new section with a text block (a section or FAQ the check suggested): before the last section
+      $html = wp_kses_post((string) ($o['value'] ?? ''));
+      if (trim(wp_strip_all_tags($html)) === '') { $skipped[] = 'empty'; continue; }
+      $at = (int) ($o['at'] ?? -1);
+      $at = $at < 0 ? max(0, count($data) - 1) : min(count($data), $at);
+      array_splice($data, $at, 0, [dpc_content_block($html, ($data[0]['elType'] ?? '') === 'container', '')]);
+      $done++;
+      continue;
+    }
     if ($op === 'add') {
       $from = absint($o['from'] ?? 0);
       $si = (int) ($o['si'] ?? -1);
@@ -989,7 +998,9 @@ function dpc_design_script($id) {
     '.dpc-hid{opacity:.35}.dpc-tag{position:absolute;left:6px;top:6px;z-index:99999;font:600 11px system-ui,sans-serif;background:#FAEEDA;color:#633806;padding:3px 8px;border-radius:999px}' +
     '.dpc-note{position:fixed;bottom:10px;left:10px;z-index:99999;font:13px system-ui,sans-serif;background:#fff;color:#111;border:1px solid #ccc;padding:8px 10px;border-radius:8px}' +
     '.dpc-img{cursor:pointer;outline:2px dashed rgba(29,158,117,.65);outline-offset:-2px}.dpc-img:hover{outline-style:solid}' +
-    '.elementor-widget-accordion .elementor-tab-content,.elementor-widget-toggle .elementor-tab-content{display:block!important}';
+    '.elementor-widget-accordion .elementor-tab-content,.elementor-widget-toggle .elementor-tab-content{display:block!important}' +
+    '.dpc-flash{position:absolute;z-index:99998;pointer-events:none;border-radius:6px;background:rgba(250,204,21,.35);box-shadow:0 0 0 2px #f59e0b;animation:dpcf 2.8s ease-out forwards}' +
+    '@keyframes dpcf{0%,70%{opacity:1}100%{opacity:0}}';
   document.head.appendChild(css);
   if (!inFrame) {
     var n = document.createElement('div');
@@ -1026,14 +1037,17 @@ function dpc_design_script($id) {
         el.setAttribute('contenteditable', 'true');
         el.classList.add('dpc-ed');
         var start = el.innerHTML;
-        el.addEventListener('focus', function () { start = el.innerHTML; });
-        el.addEventListener('click', function (e) { e.stopPropagation(); });   // an accordion title doesn't open and close while typing
-        el.addEventListener('blur', function () {
+        var save = function () {
           if (el.innerHTML === start) return;
           start = el.innerHTML;
           send({ type: 'text', el: wg.getAttribute('data-id'), key: key,
             value: k[2] === 'text' ? el.innerText.replace(/\s+/g, ' ').trim() : el.innerHTML });
-        });
+        };
+        el._dpcSave = save;   // the check's Fix and Add link save through this too
+        el._dpcMode = k[2];
+        el.addEventListener('focus', function () { start = el.innerHTML; });
+        el.addEventListener('click', function (e) { e.stopPropagation(); });   // an accordion title doesn't open and close while typing
+        el.addEventListener('blur', save);
         el.addEventListener('keydown', function (e) { if (k[2] !== 'html' && e.key === 'Enter') { e.preventDefault(); el.blur(); } });
         el.addEventListener('paste', function (e) {
           e.preventDefault();
@@ -1052,6 +1066,63 @@ function dpc_design_script($id) {
       });
     }
   });
+  // Requests from the portal's check: show some words, change them, or turn them into a link.
+  // A change is made in the page and saved exactly like typing it.
+  var fold = function (s) { return String(s || '').replace(/[\u2018\u2019\u02bc]/g, "'").replace(/[\u201c\u201d]/g, '"').replace(/[\u2013\u2014]/g, '-').replace(/\s/g, ' ').toLowerCase(); };
+  var inNodes = function (box, want) {
+    var w = document.createTreeWalker(box, NodeFilter.SHOW_TEXT), n;
+    while ((n = w.nextNode())) { var at = fold(n.data).indexOf(want); if (at >= 0) return { node: n, at: at }; }
+    return null;
+  };
+  var flash = function (range) {
+    var host = range.startContainer.nodeType === 1 ? range.startContainer : range.startContainer.parentElement;
+    if (host) host.scrollIntoView({ block: 'center', behavior: 'smooth' });
+    setTimeout(function () {
+      var r = range.getBoundingClientRect(), b = document.createElement('div');
+      b.className = 'dpc-flash';
+      b.style.cssText = 'top:' + (r.top + window.scrollY - 4) + 'px;left:' + (r.left + window.scrollX - 4) + 'px;width:' + (r.width + 8) + 'px;height:' + (r.height + 8) + 'px';
+      document.body.appendChild(b);
+      setTimeout(function () { b.remove(); }, 2800);
+    }, 450);
+  };
+  window.addEventListener('message', function (e) {
+    if (e.origin !== P || !e.data || e.data.t !== 'dpc-cmd') return;
+    var c = e.data;
+    var reply = function (o) { o.type = 'result'; o.id = c.id; send(o); };
+    var want = fold(c.type === 'find' ? c.text : c.find).replace(/\s+/g, ' ').trim();
+    if (!want) return reply({ ok: false, why: 'not_found' });
+    var eds = Array.prototype.slice.call(root.querySelectorAll('.dpc-ed')), hit = null, el = null;
+    for (var i = 0; i < eds.length && !hit; i++) { hit = inNodes(eds[i], want); if (hit) el = eds[i]; }
+    if (!hit && c.type === 'find') hit = inNodes(root, want);
+    if (!hit) {
+      var whole = eds.filter(function (x) { return fold(x.textContent).replace(/\s+/g, ' ').indexOf(want) >= 0; })[0];
+      if (whole && c.type === 'find') { var r0 = document.createRange(); r0.selectNodeContents(whole); flash(r0); return reply({ ok: true }); }
+      return reply({ ok: false, why: whole ? 'split' : fold(root.textContent).replace(/\s+/g, ' ').indexOf(want) >= 0 ? 'locked' : 'not_found' });
+    }
+    var range = document.createRange();
+    range.setStart(hit.node, hit.at);
+    range.setEnd(hit.node, hit.at + want.length);
+    if (c.type === 'find') { flash(range); return reply({ ok: true }); }
+    if (c.type === 'link') {
+      if (el._dpcMode === 'text') return reply({ ok: false, why: 'no_links' });
+      if (hit.node.parentElement.closest('a')) return reply({ ok: false, why: 'already_link' });
+      var a = document.createElement('a');
+      a.setAttribute('href', String(c.href || ''));
+      range.surroundContents(a);
+    } else {
+      var old = hit.node.data.substr(hit.at, want.length), t = String(c.text || '');
+      if (/^[A-Z]/.test(old) && /^[a-z]/.test(t)) t = t.charAt(0).toUpperCase() + t.slice(1);   // a capital at the start stays
+      range.deleteContents();
+      range.insertNode(document.createTextNode(t));
+      el.normalize();
+    }
+    el._dpcSave();
+    var done = document.createRange();
+    done.selectNodeContents(el);
+    flash(done);
+    reply({ ok: true });
+  });
+
   // The sections: move, hide on this kind of device, remove, and + to add one
   var tops = Array.prototype.filter.call(root.querySelectorAll('[data-element_type="section"],[data-element_type="container"]'), function (s) {
     var p = s.parentElement && s.parentElement.closest('[data-element_type]');
