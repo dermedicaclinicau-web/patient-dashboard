@@ -18261,6 +18261,5 @@ a.ws-pop-o { text-decoration: none; }
 .pd-cc-btn small { font-weight: 400; opacity: .9; }
 @media (max-width: 560px) { .pd-cc-btn small { display: none; } }
 
-/* Patient page: the page makes room for the Concierge drawer, so the patient's details stay readable beside it */
-body.ccc-open.ccc-pt #content { padding-right: calc(var(--ccc-w, 420px) + 16px); transition: padding-right .2s ease; }
-@media (max-width: 900px) { body.ccc-open.ccc-pt #content { padding-right: 0; } }   /* small screens: it covers the page */
+/* Patient page: make room for the Concierge drawer on laptops and iPad landscape too (1200px+ is already covered by the calendar's rule) */
+@media (min-width: 901px) and (max-width: 1199px) { body.ccc-open.ccc-pt .page.wide { margin-right: 430px; } }
