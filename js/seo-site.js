@@ -160,7 +160,8 @@ let rankNote = "", rankPeriod = "";
 async function loadRanks(fresh) {
   try {
     const r = await api("ranks", { fresh: !!fresh });
-    ranks = new Map(Object.entries(r.pages || {}));
+    if (!r || !r.pages) throw new Error("Apps Script didn't answer with Google's numbers. Deploy a new version of the script.");
+    ranks = new Map(Object.entries(r.pages));
     rankNote = r.note || "";
     rankPeriod = r.period || "";
   } catch (e) {

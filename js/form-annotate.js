@@ -334,8 +334,71 @@ export function createAnnotator(box, src, { base = "", sets = null, marks = null
     H = Math.round(W * nh / nw);
     canvas.width = W;
     canvas.height = H;
+    buildPaper();
     redraw();
     loadInitial();
+  }
+
+  // The white (or see-through) background around the drawing doesn't take marks.
+  // Only white joined to the picture's edge counts, so white inside the drawing still does.
+  let paper = null;   // { gw, gh, out }: out[i] = 1 for background
+  function buildPaper() {
+    paper = null;
+    try {
+      const gw = Math.min(240, W), gh = Math.max(1, Math.round(gw * H / W));
+      const c = document.createElement("canvas");
+      c.width = gw;
+      c.height = gh;
+      const cg = c.getContext("2d", { willReadFrequently: true });
+      cg.drawImage(img, 0, 0, gw, gh);
+      const d = cg.getImageData(0, 0, gw, gh).data;   // a picture from another site can't be read: marks go anywhere
+      const n = gw * gh;
+      const blank = new Uint8Array(n);
+      for (let i = 0; i < n; i++) {
+        const r = d[i * 4], gg = d[i * 4 + 1], b = d[i * 4 + 2], a = d[i * 4 + 3];
+        const lo = Math.min(r, gg, b), hi = Math.max(r, gg, b);
+        blank[i] = a < 24 || (lo >= 238 && hi - lo <= 18) ? 1 : 0;
+      }
+      const out = new Uint8Array(n);
+      const stack = [];
+      const push = (i) => { if (blank[i] && !out[i]) { out[i] = 1; stack.push(i); } };
+      for (let x = 0; x < gw; x++) { push(x); push((gh - 1) * gw + x); }
+      for (let y = 0; y < gh; y++) { push(y * gw); push(y * gw + gw - 1); }
+      while (stack.length) {
+        const i = stack.pop(), x = i % gw;
+        if (x > 0) push(i - 1);
+        if (x < gw - 1) push(i + 1);
+        if (i >= gw) push(i - gw);
+        if (i < n - gw) push(i + gw);
+      }
+      let bg = 0;
+      for (let i = 0; i < n; i++) bg += out[i];
+      if (bg > n * 0.9) return;   // nearly all white (e.g. an outline drawing with gaps): marks go anywhere
+      paper = { gw, gh, out };
+    } catch (err) {
+      console.info("The picture's background couldn't be read, so marks can go anywhere on it:", err);
+    }
+  }
+  // On the background, and not within a couple of pixels of the drawing (so marks right at its edge still work)
+  function onBackground(x, y) {
+    if (!paper || !W) return false;
+    const { gw, gh, out } = paper;
+    const cx = Math.floor(x / W * gw), cy = Math.floor(y / H * gh);
+    for (let dy = -2; dy <= 2; dy++) {
+      for (let dx = -2; dx <= 2; dx++) {
+        const xx = cx + dx, yy = cy + dy;
+        if (xx >= 0 && yy >= 0 && xx < gw && yy < gh && !out[yy * gw + xx]) return false;
+      }
+    }
+    return true;
+  }
+  // A short message in place of the usual hint
+  let hintMsg = "", hintTimer = 0;
+  function flashHint(msg) {
+    hintMsg = msg;
+    showTotal();
+    clearTimeout(hintTimer);
+    hintTimer = setTimeout(() => { hintMsg = ""; showTotal(); }, 2500);
   }
 
   const tagKey = (t) => String(t || "").toLowerCase().replace(/[^a-z]/g, "");
@@ -601,6 +664,7 @@ export function createAnnotator(box, src, { base = "", sets = null, marks = null
     showHead();
     box.querySelectorAll("[data-fig]").forEach((el) => { el.textContent = figText(order[Number(el.dataset.fig)]); });
     if (!totalEl) return;
+    if (hintMsg) { totalEl.innerHTML = `<span><b>${esc(hintMsg)}</b></span>`; return; }
     if (compact) {   // the line under the toolbar: how to use it, plus any other sets' figures
       const others = order.filter((s) => s !== primary).map(setFigures).filter((x) => x.n || x.arrows).map((x) => (x.type === "label"
         ? `${x.name}: ${x.counts.map((c) => `${c.code} × ${c.n}`).join(", ")}`
@@ -658,7 +722,7 @@ export function createAnnotator(box, src, { base = "", sets = null, marks = null
   const hitMark = (x, y, setId) => {
     for (let i = ops.length - 1; i >= 0; i--) {
       const o = ops[i];
-      if (o.type === "mark" && o.setId === setId && Math.hypot(o.x - x, o.y - y) <= o.r * 1.2) return i;
+      if (o.type === "mark" && o.setId === setId && Math.hypot(o.x - x, o.y - y) <= o.r * 1.2 + px(6)) return i;
     }
     return -1;
   };
@@ -694,10 +758,22 @@ export function createAnnotator(box, src, { base = "", sets = null, marks = null
     return -1;
   };
 
+  // Marks, Dot, Line and Erase act on a tap (finger lifted without moving), so a swipe over the picture scrolls the page.
+  // Draw starts straight away, as it always has.
+  let tap = null;
   canvas.addEventListener("pointerdown", (e) => {
     if (!W) return;
+    if (tool !== "pen") { tap = { id: e.pointerId, cx: e.clientX, cy: e.clientY }; return; }
     e.preventDefault();
+    closeLblEd();
     const [x, y] = pos(e);
+    canvas.setPointerCapture(e.pointerId);
+    current = { type: "pen", colour, width: penWidth(), points: [[x, y]] };
+    ops.push(current);
+    history.push({ add: current });
+    redraw();
+  });
+  function tapAt(x, y) {
     closeLblEd();
     if (tool === "mark") {   // tapping a label: change it for this mark
       const li = hitLbl(x, y);
@@ -714,8 +790,11 @@ export function createAnnotator(box, src, { base = "", sets = null, marks = null
       return;
     }
     if (tool === "mark") {
-      const next = makeMark({ x, y, r: markRadius() });
+      const r = markRadius();
+      // Kept whole inside the picture, so a mark near the edge is easy to see and to tap off
+      const next = makeMark({ x: Math.min(Math.max(x, r), W - r), y: Math.min(Math.max(y, r), H - r), r });
       const hit = hitMark(x, y, next.setId);
+      if (hit < 0 && onBackground(x, y)) { flashHint("That's outside the picture. Tap on the picture itself to place a mark."); return; }
       if (hit >= 0) {
         const m = ops[hit];
         const same = (m.label ? m.code === next.code : m.v === next.v) && (m.tag || 0) === (next.tag || 0);
@@ -733,6 +812,7 @@ export function createAnnotator(box, src, { base = "", sets = null, marks = null
       return;
     }
     if (tool === "dot" || tool === "line") {
+      if (onBackground(x, y)) { flashHint("That's outside the picture. Tap on the picture itself."); return; }
       const av = arrowValue();
       if (av === "bad") { avalWarn = true; showTotal(); focusOther(); return; }
       if (pending && ops.includes(pending)) {   // point B: join it to point A
@@ -749,21 +829,24 @@ export function createAnnotator(box, src, { base = "", sets = null, marks = null
       changed();
       return;
     }
-    canvas.setPointerCapture(e.pointerId);
-    current = { type: "pen", colour, width: penWidth(), points: [[x, y]] };
-    ops.push(current);
-    history.push({ add: current });
-    redraw();
-  });
+  }
   canvas.addEventListener("pointermove", (e) => {
+    if (tap && tap.id === e.pointerId && Math.hypot(e.clientX - tap.cx, e.clientY - tap.cy) > 10) tap = null;   // a swipe, not a tap
     if (pending && (tool === "dot" || tool === "line") && e.pointerType === "mouse") { hover = pos(e); redraw(); return; }
     if (!current) return;
     current.points.push(pos(e));
     redraw();
   });
   const finish = () => { if (current) { current = null; changed(); } };
-  canvas.addEventListener("pointerup", finish);
-  canvas.addEventListener("pointercancel", finish);
+  canvas.addEventListener("pointerup", (e) => {
+    finish();
+    const t = tap;
+    tap = null;
+    if (!t || t.id !== e.pointerId || !W || Math.hypot(e.clientX - t.cx, e.clientY - t.cy) > 10) return;
+    const [x, y] = pos(e);
+    tapAt(x, y);
+  });
+  canvas.addEventListener("pointercancel", () => { tap = null; finish(); });   // the browser took the touch to scroll
   canvas.addEventListener("pointerleave", () => { if (hover) { hover = null; redraw(); } });
 
   const pickOne = (list, b) => list.forEach((x) => {
@@ -786,6 +869,7 @@ export function createAnnotator(box, src, { base = "", sets = null, marks = null
     box.querySelector('[data-role="sizes"]').hidden = !plain;
     if (marksRow) marksRow.classList.toggle("is-idle", t !== "mark");
     stage.classList.toggle("is-erasing", t === "erase");
+    canvas.style.touchAction = t === "pen" ? "none" : "manipulation";   // Draw keeps the finger; everything else lets the page scroll
     if (t !== "dot" && t !== "line") { pending = null; hover = null; }
     avalWarn = false;
     showAvals();
@@ -833,6 +917,7 @@ export function createAnnotator(box, src, { base = "", sets = null, marks = null
       changed();
     }
   });
+  canvas.style.touchAction = tool === "pen" ? "none" : "manipulation";
   showTotal();
   // A picture already in memory may not fire "load" again: set it up now, once everything above exists
   if (img.complete && img.naturalWidth && !W) setup();
