@@ -18261,16 +18261,6 @@ a.ws-pop-o { text-decoration: none; }
 .pd-cc-btn small { font-weight: 400; opacity: .9; }
 @media (max-width: 560px) { .pd-cc-btn small { display: none; } }
 
-/* The Concierge as a window over the patient page */
-.ccc-pop {
-  padding: 0; border: 0; border-radius: 16px; overflow: hidden;
-  width: min(560px, calc(100vw - 24px)); height: min(720px, calc(100dvh - 24px));
-  max-width: none; max-height: none; box-shadow: 0 20px 60px rgba(15, 23, 42, .3);
-}
-.ccc-pop::backdrop { background: rgba(15, 23, 42, .45); }
-.ccc-pop > .ccc {
-  position: static; inset: auto; transform: none; width: 100%; height: 100%; max-height: none;
-  border: 0; box-shadow: none; display: flex; flex-direction: column;
-}
-.ccc-pop > .ccc[hidden] { display: none; }
-.ccc-pop > .ccc .ccc-log { flex: 1; min-height: 0; overflow-y: auto; }
+/* Patient page: the page makes room for the Concierge drawer, so the patient's details stay readable beside it */
+body.ccc-open.ccc-pt #content { padding-right: calc(var(--ccc-w, 420px) + 16px); transition: padding-right .2s ease; }
+@media (max-width: 900px) { body.ccc-open.ccc-pt #content { padding-right: 0; } }   /* small screens: it covers the page */

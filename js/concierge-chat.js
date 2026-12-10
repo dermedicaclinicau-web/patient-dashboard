@@ -232,7 +232,7 @@ let panel = null;
 let scope = "calendar";      // "calendar", or "patient:<id>"
 const saved = new Map();     // scope -> { convo, shown }
 let focusPt = null;          // the patient on screen, in a patient chat: { id, pttId, name, first, ids }
-let popup = null;            // the window it opens in on a patient page
+
 function useScope(next) {
   if (next === scope) return;
   saved.set(scope, { convo, shown });
@@ -413,9 +413,8 @@ function reset(remove = false) {
   saved.clear();
   scope = "calendar";
   focusPt = null;
-  if (popup) { popup.remove(); popup = null; }
   if (panel) { panel.remove(); panel = null; }
-  document.body.classList.remove("ccc-open");
+  document.body.classList.remove("ccc-open", "ccc-pt");
   nudgeCorner(false);
 }
 
@@ -437,9 +436,8 @@ function nudgeCorner(on) {
 
 function close() {
   if (!panel) return;
-  if (popup && popup.open) { popup.close(); return; }   // the patient page's window
   panel.hidden = true;
-  document.body.classList.remove("ccc-open");
+  document.body.classList.remove("ccc-open", "ccc-pt");
   nudgeCorner(false);
 }
 
@@ -489,62 +487,57 @@ function build() {
   panel.addEventListener("keydown", (e) => { if (e.key === "Escape") { e.preventDefault(); close(); } });
 }
 
-// Opened from the calendar's Concierge button. The chat stays while you're on the calendar, even if it's closed and opened again.
-export function openConciergeChat() {
-  if (busy && scope !== "calendar") { showToast("The Concierge is still answering a question about a patient. Try again in a moment."); return; }
-  if (!panel) build();
-  if (popup && popup.open) { document.body.appendChild(panel); popup.close(); }   // back to the side panel
-  useScope("calendar");
-  focusPt = null;
-  labels();
+// The drawer on the right, under the portal's top bar. On a patient's page the page makes room for it (styles.css),
+// so the patient's page can still be scrolled and read while asking.
+function showSide() {
   const tb = document.querySelector(".topbar");
   const top = tb && getComputedStyle(tb).position !== "static" ? Math.round(tb.getBoundingClientRect().bottom) : 0;
-  panel.style.top = `${Math.max(0, top)}px`;   // under the portal's top bar
-  if (panel.hidden) nudgeCorner(true);         // checked before the panel covers the corner
+  panel.style.top = `${Math.max(0, top)}px`;
+  if (panel.hidden) nudgeCorner(true);   // checked before the panel covers the corner
   panel.hidden = false;
   document.body.classList.add("ccc-open");
+  document.body.classList.toggle("ccc-pt", !!focusPt);
+  document.documentElement.style.setProperty("--ccc-w", `${panel.offsetWidth}px`);
   draw();
   panel.querySelector("textarea").focus();
 }
 
-// Opened from a patient's page: a window over the page, about that patient. Each patient has their own chat.
+// Opened from the calendar's Concierge button. The chat stays while you're on the calendar, even if it's closed and opened again.
+export function openConciergeChat() {
+  if (busy && scope !== "calendar") { showToast("The Concierge is still answering a question about a patient. Try again in a moment."); return; }
+  if (!panel) build();
+  useScope("calendar");
+  focusPt = null;
+  labels();
+  showSide();
+}
+
+// Opened from a patient's page: the same drawer, about that patient. Each patient has their own chat.
+// The button again closes it.
 export function openPatientConcierge(patient) {
   if (!patient || !patient.id) return;
   const next = `patient:${patient.id}`;
+  if (panel && !panel.hidden && scope === next) { close(); return; }
   if (busy && scope !== next) { showToast("The Concierge is still answering another question. Try again in a moment."); return; }
   if (!panel) build();
-  if (!(popup && popup.open)) close();   // the calendar's side panel, if it's open
   useScope(next);
   const ids = [...new Set([patient.id, ...patientIds(patient)].filter(Boolean).map((s) => String(s).trim().toLowerCase()))];
   focusPt = {
     id: String(patient.id), pttId: String(patient.pttId || ""), name: String(patient.name || "this patient"),
     first: String(patient.firstName || String(patient.name || "").split(" ")[0] || "them"), ids,
   };
-  if (!popup) {
-    popup = document.createElement("dialog");
-    popup.className = "ccc-pop";
-    popup.setAttribute("aria-label", "Concierge");
-    // Closed: the chat goes back to where the calendar's side panel lives (hidden)
-    popup.addEventListener("close", () => { if (panel && panel.parentNode === popup) { panel.hidden = true; document.body.appendChild(panel); } });
-    popup.addEventListener("click", (e) => { if (e.target === popup) popup.close(); });   // a click on the dimmed page
-    document.body.appendChild(popup);
-  }
-  popup.appendChild(panel);
-  panel.style.top = "";
-  panel.hidden = false;
   labels();
-  if (!popup.open) popup.showModal();
-  draw();
-  panel.querySelector("textarea").focus();
+  showSide();
 }
 
-
-// Leaving the calendar (side panel) or the patient's page (window) closes it; logging out forgets the chats
-window.addEventListener("hashchange", () => {
-  if (!panel || panel.hidden) return;
-  const stay = popup && popup.open
-    ? !!focusPt && location.hash.startsWith(`#/patient/${encodeURIComponent(focusPt.id)}`)
-    : /^#\/calendar(\/|$)/.test(location.hash);
-  if (!stay) close();
-});
-auth.onAuthStateChanged((u) => { if (!u) reset(true); });
+// Still on the page it was opened from: the calendar, or this patient's page (by any of their IDs)
+function onItsPage() {
+  if (!focusPt) return /^#\/calendar(\/|$)/.test(location.hash);
+  const m = /^#\/patient\/([^/]+)/.exec(location.hash);
+  if (!m) return false;
+  let id = m[1];
+  try { id = decodeURIComponent(id); } catch { /* left as it is */ }
+  return focusPt.ids.includes(id.trim().toLowerCase());
+}
+// Leaving that page closes it; logging out forgets the chats
+window.addEventListener("hashchange", () => { if (panel && !panel.hidden && !onItsPage()) close(); });auth.onAuthStateChanged((u) => { if (!u) reset(true); });
