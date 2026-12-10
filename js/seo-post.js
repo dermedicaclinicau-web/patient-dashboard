@@ -929,7 +929,8 @@ export async function openPostEditor(opts = {}) {
   const draftNow = () => {
     const v = val();
     return { id: st.id, type: kind, title: v.title, html: locked ? String((item && item.content) || "") : toBlocks(body),
-      seoTitle: v.seoTitle, desc: v.desc, focus: v.focus, slug: slugify(F("slug").value) };
+      seoTitle: v.seoTitle, desc: v.desc, focus: v.focus, slug: slugify(F("slug").value),
+      page: !!st.onPage, rev: st.pageRev || 0 };   // page: read the page itself · rev: changes made on the page since
   };
   const sigOf = () => JSON.stringify(draftNow());
   const openIssues = () => (chk ? chk.issues.filter((i) => !i.done) : []);
@@ -943,8 +944,8 @@ export async function openPostEditor(opts = {}) {
     const v = val(), out = [];
     const add = (tone, msg) => out.push({ tone, msg });
     if (!v.title) add("bad", `Add a ${noun} title`);
-    const words = (body.innerText.match(/\S+/g) || []).length;
-    add(words >= 20 ? "ok" : "warn", `${words.toLocaleString()} words`);
+    const words = st.onPage ? st.pageWords : (body.innerText.match(/\S+/g) || []).length;   // on the page: counted by the check
+    if (words != null) add(words >= 20 ? "ok" : "warn", `${words.toLocaleString()} words`);
     if (!isPage) {
       add(st.featured ? "ok" : "warn", st.featured ? "Has a featured image" : "Add a featured image");
       const real = [...ov.querySelectorAll('[name="cat"]:checked')].filter((x) => !/^uncategori[sz]ed$/i.test(x.parentElement.textContent.trim()));
@@ -993,7 +994,7 @@ export async function openPostEditor(opts = {}) {
 
   async function runAssess() {
     if (chkBusy) return false;
-    if ((body.innerText.match(/\S+/g) || []).length < 20) { showToast("Write a few sentences first, then check it."); return false; }
+    if (!st.onPage && (body.innerText.match(/\S+/g) || []).length < 20) { showToast("Write a few sentences first, then check it."); return false; }
     const d = draftNow();
     const btn = ov.querySelector('[data-a="assess"]');
     chkBusy = true;
@@ -1003,6 +1004,7 @@ export async function openPostEditor(opts = {}) {
       const r = await api("assess", { draft: d });
       chk = { note: r.note || "", passed: r.passed || [], issues: (r.issues || []).map((i) => ({ ...i, done: "" })) };
       chkSig = JSON.stringify(d);
+      if (r.words != null) st.pageWords = r.words;
       if ((r.searches || []).length) $("sch").innerHTML = schHtml(r.searches);
       return true;
     } catch (ex) { showToast(errText(ex)); return false; }
@@ -1419,6 +1421,8 @@ export async function openPostEditor(opts = {}) {
           D.changed = true;
           if (liveMode && item.pending) item.pending.changed = true;
           D.undo = r.canUndo || D.undo;
+          st.pageRev = (st.pageRev || 0) + 1;   // the check shows "changed since the check"
+          changed();
           status(`Saved ${new Date().toLocaleTimeString("en-AU", { hour: "numeric", minute: "2-digit" })}`);
           if ((r.flags || []).length) showToast(`Check the wording: ${r.flags[0]}. It may break the advertising rules.`);
         } else {

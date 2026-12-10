@@ -586,9 +586,16 @@ function dpc_preview_link(WP_REST_Request $r) {
   $id = (int) $r['id'];
   $p = dpc_post_or_error($id);
   if (is_wp_error($p)) return $p;
-  $tok = wp_generate_password(24, false, false);
-  $exp = time() + 3 * DAY_IN_SECONDS;
-  update_post_meta($id, '_dpc_preview', ['t' => $tok, 'exp' => $exp]);
+  // The same link while it has more than a day left, so a preview or page view that's already open keeps working
+  $m = get_post_meta($id, '_dpc_preview', true);
+  if (is_array($m) && !empty($m['t']) && (int) ($m['exp'] ?? 0) > time() + DAY_IN_SECONDS) {
+    $tok = (string) $m['t'];
+    $exp = (int) $m['exp'];
+  } else {
+    $tok = wp_generate_password(24, false, false);
+    $exp = time() + 3 * DAY_IN_SECONDS;
+    update_post_meta($id, '_dpc_preview', ['t' => $tok, 'exp' => $exp]);
+  }
   $url = add_query_arg([$p->post_type === 'page' ? 'page_id' : 'p' => $id, 'dpc_pv' => $tok], home_url('/'));
   return ['ok' => true, 'url' => $url, 'expires' => $exp];
 }
