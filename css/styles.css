@@ -10631,6 +10631,8 @@ body.pc-open { overflow: hidden; }
 .ws-acts { display: flex; gap: 8px; align-items: center; }
 .ws-tools { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 10px; }
 .ws-tools input[type="search"] { flex: 1 1 260px; }
+.ws-tools .fe-input:not([type="search"]) { flex: 0 1 220px; width: auto; min-width: 170px; }
+@media (max-width: 640px) { .ws-tools .fe-input:not([type="search"]) { flex: 1 1 100%; } }
 .ws-chips { display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 12px; }
 .ws-chip { border: 1px solid #e2e8f0; background: #fff; border-radius: 999px; padding: 4px 11px; font-size: 13px; cursor: pointer; }
 .ws-chip em { font-style: normal; color: #64748b; margin-left: 5px; }
@@ -18176,3 +18178,7 @@ dialog.ts-dlg { margin: auto; height: fit-content; width: min(640px, calc(100vw 
 .ws-badge.ws-use.is-ac { background: #e0e7ff; color: #3730a3; }
 .ws-badge.ws-use.is-gl { background: #fce7f3; color: #9d174d; }
 .ws-uses { margin: 6px 0 0; font-size: 13px; color: #475467; }
+.ws-usecell { min-width: 120px; }
+.ws-usecell .ws-badge { margin: 0 4px 4px 0; white-space: nowrap; }
+.ws-use-sm { display: none; }
+@media (max-width: 700px) { .ws-use-sm { display: inline; } }

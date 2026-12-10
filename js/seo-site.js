@@ -221,19 +221,21 @@ export async function mountSeoSite(container, { param = "" } = {}) {
     const rows = list.filter((it) => !st.chk || hasCheck(it, st.chk));
     if (!rows.length) { $("body").innerHTML = '<p class="ws-empty">Nothing matches.</p>'; return; }
     $("body").innerHTML = `<div class="ws-wrap"><table class="ws-table"><thead><tr>
-        <th>Page</th><th>Status</th><th>How it shows in Google</th><th>Description</th><th class="ws-hide-sm">Focus keyphrase</th><th class="ws-hide-sm">Edited</th>${edit ? "<th></th>" : ""}
+        <th>Page</th><th>Status</th><th>How it shows in Google</th><th>Description</th><th class="ws-hide-sm">Focus keyphrase</th><th class="ws-hide-sm">In the portal</th><th class="ws-hide-sm">Edited</th>${edit ? "<th></th>" : ""}
       </tr></thead><tbody>${rows.slice(0, st.n).map((it) => {
         const a = aio(it);
         const t = seoTitle(it);
         const fx = edit ? fixOf(it) : "";
         return `<tr data-id="${it.id}" tabindex="0">
           <td><strong>${esc(it.title || "(no title)")}</strong><small>${esc(it.path)}</small>
-            ${it.type === "post" ? '<span class="ws-badge">Blog post</span>' : ""}${it.elementor ? '<span class="ws-badge is-el">Elementor</span>' : ""}${useBadges(it)}
+            ${it.type === "post" ? '<span class="ws-badge">Blog post</span>' : ""}${it.elementor ? '<span class="ws-badge is-el">Elementor</span>' : ""}<span class="ws-use-sm">${useBadges(it)}</span>
             ${checksOf(it).filter((c) => c[2] !== "info").map((c) => `<span class="ws-badge is-${c[2]}">${esc(c[1])}</span>`).join("")}</td>
           <td><span class="ws-pill is-${esc(it.status)}">${esc(STATUS[it.status] || it.status)}</span></td>
           <td class="ws-st">${lenTag(t.length, LIM.title)} ${esc(cut(t, 70))}${a.title ? "" : '<small>Default title</small>'}</td>
           <td>${lenTag((a.description || "").length, LIM.desc)}</td>
           <td class="ws-hide-sm">${a.focus ? esc(a.focus) : '<span class="muted">None</span>'}</td>
+          <td class="ws-hide-sm ws-usecell">${!uses ? '<span class="muted">Checking…</span>'
+            : useBadges(it) || '<span class="muted">—</span>'}</td>
           <td class="ws-hide-sm">${esc(niceDate(it.modified))}</td>
           ${edit ? `<td>${fx ? `<button type="button" class="lh-btn ws-fix" data-fix="${it.id}" data-what="${fx}">✨ Fix it</button>` : ""}</td>` : ""}</tr>`;
       }).join("")}</tbody></table></div>
