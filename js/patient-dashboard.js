@@ -173,6 +173,7 @@ const svg = (paths, cls = "") =>
   `<svg ${cls ? `class="${cls}" ` : ""}viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${paths}</svg>`;
 
 const FILE = '<path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/>';
+const SPARK_ICON = svg('<path d="M12 3l1.9 5.8L20 10l-6.1 1.2L12 17l-1.9-5.8L4 10l6.1-1.2z"/><path d="M19 17l.7 2.1L22 20l-2.3.9L19 23l-.7-2.1L16 20l2.3-.9z"/>');
 
 const ICONS = {
   back: svg('<line x1="19" y1="12" x2="5" y2="12"/><polyline points="12 19 5 12 12 5"/>'),
@@ -316,6 +317,12 @@ export async function mountPatientDashboard(container, patientId, { staff, onBac
     const refreshBtn = t.closest("[data-action='refresh-pc']");
     if (refreshBtn) { refreshAll(refreshBtn); return; }
     if (t.closest("[data-action='merge-info']")) { mergeInfo(); return; }
+    if (t.closest("[data-action='concierge']")) {
+      import("./concierge-chat.js")
+        .then((m) => m.openPatientConcierge(patient))
+        .catch((err) => { console.error("Concierge not loaded:", err); showToast("The Concierge couldn't open. Refresh and try again."); });
+      return;
+    }
     if (t.closest("[data-action='add-reminder']")) { addReminderFlow(); return; }
     if (t.closest("[data-action='rx-write']")) { location.hash = `#/prescriptions/new/${encodeURIComponent(patient.id)}`; return; }
     if (t.closest("[data-action='paste-notes']")) {
@@ -481,6 +488,11 @@ export async function mountPatientDashboard(container, patientId, { staff, onBac
       <button type="button" class="btn-ghost sm" data-action="expand-all">Expand all</button>
       <button type="button" class="btn-ghost sm" data-action="collapse-all">Collapse all</button>
     </div>
+
+    ${can("menu.calendar") ? `<div class="pd-cc-row">
+      <button type="button" class="pd-cc-btn" data-action="concierge">${SPARK_ICON}<span>Concierge</span>
+        <small>Ask about ${escapeHtml(patient.firstName || patient.name)}'s bookings</small></button>
+    </div>` : ""}
 
     ${preConsultHtml()}
 
