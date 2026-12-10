@@ -8,6 +8,7 @@ import { ref, uploadBytesResumable } from "https://www.gstatic.com/firebasejs/10
 import { doc, getDoc, setDoc, serverTimestamp, onSnapshot } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
 import { callApi } from "./appointments.js";
 import { toDateKey } from "./utils.js";
+import { setBusy } from "./force-refresh.js";
 
 
 /* ===================== State ===================== */
@@ -38,6 +39,22 @@ const watchers = new Map();        // recId → stop watching its job
 const LIVE_BUSY = ["recording", "paused", "stopping"];
 const elapsed = () => live.elapsedMs + (live.status === "recording" ? performance.now() - runStart : 0);
 const myUid = () => (auth.currentUser && auth.currentUser.uid) || "";
+
+// Why recordings stop. Read it in any tab's console: JSON.parse(localStorage.getItem("dm-rec-log"))
+const LOG_KEY = "dm-rec-log";
+function recLog(event, extra = {}) {
+  const entry = {
+    at: new Date().toISOString(), event, recId: live.recId, status: live.status,
+    patient: live.patient && live.patient.name, hidden: document.hidden,
+    caller: (new Error().stack || "").split("\n").slice(2, 6).map((s) => s.trim()).join(" | "), ...extra,
+  };
+  try {
+    const list = JSON.parse(localStorage.getItem(LOG_KEY) || "[]");
+    list.push(entry);
+    localStorage.setItem(LOG_KEY, JSON.stringify(list.slice(-150)));
+  } catch { /* not essential */ }
+  console.warn("[recorder]", event, entry);
+}
 
 export function getState() {
   const l = { ...live, elapsedMs: elapsed() };
@@ -118,6 +135,13 @@ if (bc) {
     // Another tab is starting a recording: complete this one (it's kept, uploads and becomes notes as usual)
     if (m.type === "stop-request") {
       if (live.status === "recording" || live.status === "paused") {
+        // The same patient in another tab: keep this one. The other tab gives up after 10 s and says it's recording elsewhere.
+        if (m.patient && m.patient.id && live.patient && m.patient.id === live.patient.id) {
+          recLog("stop-request-ignored-same-patient", { fromTab: m.tab });
+          announceLive();
+          return;
+        }
+        recLog("stop-request-from-other-tab", { by: m.patient && m.patient.name, fromTab: m.tab });
         const stopped = live.patient;
         completeRecording({ park: true })
           .then(() => window.dispatchEvent(new CustomEvent("recording-taken-over", { detail: { stopped, by: m.patient || null } })))
@@ -134,7 +158,19 @@ if (bc) {
   try { bc.postMessage({ type: "ask", tab: TAB_ID }); } catch { /* not essential */ }
 }
 // A tab that crashed never says it stopped: forget it after 15 seconds of silence
-setInterval(() => { if (remote && Date.now() - remote.at > 15000) { remote = null; emit(); } }, 5000);
+// A tab that crashed never says it stopped. Background tabs (Chromebooks especially) send their heartbeat late,
+// so the microphone lock decides: while another tab holds it, that recording is still going.
+setInterval(async () => {
+  if (!remote || Date.now() - remote.at < 15000) return;
+  if (navigator.locks && navigator.locks.query && !held.has(MIC_LOCK)) {
+    try {
+      const s = await navigator.locks.query();
+      if ((s.held || []).some((l) => l.name === MIC_LOCK)) { remote.at = Date.now(); return; }
+    } catch { /* falls through */ }
+  }
+  remote = null;
+  emit();
+}, 5000);
 window.addEventListener("pagehide", () => {
   if (bc && LIVE_BUSY.includes(live.status)) {
     try { bc.postMessage({ type: "live", tab: TAB_ID, status: "idle" }); } catch { /* closing */ }
@@ -450,7 +486,9 @@ async function stopRecorder() {
 // takeOver: a recording already running (here or in another tab) is paused for later, then this one starts.
 // continuesId / priorMs: the earlier recording this one joins (found here if not given).
 // → { recId, stopped, continues } where stopped is the patient whose recording was paused (or null).
-export async function startRecording(patient, staff, { takeOver = false, continuesId = "", priorMs = 0, separate = false, offer = null } = {}) {
+// pinned: the rest of an appointment already under way (microphone back, or Continue recording): it joins exactly
+// continuesId, the server isn't asked, and there's no join / separate switch
+export async function startRecording(patient, staff, { takeOver = false, continuesId = "", priorMs = 0, separate = false, offer = null, pinned = false } = {}) {
   let stopped = null;
   if (isRecorderBusy()) {
     if (!takeOver || live.status === "stopping") {
@@ -467,7 +505,7 @@ export async function startRecording(patient, staff, { takeOver = false, continu
     if (takeOver) {
       // Ask the tab that's recording to pause it, then wait (up to 10 seconds) for the microphone
       stopped = (remote && remote.patient) || stopped || { name: "the other patient" };
-      try { if (bc) bc.postMessage({ type: "stop-request", tab: TAB_ID, patient: { name: patient.name } }); } catch { /* no channel */ }
+      try { if (bc) bc.postMessage({ type: "stop-request", tab: TAB_ID, patient: { id: patient.id, name: patient.name } }); } catch { /* no channel */ }
       for (let i = 0; i < 40 && !(await holdLock(MIC_LOCK)); i++) await new Promise((r) => setTimeout(r, 250));
     }
     if (!held.has(MIC_LOCK)) {
@@ -493,7 +531,7 @@ export async function startRecording(patient, staff, { takeOver = false, continu
   // Chose to continue: that recording. Chose a new appointment: none. Neither given (older callers): this device's guess.
   const cont = REC_ID_RE.test(String(continuesId || "")) ? { id: String(continuesId), ms: Number(priorMs) || 0 }
     : separate ? null : localContinuation(patient.id);
-  const off = offer && REC_ID_RE.test(String(offer.id || ""))
+  const off = pinned ? null : offer && REC_ID_RE.test(String(offer.id || ""))
     ? { id: String(offer.id), ms: Number(offer.ms) || 0, time: String(offer.time || "") }
     : cont ? { id: cont.id, ms: cont.ms, time: "" } : null;
   Object.assign(live, {
@@ -519,9 +557,16 @@ export async function startRecording(patient, staff, { takeOver = false, continu
   };
 
   // Microphone unplugged / permission revoked: save what we have
-  stream.getAudioTracks().forEach((t) => {
-    t.onended = () => { if (live.status === "recording" || live.status === "paused") completeRecording(); };
+    stream.getAudioTracks().forEach((t) => {
+    t.onended = () => {
+      if (live.status !== "recording" && live.status !== "paused") return;
+      recLog("mic-ended", { label: t.label });
+      recoverMic();
+    };
+    t.onmute = () => recLog("mic-muted", { label: t.label });
+    t.onunmute = () => recLog("mic-unmuted", { label: t.label });
   });
+  mediaRecorder.onerror = (e) => recLog("recorder-error", { error: String((e && e.error && (e.error.name + ": " + e.error.message)) || e) });
 
   mediaRecorder.start(5000); // a chunk every 5 seconds
   runStart = performance.now();
@@ -529,9 +574,43 @@ export async function startRecording(patient, staff, { takeOver = false, continu
   acquireWakeLock();
   startTick();
   emit();
-  lookupContinuation(patient, recId);   // checks with the server even when this device found one
+  if (!pinned) lookupContinuation(patient, recId);   // checks with the server even when this device found one
   return { recId, stopped, continues: cont ? cont.id : "" };
 }
+
+// The microphone dropped (Chromebook asleep, lid closed, headset unplugged): this part is saved and uploads,
+// then a new part starts that joins the same notes. If the microphone can't come back, it's left paused to Continue.
+let micRecovering = false;
+async function recoverMic() {
+  if (micRecovering) return;
+  micRecovering = true;
+  setBusy("mic-recover", true);   // "Update everyone's portal" waits while the microphone comes back
+  const patient = live.patient;
+  const who = live.staff;
+  const wasPaused = live.status === "paused";
+  const contId = live.continuesId || live.recId;
+  const prior = (live.priorMs || 0) + elapsed();
+  try {
+    await completeRecording({ park: true });
+    for (let i = 0; i < 3; i++) {
+      await new Promise((r) => setTimeout(r, 1500 * (i + 1)));
+      try {
+        await startRecording(patient, who, { continuesId: contId, priorMs: prior, pinned: true });
+        if (wasPaused) pauseRecording();
+        recLog("mic-recovered", { attempt: i + 1 });
+        window.dispatchEvent(new CustomEvent("recording-mic-recovered", { detail: { patient } }));
+        return;
+      } catch (e) {
+        recLog("mic-recover-failed", { attempt: i + 1, error: String((e && e.name) || e) });
+      }
+    }
+    window.dispatchEvent(new CustomEvent("recording-stopped-itself", { detail: { reason: "mic-ended", patient } }));
+  } finally {
+    micRecovering = false;
+    setBusy("mic-recover", false);
+  }
+}
+export const isRecoveringMic = () => micRecovering;
 
 // The microphone itself: muted while paused, so nothing is captured even where the browser can't pause its recorder
 function micOn(on) {
@@ -568,6 +647,7 @@ export function resumeRecording() {
 // park: stopped for another patient, so it shows as paused and can be continued
 export async function completeRecording({ park: parkIt = false } = {}) {
   if (live.status !== "recording" && live.status !== "paused") return;
+  recLog(parkIt ? "complete-parked" : "complete", { elapsedMs: Math.round(elapsed()) });
   if (live.status === "recording") live.elapsedMs += performance.now() - runStart;
   live.status = "stopping";
   emit();
@@ -598,6 +678,7 @@ export async function cancelRecording() {
 // On logout: stop the mic and any uploads, but KEEP the audio on the device for upload at the next login
 export async function suspendRecorder() {
   if (live.status === "recording" || live.status === "paused") {
+    recLog("suspended (logout / auth change)", { elapsedMs: Math.round(elapsed()) });
     if (live.status === "recording") live.elapsedMs += performance.now() - runStart;
     await stopRecorder();
     await putMeta(metaFromLive()).catch(() => {});
@@ -855,7 +936,9 @@ window.addEventListener("beforeunload", (e) => {
   }
 });
 
+window.addEventListener("pagehide", () => { if (isRecorderBusy()) recLog("pagehide-while-recording"); });
 document.addEventListener("visibilitychange", () => {
+  if (isRecorderBusy()) recLog(document.hidden ? "tab-hidden" : "tab-visible");
   if (document.visibilityState === "visible" && (live.status === "recording" || live.status === "paused")) {
     acquireWakeLock(); // wake lock is dropped when the tab is hidden
   }

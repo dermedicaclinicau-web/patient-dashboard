@@ -149,6 +149,15 @@ export function initRecordingBar(currentStaff) {
       showToast(`${stopped ? `${stopped.name}'s` : "The last"} recording is paused and saved${
         by && by.name ? ` while ${by.name} is recorded` : ""}. Continue it from the recording bar when you're ready.`);
     });
+
+    window.addEventListener("recording-mic-recovered", (e) => {
+      const p = e.detail && e.detail.patient;
+      showToast(`The microphone dropped out for a moment. ${p ? `${p.name}'s` : "The"} recording carried on and joins the same notes.`);
+    });
+    window.addEventListener("recording-stopped-itself", (e) => {
+      const p = e.detail && e.detail.patient;
+      showToast(`The microphone was lost, so ${p ? `${p.name}'s` : "the"} recording is saved and paused. Press Continue recording when the microphone is back. It joins the same notes.`);
+    });
     // Notes deleted: their chip goes too
     window.addEventListener("recording-deleted", (e) => {
       const j = getState().jobs.find((x) => x.transcriptId === e.detail.id);
@@ -416,7 +425,10 @@ function startFor(patient, btn, { direct = false } = {}) {
 }
 
 // Opens the Consultation tab. Called straight from a click (nothing awaited first), so the browser lets the tab open.
+let lastConsultOpen = 0;
 function openConsult(patient, choice, btn) {
+  if (Date.now() - lastConsultOpen < 4000) return;   // a double-click mustn't open two Consultation tabs
+  lastConsultOpen = Date.now();
   const o = choice && choice.offer;
   const tail = o ? `/${choice.join ? "join" : "new"}/${encodeURIComponent(o.id)}/${Math.round(o.ms || 0)}/${encodeURIComponent(o.time || "")}` : "";
   const url = `${location.href.split("#")[0]}#/consult/new/${encodeURIComponent(patient.id)}${tail}`;

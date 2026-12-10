@@ -1,7 +1,7 @@
 // The Consultation tab: opened by Start appointment. Records here, then shows the notes as soon as they're written.
 import {
   subscribe, getState, startRecording, pauseRecording, resumeRecording, completeRecording, cancelRecording,
-  uploadNow, retryProcessing, discardJob, markAnnounced, setJoin,
+  uploadNow, retryProcessing, discardJob, markAnnounced, setJoin, isRecoveringMic,
 } from "./recorder.js";
 import { setRecordingPatient } from "./recording-bar.js";
 import { getPatient } from "./patients.js";
@@ -78,14 +78,35 @@ export function mountConsultPage(container, param = "", { staff = null } = {}) {
   let ended = "";            // "deleted" after Cancel or Discard
   let blocked = false;       // another tab was already recording when this one tried to start
   let replaced = "";         // the patient whose recording was stopped so this one could start
+  const chain = new Set();   // this consultation's recordings: each part, and the earlier notes it joins
+  // Paused (microphone lost, or another patient started): this consultation can be continued from here
+  const parkedHere = () => {
+    const s = getState();
+    if (s.live.status !== "idle" || isRecoveringMic() || !patient || !patient.id) return null;
+    return (s.parked || []).find((p) => p.patient.id === patient.id && chain.has(p.recId)) || null;
+  };
   const me = () => ({ uid: (staff && staff.uid) || (auth.currentUser && auth.currentUser.uid) || "", name: (staff && staff.name) || "" });
 
   function viewOf(s) {
     if (ended) return { kind: "ended" };
     const L = s.live;
-    if (recId && L.recId === recId && L.status !== "idle") return { kind: "live", L };
+    // The microphone dropped and came back: the new part belongs to this consultation, so this tab follows it
+    if (recId && L.status !== "idle" && L.recId !== recId && L.continuesId && chain.has(L.continuesId)
+        && patient && L.patient && L.patient.id === patient.id) {
+      recId = L.recId;
+      history.replaceState(null, "", `#/consult/${encodeURIComponent(recId)}`);
+    }
+    if (recId && L.recId === recId && L.status !== "idle") {
+      chain.add(L.recId);
+      if (L.continuesId) chain.add(L.continuesId);
+      return { kind: "live", L };
+    }
     const j = recId ? s.jobs.find((x) => x.recId === recId) : null;
-    if (j) return { kind: "job", j };
+    if (j) {
+      chain.add(j.recId);
+      if (j.continuesId) chain.add(j.continuesId);
+      return { kind: "job", j };
+    }
     // This consultation is being recorded in another tab (a copy of the tab, or its link opened again)
     if (recId && s.remote && s.remote.recId === recId) return { kind: "elsewhere" };
     if (server) return server.status === "missing" ? { kind: "missing" } : { kind: "server", j: server };
@@ -213,7 +234,11 @@ export function mountConsultPage(container, param = "", { staff = null } = {}) {
         ${mine ? '<button type="button" class="lh-btn is-primary" data-cs="process">Try again</button>' : ""}</div>`;
     }
     const stuck = BAD.includes(j.status) || j.status === "recovered";
-    return stepsHtml(j) + msg + grid(stuck ? "Waiting for the recording." : "Being written…", !stuck);
+    const pk = parkedHere();
+    const cont = pk ? `<div class="cs-alert"><p><strong>The recording is paused.</strong> What was recorded is saved.
+        If the appointment is still going, carry on recording. It joins the same notes.</p>
+      <button type="button" class="lh-btn is-primary" data-cs="continue">Continue recording</button></div>` : "";
+    return cont + stepsHtml(j) + msg + grid(stuck ? "Waiting for the recording." : "Being written…", !stuck);
   }
 
   // Only the numbers that change every second (the page isn't redrawn for these)
@@ -241,7 +266,8 @@ export function mountConsultPage(container, param = "", { staff = null } = {}) {
     if (!patient) patient = (v.L && v.L.patient) || (v.j && v.j.patient) || null;
     const key = [v.kind, v.L && v.L.status, v.L && v.L.continuesId, v.L && v.L.offer && v.L.offer.id,
       v.j && v.j.status, v.j && v.j.stage, v.j && v.j.transcriptId,
-      starting, startError, patient && patient.name, patient && patient.id, s.remote ? s.remote.recId : ""].join("|");
+      starting, startError, patient && patient.name, patient && patient.id, s.remote ? s.remote.recId : "",
+      parkedHere() ? "parked" : ""].join("|");
     if (key !== lastKey) {
       lastKey = key;
       viewEl.innerHTML = headHtml(v) + bodyHtml(v);
@@ -312,8 +338,31 @@ export function mountConsultPage(container, param = "", { staff = null } = {}) {
           title: "Cancel and delete this recording?",
           message: "The audio is deleted and no notes are written. This can't be undone.",
           confirmLabel: "Delete recording", tone: "danger",
-        })) { await cancelRecording(); ended = "deleted"; }
-      }       else if (a === "retry-start") begin();
+        })) {
+          const gone = recId;
+          await cancelRecording();
+          // After a microphone drop only this last part is deleted: the earlier part is saved and still becomes notes
+          const earlier = getState().jobs.filter((x) => chain.has(x.recId) && x.recId !== gone).pop();
+          if (earlier) {
+            recId = earlier.recId;
+            history.replaceState(null, "", `#/consult/${encodeURIComponent(recId)}`);
+            showToast("This part was deleted. What was recorded before the microphone dropped is kept and still becomes notes.");
+          } else ended = "deleted";
+        }
+      } else if (a === "continue") {
+        const p = parkedHere();
+        if (p) {
+          b.disabled = true;
+          try {
+            const res = await startRecording(patient, me(), { continuesId: p.recId, priorMs: p.elapsedMs || 0, pinned: true });
+            recId = (res && res.recId) || getState().live.recId;
+            history.replaceState(null, "", `#/consult/${encodeURIComponent(recId)}`);
+          } catch (err) {
+            b.disabled = false;
+            showToast(micText(err));
+          }
+        }
+      } else if (a === "retry-start") begin();
       else if (a === "close-tab") {
         window.close();   // works for tabs the portal opened
         setTimeout(() => { if (!window.closed) showToast("You can close this tab now."); }, 300);
@@ -338,6 +387,9 @@ export function mountConsultPage(container, param = "", { staff = null } = {}) {
   });
 
   const unsub = subscribe((s) => draw(s));
+  // The microphone couldn't come back: show Continue recording
+  const onMicLost = () => setTimeout(() => draw(getState()), 0);
+  window.addEventListener("recording-stopped-itself", onMicLost);
   // Left this page: tidy up
   const onHash = () => setTimeout(() => { if (!root.isConnected) leave(); }, 0);
   window.addEventListener("hashchange", onHash);
@@ -345,6 +397,7 @@ export function mountConsultPage(container, param = "", { staff = null } = {}) {
     unsub();
     if (stopServer) stopServer();
     window.removeEventListener("hashchange", onHash);
+    window.removeEventListener("recording-stopped-itself", onMicLost);
     document.body.classList.remove("is-consult");
     detachSoapPanel();
   }

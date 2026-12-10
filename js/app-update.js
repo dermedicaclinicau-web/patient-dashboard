@@ -45,6 +45,15 @@ function pageBusy() {
 }
 try { performance.setResourceTimingBufferSize(1000); } catch { /* older browsers */ }
 
+// A consultation recording in any tab on this device (recorder.js holds the "dm-mic" lock while recording or paused)
+async function recordingActive() {
+  try {
+    if (!navigator.locks || !navigator.locks.query) return false;
+    const s = await navigator.locks.query();
+    return (s.held || []).some((l) => l.name === "dm-mic");
+  } catch { return false; }
+}
+
 const pageUrl = () => location.origin + location.pathname + location.search;
 // This site's own scripts and styles this page has loaded (Firebase and other sites are left out).
 // Kept with their ?v= so they match the copy the browser really has.
@@ -123,6 +132,13 @@ async function offer() {
 async function update(btn) {
   if (updating) return;
   updating = true;
+  // Never reload over a recording, in this tab or another (the Consultation tab). It updates once the recording ends.
+  if (await recordingActive()) {
+    updating = false;
+    if (btn) window.alert("A consultation is being recorded. Get the latest version once it has finished.");
+    console.warn("Portal update waiting: a recording is in progress");
+    return;
+  }
   if (btn) { btn.disabled = true; btn.textContent = "Updating…"; }
   if (readySig) { try { localStorage.setItem(LAST_KEY, readySig); } catch { /* private mode */ } }
   // The new files go into the browser's copy first, so the reload uses them

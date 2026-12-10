@@ -609,8 +609,8 @@ add_action('pre_get_posts', function ($q) {
 
 add_filter('posts_results', function ($posts, $q) {
   $id = (!is_admin() && $q->is_main_query()) ? dpc_preview_ok() : 0;
-  if ($id && count($posts) === 1 && (int) $posts[0]->ID === $id && $posts[0]->post_status !== 'publish') {
-    $posts[0]->post_status = 'publish';   // shown as it will look; nothing is saved
+  if ($id && count($posts) === 1 && (int) $posts[0]->ID === $id) {
+    if ($posts[0]->post_status !== 'publish') $posts[0]->post_status = 'publish';   // a draft shown as it will look; nothing is saved
     if (!defined('DONOTCACHEPAGE')) define('DONOTCACHEPAGE', true);
     nocache_headers();
     add_action('wp_head', function () { echo "<meta name=\"robots\" content=\"noindex, nofollow\">\n"; }, 1);
@@ -622,6 +622,9 @@ add_filter('posts_results', function ($posts, $q) {
   }
   return $posts;
 }, 10, 2);
+
+// A preview link stays on its own address. WordPress would otherwise send a live page to its normal address and drop the link.
+add_filter('redirect_canonical', function ($to) { return !empty($_GET['dpc_pv']) && dpc_preview_ok() ? false : $to; });
 
 /* ---------- + New WebContent: Design view (Elementor drafts) ---------- */
 

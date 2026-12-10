@@ -590,6 +590,7 @@ export async function openPostEditor(opts = {}) {
   body.innerHTML = toEditor(item ? item.contentView || item.content || "" : dr ? dr.html || textToHtml(dr.text) : "");
   tidy();
   let locked = false;
+  st.onPage = !!(item && item.elementor && !item.portalBlock);   // Elementor: the page itself shows here, not the Write canvas
   const applyLock = () => {
     const why = lockReason();
     locked = !!why;
@@ -607,6 +608,8 @@ export async function openPostEditor(opts = {}) {
         pend ? ` <span class="ws-pe-saved">Changes waiting to publish${pend.by ? `, started by ${esc(pend.by)}` : ""}</span>` : ""}${
         st.vundo ? ' <button type="button" class="lh-btn is-quiet" data-a="vundo">↶ Undo the last publish</button>' : ""}`
       : st.editUrl ? ` <a href="${esc(st.editUrl)}" target="_blank" rel="noopener">Edit in WordPress ↗</a>` : ""}` : "";
+    $("wrap").style.display = st.onPage ? "none" : "";   // Elementor: the page itself shows instead
+    if (st.onPage) $("lock").hidden = true;
   };
   applyLock();
   document.execCommand("defaultParagraphSeparator", false, "p");
@@ -1299,7 +1302,9 @@ export async function openPostEditor(opts = {}) {
   // A draft is changed directly. A live page or post is changed on a hidden copy, so nothing on the website changes until
   // Publish changes (a clinician's sign-off, added to the Change log, and it can be undone). The page runs the plugin's
   // Design script (preview link + &dpc_design=1), which sends each change here. Changes are saved one at a time, in order.
-  async function openDesign() {
+  async function openDesign(o = {}) {
+    if (st.dv) { st.dv.full(); return; }   // already open: full screen
+    const inline = !!o.inline;
     const liveMode = isLive();
     if (!liveMode && (!st.id || dirty())) { if (!(await save({}, "Draft saved"))) return; }
     if (!item || !item.elementor) {
@@ -1307,55 +1312,66 @@ export async function openPostEditor(opts = {}) {
         : `This ${noun} isn't built with Elementor.`);
       return;
     }
-    let did = st.id, link = null, info0;
+    const failed = (msg) => {
+      st.dv = null;
+      if (inline) { st.onPage = false; applyLock(); }   // show the banner and its button instead
+      showToast(msg);
+    };
+    // A live page: its copy when there are changes waiting, otherwise the live page itself until the first change
+    let did = st.id, link = null, liveLink = null, info0 = { elementor: true, canUndo: "" };
+    st.dv = { full: () => {} };
     try {
       if (liveMode) {
-        const d = await api("draftStart", { id: st.id });
-        did = d.draft.id;
-        item.pending = d.draft;
-        if (d.created && opts.onSaved) opts.onSaved({ ...item });
-        link = await api("preview", { id: did });
+        liveLink = await api("preview", { id: st.id });
+        if (item.pending) { did = item.pending.id; link = await api("preview", { id: did }); info0 = await api("designGet", { id: did }); }
+        else { did = 0; link = liveLink; }
       } else {
         if (!pvLink || pvLink.expires * 1000 < Date.now() + 3600e3) pvLink = await api("preview", { id: st.id });
         link = pvLink;
+        info0 = await api("designGet", { id: st.id });
       }
-      info0 = await api("designGet", { id: did });
-    } catch (ex) { showToast(errText(ex)); return; }
-    if (!info0.elementor) { showToast(`This ${noun}'s design couldn't be read. Open it in Elementor.`); return; }
+    } catch (ex) { failed(errText(ex)); return; }
+    if (!info0.elementor) { failed(`This ${noun}'s design couldn't be read. Open it in Elementor.`); return; }
     const origin = new URL(link.url).origin;
-    const elUrl = liveMode ? item.pending.elementorUrl : item.elementorUrl || st.editUrl;
-    const D = { dev: "desk", y: 0, undo: info0.canUndo || "", changed: !!(liveMode && item.pending.changed),
+    const D = { dev: "desk", y: 0, undo: info0.canUndo || "", changed: !!(liveMode && item.pending && item.pending.changed),
       q: Promise.resolve(), lib: {}, at: 0, ready: false };
     const W = { desk: 1280, tab: 820, mob: 390 };
     const m = document.createElement("div");
-    m.className = "np-pv np-dv";
+    m.className = inline ? "np-dv is-inline" : "np-pv np-dv";
     m.innerHTML = `<div class="np-pv-bar">
-        <div class="np-seg"><button type="button" data-dv="write">${liveMode ? "Details" : "Write"}</button><button type="button" class="on">On the page</button></div>
+        ${inline ? "" : `<div class="np-seg"><button type="button" data-dv="write">${liveMode ? "Details" : "Write"}</button><button type="button" class="on">On the page</button></div>`}
         <div class="np-seg"><button type="button" class="on" data-dev="desk">Computer</button><button type="button" data-dev="tab">Tablet</button><button type="button" data-dev="mob">Phone</button></div>
         <span class="np-dv-st" data-role="st"></span><span class="inv-spacer"></span>
         <button type="button" class="lh-btn" data-dv="undo">↶ Undo</button>
-        ${liveMode ? `<button type="button" class="lh-btn is-quiet" data-dv="discard">Discard changes</button>${
-          pub ? '<button type="button" class="lh-btn is-primary" data-dv="pub">Publish changes…</button>' : ""}` : ""}
-        <a class="lh-btn is-quiet" href="${esc(elUrl)}" target="_blank" rel="noopener">Open in Elementor ↗</a>
-        <button type="button" class="lh-btn${liveMode ? "" : " is-primary"}" data-dv="x">${liveMode ? "Close" : "Done"}</button></div>
-      ${liveMode ? `<div class="np-dv-live">You're changing a copy. The live ${noun} stays as it is until ${pub ? "you press Publish changes"
-        : "someone with “Website: publish and remove” publishes the changes"}.</div>` : ""}
+        <span class="np-dv-acts" data-role="acts"></span>
+        <a class="lh-btn is-quiet" data-role="elurl" href="#" target="_blank" rel="noopener">Open in Elementor ↗</a>
+        ${inline ? '<button type="button" class="lh-btn is-quiet" data-dv="full" title="Full screen">⤢ Full screen</button>'
+          : `<button type="button" class="lh-btn${liveMode ? "" : " is-primary"}" data-dv="x">${liveMode ? "Close" : "Done"}</button>`}</div>
+      <div class="np-dv-live" data-role="note" hidden></div>
       <div class="np-dv-body">
         <div class="np-pv-stage"><div class="np-pv-frame is-desk"><iframe title="Edit on the page"></iframe></div></div>
         <aside class="np-lib" hidden></aside></div>
-      <p class="np-pv-note">Click any words to change them, or a photo to replace it. Hover a section for ↑ ↓, hide and remove, and use + to add a section. Each change saves to the ${liveMode ? "copy" : "draft"} straight away.</p>`;
-    ov.appendChild(m);
+      <p class="np-pv-note">Click any words to change them, or a photo to replace it. Hover a section for ↑ ↓, hide and remove, and use + to add a section. Each change saves straight away.</p>`;
+    if (inline) { $("lock").hidden = true; $("wrap").style.display = "none"; $("wrap").after(m); }
+    else ov.appendChild(m);
+    st.dv = { full: () => { if (inline) { m.classList.add("is-full"); syncFull(); } } };
     const stage = m.querySelector(".np-pv-stage"), frame = m.querySelector(".np-pv-frame"), ifr = m.querySelector("iframe");
     const lib = m.querySelector(".np-lib"), stEl = m.querySelector('[data-role="st"]');
     const status = (t) => { stEl.textContent = t; };
     const drawUndo = () => { m.querySelector('[data-dv="undo"]').disabled = !D.undo; };
     const fit = () => {
+      if (!m.isConnected) { window.removeEventListener("resize", fit); return; }
       const w = W[D.dev], h = stage.clientHeight - 32;
       const k = Math.min(1, (stage.clientWidth - 32) / w);
       frame.className = `np-pv-frame is-${D.dev === "mob" ? "mob" : "desk"}`;
       frame.style.width = `${Math.round(w * k)}px`;
       frame.style.height = `${h}px`;
       ifr.style.cssText = `width:${w}px;height:${Math.round(h / k)}px;transform:scale(${k});transform-origin:0 0`;
+    };
+    const syncFull = () => {
+      const b = m.querySelector('[data-dv="full"]');
+      if (b) b.textContent = m.classList.contains("is-full") ? "⤡ Smaller" : "⤢ Full screen";
+      requestAnimationFrame(fit);
     };
     const load = () => {
       D.ready = false;
@@ -1365,11 +1381,39 @@ export async function openPostEditor(opts = {}) {
     ifr.addEventListener("load", () => setTimeout(() => {
       if (!D.ready && m.isConnected) status("The page didn't answer. If it stays blank, the website is blocking it: use Open in Elementor.");
     }, 2500));
+    // The buttons and the note that depend on whether there's a copy
+    const drawLive = () => {
+      const acts = m.querySelector('[data-role="acts"]'), note = m.querySelector('[data-role="note"]');
+      m.querySelector('[data-role="elurl"]').href = liveMode && did && item.pending ? item.pending.elementorUrl : item.elementorUrl || st.editUrl;
+      if (!liveMode) { acts.innerHTML = ""; note.hidden = true; return; }
+      acts.innerHTML = did
+        ? `<button type="button" class="lh-btn is-quiet" data-dv="discard">Discard changes</button>${
+          pub ? '<button type="button" class="lh-btn is-primary" data-dv="pub">Publish changes…</button>' : ""}`
+        : st.vundo ? '<button type="button" class="lh-btn is-quiet" data-dv="vundo">↶ Undo the last publish</button>' : "";
+      note.hidden = false;
+      note.textContent = did
+        ? `You're changing a copy. The live ${noun} stays as it is until ${pub ? "you press Publish changes" : "someone with “Website: publish and remove” publishes the changes"}.`
+        : `This is the live ${noun}. Click any words or photo to change them: changes go on a copy, and the live ${noun} stays as it is until they're published.`;
+    };
+    // The first change to a live page makes the copy, and the page reloads from it
+    async function ensureCopy() {
+      if (!liveMode || did) return false;
+      status("Making a copy to change…");
+      const d = await api("draftStart", { id: st.id });
+      did = d.draft.id;
+      item.pending = d.draft;
+      if (opts.onSaved) opts.onSaved({ ...item });
+      link = await api("preview", { id: did });
+      drawLive();
+      drawPage();
+      return true;
+    }
 
     // One change at a time, in order
     async function saveOps(ops, reload) {
       status("Saving…");
       try {
+        if (await ensureCopy()) reload = true;
         const r = await api("designSave", { id: did, ops });
         if (r.changed) {
           D.changed = true;
@@ -1413,6 +1457,7 @@ export async function openPostEditor(opts = {}) {
 
     // Messages from the page: only from the website, only from this frame
     const onMsg = (e) => {
+      if (!m.isConnected) { window.removeEventListener("message", onMsg); return; }
       if (e.origin !== origin || e.source !== ifr.contentWindow || !e.data || e.data.t !== "dpc") return;
       const d = e.data;
       if (d.type === "ready") { D.ready = true; status(d.ok ? "" : "This page's design couldn't be read here. Use Open in Elementor."); }
@@ -1443,7 +1488,7 @@ export async function openPostEditor(opts = {}) {
     function drawPubPanel() {
       const opt = (p) => `<option value="${esc(p.name)}"${p.name === st.revBy ? " selected" : ""}>${esc(p.name)}</option>`;
       lib.innerHTML = `<div class="np-lib-h"><b>Publish the changes</b><button type="button" class="lh-btn is-quiet" data-dv="libx" aria-label="Close">✕</button></div>
-        <p class="ws-pe-note">They replace the live ${noun} straight away and go in the Change log. You can undo the last publish from the ${noun}'s details.</p>
+        <p class="ws-pe-note">They replace the live ${noun} straight away and go in the Change log. You can undo the last publish here afterwards.</p>
         <label class="fe-check"><input type="checkbox" data-dv-in="revOk"${st.revOk ? " checked" : ""} /> A clinician has checked the medical content</label>
         <select class="fe-input" data-dv-in="revBy" aria-label="Who checked it"><option value="">Who checked it?</option>${clin.length
           ? `<optgroup label="Clinicians">${clin.map(opt).join("")}</optgroup><optgroup label="Others">${others.map(opt).join("")}</optgroup>`
@@ -1464,12 +1509,18 @@ export async function openPostEditor(opts = {}) {
       if (D.lib.from === id) { D.lib.busy = false; drawLib(); }
     });
 
-    const close = async () => {
+    // Back to the live page (after publishing, discarding or undoing a publish)
+    const toLive = () => {
+      did = 0; link = liveLink; D.changed = false; D.undo = ""; lib.hidden = true;
+      drawLive(); drawUndo(); fit(); load();
+    };
+    const close = async () => {   // the full-screen view only; the one inside the editor stays
       window.removeEventListener("message", onMsg);
       window.removeEventListener("resize", fit);
       status("Finishing…");
       await D.q;
       m.remove();
+      st.dv = null;
       if (liveMode) {
         if (D.changed && item.pending) showToast("Your changes are kept on the copy. Publish them when they're ready.");
         applyLock();
@@ -1488,12 +1539,8 @@ export async function openPostEditor(opts = {}) {
         item = { ...item, ...(r.item || {}), pending: null };
         st.vundo = r.fid || "";
         st.revOk = false;
-        window.removeEventListener("message", onMsg);
-        window.removeEventListener("resize", fit);
-        m.remove();
-        applyLock();
-        drawPage();
-        drawPub();
+        toLive();
+        applyLock(); drawPage(); drawPub();
         if (opts.onSaved) opts.onSaved(item);
         showToast(`Published. The live ${noun} shows the changes now.`);
       } catch (ex) {
@@ -1511,21 +1558,23 @@ export async function openPostEditor(opts = {}) {
       if (!b) return;
       const a = b.dataset.dv;
       if (a === "x" || a === "write") await close();
+      else if (a === "full") { m.classList.toggle("is-full"); syncFull(); }
       else if (a === "libx") { lib.hidden = true; fit(); }
       else if (a === "pub") { lib.hidden = false; drawPubPanel(); fit(); }
       else if (a === "pubgo") await publishGo(b);
+      else if (a === "vundo") { await undoPublish(); drawLive(); load(); }
       else if (a === "discard") {
         if (!confirm(`Throw away the changes on the copy? The live ${noun} stays as it is.`)) return;
         await D.q;
         try {
           await api("draftDiscard", { id: st.id });
           item.pending = null;
-          D.changed = false;
           if (opts.onSaved) opts.onSaved({ ...item });
+          toLive();
+          drawPage();
           showToast("Changes thrown away");
-          await close();
         } catch (ex) { showToast(errText(ex)); }
-      } else if (a === "undo" && D.undo) {
+      } else if (a === "undo" && D.undo && did) {
         D.q = D.q.then(async () => {
           status("Undoing…");
           try { const r = await api("designUndo", { id: did, fid: D.undo }); D.undo = r.canUndo || ""; D.changed = true; status("Undone"); }
@@ -1536,9 +1585,8 @@ export async function openPostEditor(opts = {}) {
       }
     });
     window.addEventListener("resize", fit);
-    fit(); drawUndo(); load();
+    drawLive(); fit(); drawUndo(); load();
   }
-
   // Puts the live page back as it was before the last Publish changes (if it hasn't been edited since)
   async function undoPublish() {
     if (!st.vundo || !confirm(`Put the live ${noun} back as it was before the last publish?`)) return;
@@ -2135,7 +2183,8 @@ export async function openPostEditor(opts = {}) {
 
   drawTop(); drawPub(); drawFeat(); drawPreview(); drawChecks(); drawPage();
   (body.contentEditable === "true" && !body.textContent.trim() && !F("title").value ? F("title") : body).focus();
-  if (opts.design && item && item.elementor) openDesign();
+  if (st.onPage) openDesign({ inline: true });   // Elementor: the page itself, inside the editor
+  else if (opts.design && item && item.elementor) openDesign();
 }
 
 /* ===================== SEO → +New WebContent ===================== */
@@ -2234,10 +2283,10 @@ export async function mountNewContent(container, { param = "" } = {}) {
 }
 
 function injectCss() {
-  if (document.getElementById("np-css-7")) return;
-  ["np-css", "np-css-2", "np-css-3", "np-css-4", "np-css-5", "np-css-6"].forEach((id) => document.getElementById(id)?.remove());
+  if (document.getElementById("np-css-8")) return;
+  ["np-css", "np-css-2", "np-css-3", "np-css-4", "np-css-5", "np-css-6", "np-css-7"].forEach((id) => document.getElementById(id)?.remove());
   const s = document.createElement("style");
-  s.id = "np-css-7";
+  s.id = "np-css-8";
   s.textContent = `
 .np{max-width:1000px}
 .np-head h3{margin:0 0 4px;font-size:18px}
@@ -2433,6 +2482,11 @@ function injectCss() {
 .bk-codeview .hc-t{color:#7dd3fc}.bk-codeview .hc-a{color:#fcd34d}.bk-codeview .hc-v{color:#86efac}.bk-codeview .hc-c{color:#94a3b8;font-style:italic}
 .bk-codeedit{display:block;width:100%;min-height:220px;max-height:60vh;padding:10px 14px;border:0;background:#0f172a;color:#e2e8f0;font:12px/1.55 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;resize:vertical;outline:none;box-sizing:border-box}
 .np-dv-live{padding:8px 14px;background:#fffbeb;border-top:1px solid #fde68a;color:#92400e;font-size:13px}
+.np-dv-live[hidden]{display:none}
+.np-dv-acts{display:inline-flex;gap:6px}
+.np-dv.is-inline{display:flex;flex-direction:column;height:calc(100vh - 110px);min-height:520px;margin:12px 16px 16px;border:1px solid #e2e8f0;border-radius:14px;overflow:hidden;background:#1e293b}
+.np-dv.is-inline.is-full{position:fixed;inset:0;z-index:100;margin:0;height:auto;border:0;border-radius:0}
+.np-dv.is-inline .np-pv-stage{padding:12px}
 @media (max-width:900px){.bb-wrap{grid-template-columns:minmax(0,1fr)}.bb-pal{border-right:0;border-bottom:1px solid #eef0f3;border-radius:14px 14px 0 0}.bb-pal-in{position:static}.bb-tiles{grid-template-columns:repeat(auto-fill,minmax(84px,1fr))}.bb-cv{padding:60px 12px 32px;border-radius:0 0 14px 14px}.bb-page{padding:22px 16px 28px 52px}}`;
  document.head.appendChild(s);
 }
