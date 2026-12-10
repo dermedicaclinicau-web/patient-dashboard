@@ -18263,3 +18263,16 @@ a.ws-pop-o { text-decoration: none; }
 
 /* Patient page: make room for the Concierge drawer on laptops and iPad landscape too (1200px+ is already covered by the calendar's rule) */
 @media (min-width: 901px) and (max-width: 1199px) { body.ccc-open.ccc-pt .page.wide { margin-right: 430px; } }
+
+/* Concierge drawer open: the staff chat button, its pop-up message and the chat window move to the drawer's left edge */
+.ch-bubble, .ch-pop, .ch-panel { transition: right .2s ease; }
+@media (min-width: 701px) {
+  body.ccc-open .ch-bubble,
+  body.ccc-open .ch-pop,
+  body.ccc-open .ch-panel { right: calc(var(--ccc-w, 420px) + 1.25rem) !important; }
+}
+/* Phones: the drawer fills the screen, so the chat button steps aside until it's closed */
+@media (max-width: 700px) {
+  body.ccc-open .ch-bubble,
+  body.ccc-open .ch-pop { display: none !important; }
+}
