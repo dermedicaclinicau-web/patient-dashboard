@@ -13,7 +13,7 @@ import {
   rebuildPlan, applyRebuild, listCountsOn, getInvoiceSettings, saveInvoiceSettings,
   listBaseCounts, saveBaseCount, planFromBases, productLedger, suggestInvoiceLinks, invoiceNameKey,
   removeBaseCount, canUndoCorrection, undoCorrection, productSales, settlePendingSales, settleShortSales,
-  settleInvoiceFixes, countFixPlan, fixCountDifference, closeCountLines, fillRequestFromJt, linkRequestItem,
+  settleInvoiceFixes, countFixPlan, fixCountDifference, closeCountLines, fillRequestFromJt, linkRequestItem, deleteRequest,
 } from "./inventory-api.js";
 import { getPlaces, savePlaces, orderedPlaces, placeName, placedQty, newPlaceId, PLACE_KINDS, MAIN_SHELF,
   getTopUpLevels, saveTopUpLevels, topUpPlan, topUpFlags, topUpPlace,
@@ -114,6 +114,19 @@ const whenShort = (d) => {
   return when(d);
 };
 const REQ_WAIT_DAYS = 2;   // amber "waiting" tag from this many days
+// Requests: action buttons with an icon, a label and a tooltip
+const rqIc = (d) => `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${d}</svg>`;
+const RQ_IC = {
+  po: '<path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6"/><path d="M8 13h8"/><path d="M8 17h5"/>',
+  jt: '<path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z"/><path d="M3.3 7 12 12l8.7-5"/>',
+  ordered: '<path d="M20 6 9 17l-5-5"/>',
+  decline: '<circle cx="12" cy="12" r="10"/><path d="m15 9-6 6"/><path d="m9 9 6 6"/>',
+  email: '<rect x="2" y="4" width="20" height="16" rx="2"/><path d="m22 7-10 5L2 7"/>',
+  cancel: '<path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/>',
+  del: '<path d="M3 6h18"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6"/><path d="M14 11v6"/><path d="M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2"/>',
+};
+const rqBtn = (attrs, icon, label, tip, cls = "") =>
+  `<button type="button" class="lh-btn rq2-btn${cls}" ${attrs} title="${esc(tip)}">${rqIc(RQ_IC[icon])}<span>${label}</span></button>`;
 const REQ_CSS = `
 .rq2-stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px;margin:0 0 14px}
 .rq2-stat.is-appr{background:#f5f3ff;border-color:#ddd6fe}.rq2-stat.is-appr span,.rq2-stat.is-appr b{color:#6d28d9}
@@ -159,6 +172,14 @@ const REQ_CSS = `
 .rq2-stock.is-out{background:#fee2e2;color:#b91c1c}
 .rq2-acts{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin-top:10px}
 .rq2-acts .inv-pd-more{right:0;left:auto}
+.rq2-btn{display:inline-flex;align-items:center;gap:6px}
+.rq2-btn svg{width:15px;height:15px;flex:none}
+.rq2-btn.is-danger{color:#b91c1c;border-color:#fecaca}
+.rq2-btn.is-danger:hover{background:#fef2f2}
+.rq2-sep{width:1px;align-self:stretch;min-height:24px;background:#e5e7eb;margin:0 2px}
+.lh-btn.rq2-solid-danger{background:#b91c1c;border-color:#b91c1c;color:#fff}
+.lh-btn.rq2-solid-danger:hover{background:#991b1b}
+@media (max-width:640px){.rq2-sep{display:none}}
 .pow-dlg{width:min(760px,96vw)}
 .pow-steps{display:flex;gap:6px;list-style:none;margin:0 0 16px;padding:0}
 .pow-steps li{flex:1;display:flex;align-items:center;gap:8px;padding:8px 10px;border-radius:10px;background:#f1f5f9;color:#64748b;font-size:13px}
@@ -5178,26 +5199,26 @@ export function mountInventory(container, { param = "", staff = null } = {}) {
   const apPoss = () => (st.reqCfg.approverName ? `${apShort()}'s` : "the approver's");
 
   // A request waiting for the approver: their buttons, or for everyone else, who it's waiting for
-  function waitActs(r, mine) {
+  function waitActs(r, mine, delBtn = "") {
     const id = esc(r.id);
     if (isApprover()) {
       return `<div class="rq2-acts">
           <button type="button" class="lh-btn is-primary" data-rqappr="approve" data-id="${id}">Approve as asked</button>
           <button type="button" class="lh-btn" data-rqappr="review" data-id="${id}">Review and change…</button>
           <span class="inv-spacer"></span>
-          <button type="button" class="lh-btn is-quiet" data-rqappr="cancel" data-id="${id}">Cancel request</button></div>
+          <button type="button" class="lh-btn rq2-btn" data-rqappr="cancel" data-id="${id}"
+            title="Nothing is ordered, and the person who asked is emailed">${rqIc(RQ_IC.cancel)}<span>Cancel request</span></button></div>
         <p class="inv-hint rq2-wait">Approve as asked sends everything to the ordering team. To take some from JT storage,
           change an amount or remove an item, use Review and change.</p>`;
     }
-    const more = [
-      (canMove || mine) && `<button type="button" role="menuitem" class="pt-pop-item" data-req="email" data-id="${id}">Email it again</button>`,
-      mine && `<button type="button" role="menuitem" class="pt-pop-item" data-req="cancel" data-id="${id}">Cancel request</button>`,
-    ].filter(Boolean);
+    const acts = [
+      (canMove || mine) && rqBtn(`data-req="email" data-id="${id}"`, "email", "Email it again", `Sends it to ${apName()} again`),
+      mine && rqBtn(`data-req="cancel" data-id="${id}"`, "cancel", "Cancel request", "You asked for it: cancel it while it's still open"),
+    ].filter(Boolean).join("");
     return `<p class="inv-hint rq2-wait">Waiting for ${esc(apPoss())} approval. The ordering team can order it once it's approved.</p>
-      ${more.length ? `<div class="rq2-acts"><span class="inv-spacer"></span>
-        <span class="inv-pd-morewrap"><button type="button" class="lh-btn" data-rqmore aria-expanded="false" aria-label="More actions">⋯</button>
-          <span class="inv-pd-more" role="menu" hidden>${more.join("")}</span></span></div>` : ""}`;
+      ${acts || delBtn ? `<div class="rq2-acts">${acts}<span class="inv-spacer"></span>${delBtn}</div>` : ""}`;
   }
+  
   // Filling a request from JT storage: Manage inventory, or JT approvers who also order
   const canFill = canMove && (canManage || canJt);
   const stockNeed = (it, p) => (it.unitKind === "stock" ? it.qty : it.qty * Math.max(1, p.packSize));
@@ -5324,7 +5345,8 @@ export function mountInventory(container, { param = "", staff = null } = {}) {
               ${urgent ? '<span class="inv-flag is-bad">Urgent</span>' : ""}
               ${awaitingApproval(r) ? `<span class="rq2-tag is-purple">Waiting for ${esc(apShort())}</span>` : ""}
               ${age >= REQ_WAIT_DAYS ? `<span class="inv-flag is-warn">${age} days</span>` : ""}
-              ${isOpen ? "" : `<span class="rq-status is-${r.status}">${esc(REQ_STATUS[r.status])}</span>`}
+              ${r.deleted ? '<span class="rq-status is-cancelled">Deleted</span>'
+                : isOpen ? "" : `<span class="rq-status is-${r.status}">${esc(REQ_STATUS[r.status])}</span>`}
               <small class="muted">${esc(reqNumber(r))} · For ${esc(locLabel(r.loc))} · ${esc(whenShort(r.createdAt))}</small></div>
             <div class="rq2-sum">${esc(plural(r.items.length, "item"))} · ${esc(names.slice(0, 3).join(", "))}${names.length > 3 ? ` +${names.length - 3}` : ""}
               ${notListed ? `<span class="rq2-tag is-purple">${notListed} not on the product list</span>` : ""}
@@ -5370,13 +5392,21 @@ export function mountInventory(container, { param = "", staff = null } = {}) {
     const fillable = canFill && isOpen && !wa && plan.some((x) => x.state === "jt" || x.state === "part");
     const allJt = plan.every((x) => x.state === "done" || x.state === "jt");
     const needOrder = plan.some((x) => x.state === "order" || x.state === "part");
-    const item = (attr, label) => `<button type="button" role="menuitem" class="pt-pop-item" ${attr} data-id="${esc(r.id)}">${label}</button>`;
-    const more = [
-      canMove && item('data-req="ordered"', "Already ordered (phone, website)…"),
-      canMove && item('data-req="declined"', "Decline…"),
-      item('data-req="email"', "Email it again"),
-      mine && item('data-req="cancel"', "Cancel request"),
-    ].filter(Boolean);
+    const id = esc(r.id);
+    const asker = r.requestedBy || "the person who asked";
+    const canDel = (canMove || isApprover()) && !r.deleted && ["open", "ordered"].includes(r.status);
+    const delBtn = canDel ? rqBtn(`data-req="delete" data-id="${id}"`, "del", "Delete…",
+      "Take it off the lists, even if it's approved or ordered. It's kept in the history with your reason.", " is-danger") : "";
+    const sideActs = [
+      canMove && rqBtn(`data-req="ordered" data-id="${id}"`, "ordered", "Already ordered…",
+        `Ordered by phone or on their website: marks it Ordered and emails ${asker}`),
+      canMove && rqBtn(`data-req="declined" data-id="${id}"`, "decline", "Decline…", `Not ordering it: ${asker} is emailed your reason`),
+      rqBtn(`data-req="email" data-id="${id}"`, "email", "Email it again", "Sends it to the ordering team again"),
+    ].filter(Boolean).join("");
+    const endActs = [
+      mine && rqBtn(`data-req="cancel" data-id="${id}"`, "cancel", "Cancel request", "You asked for it: cancel it while it's still open"),
+      delBtn,
+    ].filter(Boolean).join("");
     return `<div class="rq2-body">
       <table class="inv-table rq2-table"><thead><tr><th>Product</th><th>Qty</th><th>Shelf</th><th>JT</th><th>Supplier</th>${
         isOpen ? "<th>Next step</th>" : ""}</tr></thead><tbody>${rows}</tbody></table>
@@ -5384,13 +5414,18 @@ export function mountInventory(container, { param = "", staff = null } = {}) {
       ${handled ? `<p class="rq-resp"><strong>${esc(REQ_STATUS[r.status])}${r.handledBy ? ` by ${esc(r.handledBy)}` : ""}${
         r.handledAt ? `, ${esc(when(r.handledAt))}` : ""}</strong>${r.response ? `: ${esc(r.response)}` : ""}</p>` : ""}
       ${fillable && needOrder ? '<p class="inv-hint">JT storage has some of this. Fill what it has, and order the rest.</p>' : ""}
-      ${wa ? waitActs(r, mine) : isOpen && (canMove || mine) ? `<div class="rq2-acts">
-        ${fillable ? `<button type="button" class="lh-btn is-primary" data-rqfill="${esc(r.id)}">${allJt ? "Fill from JT storage" : "Fill what JT storage has…"}</button>` : ""}
-        ${canMove && needOrder ? `<button type="button" class="lh-btn${fillable ? "" : " is-primary"}" data-rqpo="${esc(r.id)}">Make a purchase order…</button>` : ""}
+      ${r.deleted ? `<p class="rq-resp"><strong>Deleted${r.deletedBy ? ` by ${esc(r.deletedBy)}` : ""}</strong>${
+        r.deleteReason ? `: ${esc(r.deleteReason)}` : ""}</p>` : ""}
+      ${wa ? waitActs(r, mine, delBtn) : isOpen && (canMove || mine) ? `<div class="rq2-acts">
+        ${fillable ? rqBtn(`data-rqfill="${id}"`, "jt", allJt ? "Fill from JT storage" : "Fill what JT storage has…",
+          "Move it from JT storage to the Shelf instead of ordering", " is-primary") : ""}
+        ${canMove && needOrder ? rqBtn(`data-rqpo="${id}"`, "po", "Make a purchase order…",
+          "Put it on an order to the supplier", fillable ? "" : " is-primary") : ""}
+        ${(fillable || (canMove && needOrder)) && sideActs ? '<span class="rq2-sep" aria-hidden="true"></span>' : ""}
+        ${sideActs}
         <span class="inv-spacer"></span>
-        <span class="inv-pd-morewrap"><button type="button" class="lh-btn" data-rqmore aria-expanded="false" aria-label="More actions">⋯</button>
-          <span class="inv-pd-more" role="menu" hidden>${more.join("")}</span></span>
-      </div>` : ""}
+        ${endActs}
+      </div>` : delBtn ? `<div class="rq2-acts"><span class="inv-spacer"></span>${delBtn}</div>` : ""}
     </div>`;
   }
 
@@ -6165,6 +6200,7 @@ export function mountInventory(container, { param = "", staff = null } = {}) {
     const r = st.requests.find((x) => x.id === id);
     if (!r) return;
     if (act === "email") { emailRequestAgain(r); return; }
+    if (act === "delete") { deleteReqDialog(r); return; }
     if (act === "cancel") {
       const ok = await confirmDialog({ title: `Cancel ${reqNumber(r)}?`, message: "It will show as cancelled.", confirmLabel: "Cancel request", tone: "warning" });
       if (!ok) return;
@@ -6210,7 +6246,64 @@ export function mountInventory(container, { param = "", staff = null } = {}) {
     });
     form.elements.note.focus();
   }
-
+  // Ordering team or the approver: take a request off the lists, even once it's approved or ordered.
+  // It's kept in the history, marked Deleted with the reason. Purchase orders aren't changed.
+  function deleteReqDialog(r) {
+    const pos = (r.poNumbers || []).filter(Boolean);
+    const names = r.items.map((it) => it.name);
+    const dlg = openDialog("inv-dlg", `
+      <form class="lh-form" novalidate>
+        <div class="lh-dialog-head"><h3>Delete ${esc(reqNumber(r))}?</h3>
+          <p>${esc(plural(r.items.length, "item"))} for ${esc(r.requestedBy || "someone")}: ${esc(names.slice(0, 3).join(", "))}${names.length > 3 ? "…" : ""}.</p>
+          <p>It comes off every list. It's kept in the history marked Deleted, with your reason, and
+            ${esc(r.requestedBy || "the person who asked")} sees that under their requests.</p></div>
+        ${pos.length ? `<p class="inv-hint is-warn">It's on ${esc(pos.join(", "))}. That purchase order isn't changed.
+          If it shouldn't be ordered, change or cancel it in Purchase orders.</p>` : ""}
+        <label class="lh-field"><span class="lh-label">Why</span>
+          <select class="fb-select" name="why"><option value="">Choose why…</option>
+            <option>Asked for twice</option><option>Not needed any more</option>
+            <option>Ordered another way</option><option>Other</option></select></label>
+        <label class="lh-field"><span class="lh-label">Note (needed for Other)</span>
+          <input name="note" maxlength="250" placeholder="e.g. Jody sorted it with the rep" /></label>
+        <p class="lh-error" role="alert" hidden></p>
+        <div class="lh-actions">
+          <button type="button" class="lh-btn is-quiet" data-act="cancel">Keep it</button>
+          <button type="submit" class="lh-btn rq2-solid-danger">Delete request</button>
+        </div>
+      </form>`);
+    const form = dlg.querySelector("form");
+    const err = dlg.querySelector(".lh-error");
+    let busy = false;
+    dlg.addEventListener("cancel", (e) => { if (busy) e.preventDefault(); });
+    dlg.querySelector('[data-act="cancel"]').addEventListener("click", () => { if (!busy) dlg.close(); });
+    form.addEventListener("input", () => { err.hidden = true; });
+    form.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const why = form.elements.why.value;
+      const note = form.elements.note.value.trim();
+      if (!why) { err.textContent = "Choose why it's being deleted."; err.hidden = false; return; }
+      if (why === "Other" && !note) { err.textContent = "Add a note saying why."; err.hidden = false; return; }
+      busy = true;
+      const btn = form.querySelector('[type="submit"]');
+      btn.disabled = true;
+      btn.textContent = "Deleting…";
+      try {
+        await deleteRequest(r.id, note ? `${why}: ${note}` : why, staff);
+        busy = false;
+        st.reqSel.delete(r.id);
+        dlg.close();
+        showToast(`${reqNumber(r)} deleted. Choose “Declined & cancelled” to see it again.`);
+        load();
+      } catch (ex) {
+        console.error("Delete request failed:", ex);
+        busy = false;
+        err.textContent = errText(ex, "Couldn't delete it. Try again.");
+        err.hidden = false;
+        btn.disabled = false;
+        btn.textContent = "Delete request";
+      }
+    });
+  }
   async function reqSettings() {
     let staffList, cur;
     try { [staffList, cur] = await Promise.all([fetchStaffList(), getRequestSettings()]); }

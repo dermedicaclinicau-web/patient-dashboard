@@ -1175,6 +1175,32 @@ export async function cancelRequest(id, staff) {
     events: arrayUnion({ at: new Date().toISOString(), by, action: "Cancelled", note: "" }),
   });
 }
+
+// The ordering team (or the approver): a request that shouldn't be there any more, open or ordered, approved or not.
+// It's kept, marked Deleted with the reason, and leaves every list. Purchase orders it's on aren't changed.
+export async function deleteRequest(id, reason, staff) {
+  const why = clip(reason, 300);
+  if (why.length < 3) throw new Error("Choose why it's being deleted.");
+  const by = who(staff);
+  const ref = doc(db, "inv_requests", id);
+  await runTransaction(db, async (tx) => {
+    const s = await tx.get(ref);
+    if (!s.exists()) throw new Error("This request no longer exists.");
+    const x = s.data();
+    if (x.deleted === true) throw new Error("This request has already been deleted. Reload to see it.");
+    const status = REQ_STATUS[x.status] ? x.status : "open";
+    if (!["open", "ordered"].includes(status)) {
+      throw new Error(`This request is ${REQ_STATUS[status].toLowerCase()}, so there's nothing to delete.`);
+    }
+    tx.update(ref, {
+      status: "cancelled", deleted: true, deleteReason: why, deletedBy: by, deletedByUid: uid(), deletedAt: serverTimestamp(),
+      ...(x.approval === "waiting" ? { approval: "cancelled" } : {}),
+      updatedAt: serverTimestamp(),
+      events: arrayUnion({ at: new Date().toISOString(), by, action: "Deleted", note: why }),
+    });
+  });
+}
+
 // An item typed on an order request ("not on the product list"), linked to a product once it's been added or found.
 // unitKind: what the amount asked for means now ("order": boxes, "stock": single items).
 export async function linkRequestItem(request, index, product, { unitKind = "order" } = {}, staff) {

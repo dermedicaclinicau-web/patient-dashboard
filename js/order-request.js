@@ -280,7 +280,8 @@ export async function mountOrderRequest(container, { param = "", staff = null } 
     const mine = requests.filter((q) => q.requestedByUid === myUid()).slice(0, 15);
     $('[data-role="mine"]').innerHTML = mine.length ? `<ul class="or-mine">${mine.map((q) => `
       <li>
-        <div class="or-mine-head"><strong>${esc(reqNumber(q))}</strong>${q.status === "open" && q.approval === "waiting"
+        <div class="or-mine-head"><strong>${esc(reqNumber(q))}</strong>${q.deleted ? '<span class="rq-status is-cancelled">Deleted</span>'
+          : q.status === "open" && q.approval === "waiting"
           ? `<span class="rq-status is-appr">${esc(apWait)}</span>`
           : `<span class="rq-status is-${q.status}">${esc(REQ_STATUS[q.status])}</span>`}
           <small>${esc(day(q.createdAt))}</small></div>
@@ -288,6 +289,7 @@ export async function mountOrderRequest(container, { param = "", staff = null } 
         ${q.response ? `<small class="muted">${esc([q.handledBy || q.approvedBy, q.response].filter(Boolean).join(": "))}</small>` : ""}
         ${q.approvalNote && q.approvalNote !== q.response
           ? `<small class="muted">${esc(q.approvedBy || "Approver")}: “${esc(q.approvalNote)}”</small>` : ""}
+        ${q.deleted && q.deleteReason ? `<small class="muted">Deleted by ${esc(q.deletedBy || "the ordering team")}: “${esc(q.deleteReason)}”</small>` : ""}
         ${q.status === "open" ? `<button type="button" class="hx-add" data-cancel="${esc(q.id)}">Cancel request</button>` : ""}
       </li>`).join("")}</ul>` : '<p class="tb-none">You haven\'t requested anything yet.</p>';
   }
