@@ -18212,3 +18212,9 @@ dialog.ts-dlg { margin: auto; height: fit-content; width: min(640px, calc(100vw 
 .ws-chip.is-clear { border-style: dashed; color: #b91c1c; }
 .ws-none td { cursor: default; }
 @media (prefers-reduced-motion: reduce) { .ws-pop { animation: none; } }
+
+/* SEO → Website: the row menu */
+.ws-rmenu { min-width: 260px; }
+a.ws-pop-o { text-decoration: none; }
+.ws-pop-o small { display: block; margin-top: 1px; font-size: 11.5px; font-weight: 400; color: #64748b; }
+.ws-rmenu .ws-pop-tick { color: #0f766e; text-align: center; }

@@ -2,7 +2,7 @@
 /**
  * Plugin Name: Dermedica Portal Connector
  * Description: Lets the Dermedica staff portal read and update pages and blog posts (titles, SEO, status, redirects) with signed requests. No passwords are shared.
- * Version: 1.3.0
+ * Version: 1.4.0
  * Author: Dermedica
  */
 if (!defined('ABSPATH')) exit;
@@ -106,6 +106,10 @@ add_action('rest_api_init', function () {
   $r('/item/(?P<id>\d+)/design', 'GET', 'dpc_design_get');
   $r('/item/(?P<id>\d+)/design', 'POST', 'dpc_design_save');
   $r('/item/(?P<id>\d+)/design-undo', 'POST', 'dpc_design_undo');
+  $r('/item/(?P<id>\d+)/draft', 'POST', 'dpc_draft_start');
+  $r('/item/(?P<id>\d+)/draft-publish', 'POST', 'dpc_draft_publish');
+  $r('/item/(?P<id>\d+)/draft-undo', 'POST', 'dpc_draft_undo');
+  $r('/item/(?P<id>\d+)/draft-discard', 'POST', 'dpc_draft_discard');
   $r('/activity', 'GET', 'dpc_activity');
 });
 
@@ -260,11 +264,19 @@ function dpc_out($p, $full = false) {
     'editUrl' => admin_url('post.php?post=' . $id . '&action=edit'),
   ];
   if ($o['elementor']) $o['elementorUrl'] = admin_url('post.php?post=' . $id . '&action=elementor');
+  // Changes made on the page in the portal, waiting on a copy to be published
+  if ($o['elementor'] && $p->post_status !== 'draft') { $c = dpc_draft_of($id); $o['pending'] = $c ? dpc_draft_info($id, $c) : null; }
   if ($full) {
     $o['excerpt'] = $p->post_excerpt;
     // Elementor pages: the text block the portal made (null when there isn't one)
     $o['content'] = $o['elementor'] ? dpc_content_get($id) : $p->post_content;
     $o['portalBlock'] = $o['elementor'] && $o['content'] !== null;
+    // Classic content (no blocks) as WordPress shows it, with its automatic paragraphs, so the editor reads it the same way.
+    // Not for other page builders' shortcodes, which the editor keeps exactly as they are.
+    $raw = (string) $p->post_content;
+    if (!$o['elementor'] && trim($raw) !== '' && !has_blocks($raw) && !preg_match('/\[(vc_|et_pb_|fusion_|av_|tatsu_|cs_|themify_|mk_|zn_)/i', $raw)) {
+      $o['contentView'] = wpautop($raw);
+    }
     if ($p->post_type === 'post') {
       $o['categories'] = wp_get_post_categories($id);
       $o['tags'] = wp_get_post_tags($id, ['fields' => 'names']);
@@ -284,7 +296,8 @@ function dpc_items(WP_REST_Request $r) {
   $type = in_array($r['type'], ['page', 'post'], true) ? $r['type'] : ['page', 'post'];
   $status = $r['status'] === 'trash' ? ['trash'] : ['publish', 'draft', 'pending', 'private', 'future'];
   $q = new WP_Query(['post_type' => $type, 'post_status' => $status, 'posts_per_page' => 800, 'orderby' => 'modified',
-    'order' => 'DESC', 'no_found_rows' => true, 's' => sanitize_text_field((string) $r['search'])]);
+    'order' => 'DESC', 'no_found_rows' => true, 's' => sanitize_text_field((string) $r['search']),
+    'meta_query' => [['key' => '_dpc_draft_of', 'compare' => 'NOT EXISTS']]]);   // the portal's hidden copies stay out of the list
   return ['ok' => true, 'items' => array_map('dpc_out', $q->posts)];
 }
 
@@ -612,15 +625,41 @@ add_filter('posts_results', function ($posts, $q) {
 
 /* ---------- + New WebContent: Design view (Elementor drafts) ---------- */
 
-// Widgets whose words can be changed from the portal: widget type => [setting => 'text' (plain) or 'html']
+// Widgets whose words can be changed from the portal: widget type => [setting => mode].
+// Modes: text (plain words), inline (bold, italics and links kept), html (a text block).
+// A * is a list (icon list items, accordion and toggle items): "icon_list.2.text" is the third item's text.
 function dpc_design_keys() {
   return [
-    'heading' => ['title' => 'text'],
+    'heading' => ['title' => 'inline'],
     'text-editor' => ['editor' => 'html'],
     'button' => ['text' => 'text'],
     'icon-box' => ['title_text' => 'text', 'description_text' => 'text'],
     'image-box' => ['title_text' => 'text', 'description_text' => 'text'],
+    'icon-list' => ['icon_list.*.text' => 'text'],
+    'accordion' => ['tabs.*.tab_title' => 'text', 'tabs.*.tab_content' => 'html'],
+    'toggle' => ['tabs.*.tab_title' => 'text', 'tabs.*.tab_content' => 'html'],
+    'call-to-action' => ['title' => 'text', 'description' => 'text', 'button' => 'text'],
   ];
+}
+
+// The setting a key points to: [path inside settings, mode], or null (not a key that can be changed, or no such list item)
+function dpc_design_key($type, $key, $settings) {
+  $keys = dpc_design_keys();
+  foreach ($keys[$type] ?? [] as $pat => $mode) {
+    if (!preg_match('/^' . str_replace('\*', '(\d{1,3})', preg_quote($pat, '/')) . '$/', $key)) continue;
+    $path = explode('.', $key);
+    if (count($path) === 3) {
+      $path[1] = (int) $path[1];
+      if (!is_array($settings[$path[0]][$path[1]] ?? null)) return null;
+    }
+    return [$path, $mode];
+  }
+  return null;
+}
+
+function dpc_inline_tags() {
+  return ['strong' => [], 'b' => [], 'em' => [], 'i' => [], 'u' => [], 'br' => [],
+    'span' => ['class' => [], 'style' => []], 'a' => ['href' => [], 'target' => [], 'rel' => []]];
 }
 
 // Where an element sits in the page's Elementor data (any depth), or null
@@ -687,12 +726,27 @@ function dpc_design_save(WP_REST_Request $r) {
       if (!$path) { $skipped[] = 'shared'; continue; }   // not in this page's own data: a shared template
       $ref = &$data;
       foreach ($path as $k) $ref = &$ref[$k];
-      $type = (string) ($ref['widgetType'] ?? '');
-      $key = (string) ($o['key'] ?? '');
-      if (!isset($keys[$type][$key])) { unset($ref); $skipped[] = 'not_text'; continue; }
       if (!is_array($ref['settings'] ?? null)) $ref['settings'] = [];
+      $spec = dpc_design_key((string) ($ref['widgetType'] ?? ''), (string) ($o['key'] ?? ''), $ref['settings']);
+      if (!$spec) { unset($ref); $skipped[] = 'not_text'; continue; }
       $v = (string) ($o['value'] ?? '');
-      $ref['settings'][$key] = $keys[$type][$key] === 'html' ? wp_kses_post($v) : esc_html($v);
+      $set = &$ref['settings'];
+      foreach ($spec[0] as $k) $set = &$set[$k];
+      $set = $spec[1] === 'html' ? wp_kses_post($v) : ($spec[1] === 'inline' ? wp_kses($v, dpc_inline_tags()) : esc_html($v));
+      unset($set, $ref);
+      $done++;
+      continue;
+    }
+    if ($op === 'image') {   // a new photo in an Image or Image box widget (uploaded to the Media Library first)
+      $path = dpc_el_path($data, $el);
+      if (!$path) { $skipped[] = 'shared'; continue; }
+      $ref = &$data;
+      foreach ($path as $k) $ref = &$ref[$k];
+      $aid = absint($o['img'] ?? 0);
+      $url = $aid && get_post_type($aid) === 'attachment' ? wp_get_attachment_url($aid) : '';
+      if (!$url || !in_array((string) ($ref['widgetType'] ?? ''), ['image', 'image-box'], true)) { unset($ref); $skipped[] = 'not_image'; continue; }
+      if (!is_array($ref['settings'] ?? null)) $ref['settings'] = [];
+      $ref['settings']['image'] = ['url' => $url, 'id' => $aid, 'size' => '', 'alt' => '', 'source' => 'library'];
       unset($ref);
       $done++;
       continue;
@@ -756,6 +810,154 @@ function dpc_design_undo(WP_REST_Request $r) {
   return ['ok' => true, 'canUndo' => $log ? (string) $log[0]['fid'] : ''];
 }
 
+/* ---------- Edit on the page: live Elementor pages and posts are changed on a copy ---------- */
+// The copy is a draft with the same design and the same element ids, so its styles match. The portal's Design view
+// edits it. Publishing puts its design on the live page, and the live page's previous design is kept so it can be undone.
+
+// The open copy of a page, or 0 (a copy that was deleted or binned is forgotten)
+function dpc_draft_of($id) {
+  $c = (int) get_post_meta($id, '_dpc_draft', true);
+  if (!$c) return 0;
+  $p = get_post($c);
+  if (!$p || $p->post_status === 'trash' || (int) get_post_meta($c, '_dpc_draft_of', true) !== (int) $id) {
+    delete_post_meta($id, '_dpc_draft');
+    return 0;
+  }
+  return $c;
+}
+
+function dpc_draft_info($id, $c) {
+  return ['id' => (int) $c, 'by' => (string) get_post_meta($c, '_dpc_draft_by', true), 'at' => (int) get_post_meta($c, '_dpc_draft_at', true),
+    'changed' => md5((string) get_post_meta($c, '_elementor_data', true)) !== md5((string) get_post_meta($id, '_elementor_data', true)),
+    'elementorUrl' => admin_url('post.php?post=' . (int) $c . '&action=elementor')];
+}
+
+function dpc_draft_drop($id, $c) {
+  delete_post_meta($id, '_dpc_draft');
+  if ($c) wp_delete_post($c, true);
+}
+
+// WP-Optimize: clear the page's cached copy (the Fixes plugin's version when it's there)
+function dpc_purge($id) {
+  if (function_exists('dpcfix_purge')) { dpcfix_purge($id); return; }
+  clean_post_cache($id);
+  if (class_exists('WPO_Page_Cache')) {
+    if (method_exists('WPO_Page_Cache', 'delete_single_post_cache')) WPO_Page_Cache::delete_single_post_cache($id);
+    elseif (method_exists('WPO_Page_Cache', 'delete_cache_by_url')) WPO_Page_Cache::delete_cache_by_url(get_permalink($id));
+  }
+}
+
+// After Elementor data changes outside Elementor: its caches, the page's styles, its plain-text copy, and the page cache
+function dpc_elementor_refresh($id) {
+  delete_post_meta($id, '_elementor_element_cache');
+  $css = false;
+  if (class_exists('\Elementor\Core\Files\CSS\Post')) {
+    try { \Elementor\Core\Files\CSS\Post::create($id)->update(); $css = true; }
+    catch (\Throwable $e) { error_log('Dermedica Portal: styles not rebuilt for ' . $id . ': ' . $e->getMessage()); }
+  }
+  if (!$css) delete_post_meta($id, '_elementor_css');
+  $plain = false;   // the plain-text copy Elementor keeps in post_content (search, RSS, SEO plugins)
+  try {
+    if (class_exists('\Elementor\Plugin')) {
+      $el = \Elementor\Plugin::$instance;
+      $doc = isset($el->documents) ? $el->documents->get($id, false) : null;
+      if ($doc && method_exists($doc, 'save_plain_text')) { $doc->save_plain_text(); $plain = true; }
+      elseif (isset($el->db) && method_exists($el->db, 'save_plain_text')) { $el->db->save_plain_text($id); $plain = true; }
+    }
+  } catch (\Throwable $e) { error_log('Dermedica Portal: plain text not saved for ' . $id . ': ' . $e->getMessage()); }
+  if (!$plain) { kses_remove_filters(); wp_update_post(['ID' => $id]); kses_init(); }
+  clean_post_cache($id);
+  dpc_purge($id);
+}
+
+// In WordPress → Pages, a copy is labelled so nobody publishes it by hand
+add_filter('display_post_states', function ($states, $post) {
+  if ($post && get_post_meta($post->ID, '_dpc_draft_of', true)) $states['dpc_copy'] = 'Changes from the staff portal (not live)';
+  return $states;
+}, 10, 2);
+
+function dpc_draft_start(WP_REST_Request $r) {
+  $id = (int) $r['id'];
+  $p = dpc_post_or_error($id);
+  if (is_wp_error($p)) return $p;
+  if (get_post_meta($id, '_elementor_edit_mode', true) !== 'builder') return new WP_Error('dpc_bad', 'This is not built with Elementor.', ['status' => 400]);
+  $c = dpc_draft_of($id);
+  if ($c) return ['ok' => true, 'created' => false, 'draft' => dpc_draft_info($id, $c)];
+  $b = (array) $r->get_json_params();
+  $c = wp_insert_post(wp_slash(['post_type' => $p->post_type, 'post_status' => 'draft', 'post_title' => $p->post_title,
+    'post_content' => $p->post_content, 'post_excerpt' => $p->post_excerpt, 'post_parent' => $p->post_parent,
+    'menu_order' => $p->menu_order, 'post_author' => get_current_user_id()]), true);
+  if (is_wp_error($c)) return $c;
+  foreach (['_elementor_data', '_elementor_edit_mode', '_elementor_template_type', '_elementor_version', '_elementor_pro_version',
+    '_wp_page_template', '_elementor_page_settings', '_thumbnail_id'] as $k) {
+    $v = get_post_meta($id, $k, true);
+    if ($v !== '' && $v !== null && $v !== false) update_post_meta($c, $k, wp_slash($v));
+  }
+  if ($p->post_type === 'post') wp_set_post_categories($c, wp_get_post_categories($id));
+  update_post_meta($c, '_dpc_draft_of', $id);
+  update_post_meta($c, '_dpc_base', md5((string) get_post_meta($id, '_elementor_data', true)));
+  update_post_meta($c, '_dpc_draft_by', sanitize_text_field((string) ($b['by'] ?? '')));
+  update_post_meta($c, '_dpc_draft_at', time());
+  update_post_meta($id, '_dpc_draft', $c);
+  return ['ok' => true, 'created' => true, 'draft' => dpc_draft_info($id, $c)];
+}
+
+// The copy's design goes on the live page. Stops if the live page was edited after the copy was made.
+function dpc_draft_publish(WP_REST_Request $r) {
+  $id = (int) $r['id'];
+  $p = dpc_post_or_error($id);
+  if (is_wp_error($p)) return $p;
+  $fid = preg_replace('/[^a-z0-9_-]/i', '', (string) (((array) $r->get_json_params())['fid'] ?? ''));
+  if (!$fid) return new WP_Error('dpc_bad', 'Nothing to publish.', ['status' => 400]);
+  $c = dpc_draft_of($id);
+  if (!$c) return ['ok' => false, 'code' => 'none', 'message' => 'There are no changes waiting.'];
+  $live = (string) get_post_meta($id, '_elementor_data', true);
+  if (md5($live) !== (string) get_post_meta($c, '_dpc_base', true)) return ['ok' => false, 'code' => 'changed', 'message' => 'The live page was edited since.'];
+  $new = (string) get_post_meta($c, '_elementor_data', true);
+  $ps = get_post_meta($c, '_elementor_page_settings', true);
+  if ($new === $live) { dpc_draft_drop($id, $c); return ['ok' => false, 'code' => 'same', 'message' => 'Nothing was changed.']; }
+  $log = get_post_meta($id, '_dpc_publish_log', true);
+  if (!is_array($log)) $log = [];
+  array_unshift($log, ['fid' => $fid, 'at' => time(), 'before' => $live,
+    'settings' => get_post_meta($id, '_elementor_page_settings', true), 'after_hash' => md5($new)]);
+  update_post_meta($id, '_dpc_publish_log', wp_slash(array_slice($log, 0, 2)));
+  update_post_meta($id, '_elementor_data', wp_slash($new));
+  if (is_array($ps)) update_post_meta($id, '_elementor_page_settings', wp_slash($ps));
+  dpc_draft_drop($id, $c);
+  dpc_elementor_refresh($id);
+  return ['ok' => true, 'fid' => $fid, 'item' => dpc_out(get_post($id), true)];
+}
+
+// Puts the live page back as it was before the last publish, if it hasn't been edited since
+function dpc_draft_undo(WP_REST_Request $r) {
+  $id = (int) $r['id'];
+  $p = dpc_post_or_error($id);
+  if (is_wp_error($p)) return $p;
+  $fid = preg_replace('/[^a-z0-9_-]/i', '', (string) (((array) $r->get_json_params())['fid'] ?? ''));
+  $log = get_post_meta($id, '_dpc_publish_log', true);
+  if (!is_array($log) || !$log || (string) $log[0]['fid'] !== $fid) {
+    return ['ok' => false, 'code' => 'not_found', 'message' => 'Only the last change published from the portal can be undone.'];
+  }
+  if (md5((string) get_post_meta($id, '_elementor_data', true)) !== $log[0]['after_hash']) {
+    return ['ok' => false, 'code' => 'changed', 'message' => 'The page has been edited since.'];
+  }
+  update_post_meta($id, '_elementor_data', wp_slash($log[0]['before']));
+  if (is_array($log[0]['settings'])) update_post_meta($id, '_elementor_page_settings', wp_slash($log[0]['settings']));
+  else delete_post_meta($id, '_elementor_page_settings');
+  array_shift($log);
+  update_post_meta($id, '_dpc_publish_log', wp_slash($log));
+  dpc_elementor_refresh($id);
+  return ['ok' => true, 'item' => dpc_out(get_post($id), true)];
+}
+
+function dpc_draft_discard(WP_REST_Request $r) {
+  $id = (int) $r['id'];
+  $p = dpc_post_or_error($id);
+  if (is_wp_error($p)) return $p;
+  dpc_draft_drop($id, dpc_draft_of($id));
+  return ['ok' => true];
+}
+
 // The Design view script, added to a draft's preview when the portal opens it with &dpc_design=1.
 // Makes the words clickable and adds section tools. It only sends messages to the portal; it can't save anything itself.
 function dpc_design_script($id) {
@@ -775,7 +977,9 @@ function dpc_design_script($id) {
     '.dpc-add:hover{opacity:1}.dpc-add-end{top:auto;bottom:4px}' +
     '.dpc-ed{outline:1px dashed rgba(55,138,221,.55);outline-offset:2px;cursor:text}.dpc-ed:focus{outline:2px solid #378ADD}' +
     '.dpc-hid{opacity:.35}.dpc-tag{position:absolute;left:6px;top:6px;z-index:99999;font:600 11px system-ui,sans-serif;background:#FAEEDA;color:#633806;padding:3px 8px;border-radius:999px}' +
-    '.dpc-note{position:fixed;bottom:10px;left:10px;z-index:99999;font:13px system-ui,sans-serif;background:#fff;color:#111;border:1px solid #ccc;padding:8px 10px;border-radius:8px}';
+    '.dpc-note{position:fixed;bottom:10px;left:10px;z-index:99999;font:13px system-ui,sans-serif;background:#fff;color:#111;border:1px solid #ccc;padding:8px 10px;border-radius:8px}' +
+    '.dpc-img{cursor:pointer;outline:2px dashed rgba(29,158,117,.65);outline-offset:-2px}.dpc-img:hover{outline-style:solid}' +
+    '.elementor-widget-accordion .elementor-tab-content,.elementor-widget-toggle .elementor-tab-content{display:block!important}';
   document.head.appendChild(css);
   if (!inFrame) {
     var n = document.createElement('div');
@@ -788,35 +992,56 @@ function dpc_design_script($id) {
   document.addEventListener('click', function (e) { if (e.target.closest('a')) e.preventDefault(); }, true);
   document.addEventListener('submit', function (e) { e.preventDefault(); }, true);
 
-  // The words
-  var KEYS = { heading: [['title', '.elementor-heading-title', 'text']], 'text-editor': [['editor', '', 'html']],
+  // The words. A key with * is a list (icon list items, accordion and toggle items): the nth match is item n.
+  var KEYS = { heading: [['title', '.elementor-heading-title', 'inline']], 'text-editor': [['editor', '', 'html']],
     button: [['text', '.elementor-button-text', 'text']],
     'icon-box': [['title_text', '.elementor-icon-box-title', 'text'], ['description_text', '.elementor-icon-box-description', 'text']],
-    'image-box': [['title_text', '.elementor-image-box-title', 'text'], ['description_text', '.elementor-image-box-description', 'text']] };
+    'image-box': [['title_text', '.elementor-image-box-title', 'text'], ['description_text', '.elementor-image-box-description', 'text']],
+    'icon-list': [['icon_list.*.text', '.elementor-icon-list-text', 'text']],
+    accordion: [['tabs.*.tab_title', '.elementor-accordion-title', 'text'], ['tabs.*.tab_content', '.elementor-tab-content', 'html']],
+    toggle: [['tabs.*.tab_title', '.elementor-toggle-title', 'text'], ['tabs.*.tab_content', '.elementor-tab-content', 'html']],
+    'call-to-action': [['title', '.elementor-cta__title', 'text'], ['description', '.elementor-cta__description', 'text'],
+      ['button', '.elementor-cta__button', 'text']] };
+  var IMGS = { image: 'img', 'image-box': '.elementor-image-box-img img' };
   root.querySelectorAll('[data-element_type="widget"]').forEach(function (wg) {
     var type = String(wg.getAttribute('data-widget_type') || '').split('.')[0];
+    var box = wg.querySelector(':scope > .elementor-widget-container') || wg;
     (KEYS[type] || []).forEach(function (k) {
-      var el = k[1] ? wg.querySelector(k[1]) : (wg.querySelector(':scope > .elementor-widget-container') || wg);
-      if (!el) return;
-      if (k[2] === 'text' && el.children.length === 1 && el.firstElementChild.tagName === 'A') el = el.firstElementChild;
-      el.setAttribute('contenteditable', 'true');
-      el.classList.add('dpc-ed');
-      var start = el.innerHTML;
-      el.addEventListener('focus', function () { start = el.innerHTML; });
-      el.addEventListener('blur', function () {
-        if (el.innerHTML === start) return;
-        start = el.innerHTML;
-        send({ type: 'text', el: wg.getAttribute('data-id'), key: k[0],
-          value: k[2] === 'html' ? el.innerHTML : el.innerText.replace(/\s+/g, ' ').trim() });
-      });
-      el.addEventListener('keydown', function (e) { if (k[2] === 'text' && e.key === 'Enter') { e.preventDefault(); el.blur(); } });
-      el.addEventListener('paste', function (e) {
-        e.preventDefault();
-        document.execCommand('insertText', false, (e.clipboardData || window.clipboardData).getData('text/plain'));
+      var list = k[0].indexOf('*') !== -1;
+      var els = list ? Array.prototype.slice.call(box.querySelectorAll(k[1])) : [k[1] ? box.querySelector(k[1]) : box];
+      els.forEach(function (el, n) {
+        if (!el) return;
+        if (k[2] !== 'html' && el.children.length === 1 && el.firstElementChild.tagName === 'A') el = el.firstElementChild;
+        var key = list ? k[0].replace('*', n) : k[0];
+        el.setAttribute('contenteditable', 'true');
+        el.classList.add('dpc-ed');
+        var start = el.innerHTML;
+        el.addEventListener('focus', function () { start = el.innerHTML; });
+        el.addEventListener('click', function (e) { e.stopPropagation(); });   // an accordion title doesn't open and close while typing
+        el.addEventListener('blur', function () {
+          if (el.innerHTML === start) return;
+          start = el.innerHTML;
+          send({ type: 'text', el: wg.getAttribute('data-id'), key: key,
+            value: k[2] === 'text' ? el.innerText.replace(/\s+/g, ' ').trim() : el.innerHTML });
+        });
+        el.addEventListener('keydown', function (e) { if (k[2] !== 'html' && e.key === 'Enter') { e.preventDefault(); el.blur(); } });
+        el.addEventListener('paste', function (e) {
+          e.preventDefault();
+          document.execCommand('insertText', false, (e.clipboardData || window.clipboardData).getData('text/plain'));
+        });
       });
     });
+    // Photos: click one to replace it (the portal asks for the file)
+    var img = IMGS[type] && box.querySelector(IMGS[type]);
+    if (img) {
+      img.classList.add('dpc-img');
+      img.title = 'Click to change the photo';
+      img.addEventListener('click', function (e) {
+        e.preventDefault(); e.stopPropagation();
+        send({ type: 'image', el: wg.getAttribute('data-id'), key: 'image' });
+      });
+    }
   });
-
   // The sections: move, hide on this kind of device, remove, and + to add one
   var tops = Array.prototype.filter.call(root.querySelectorAll('[data-element_type="section"],[data-element_type="container"]'), function (s) {
     var p = s.parentElement && s.parentElement.closest('[data-element_type]');

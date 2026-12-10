@@ -5,7 +5,7 @@
 import { callApi } from "./appointments.js";
 import { can } from "./perms.js";
 import { showToast } from "./utils.js";
-import { openPostEditor } from "./seo-post.js?v=6";
+import { openPostEditor } from "./seo-post.js?v=7";
 import { db } from "./firebase-config.js";
 import { collection, getDocs } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
 
@@ -347,7 +347,8 @@ export async function mountSeoSite(container, { param = "" } = {}) {
     const fx = edit ? fixOf(it) : "";
     return `<tr data-id="${it.id}" tabindex="0">
       <td><strong>${esc(it.title || "(no title)")}</strong><small>${esc(it.path)}</small>
-        ${it.type === "post" ? '<span class="ws-badge">Blog post</span>' : ""}${it.elementor ? '<span class="ws-badge is-el">Elementor</span>' : ""}<span class="ws-use-sm">${useBadges(it)}</span>
+        ${it.type === "post" ? '<span class="ws-badge">Blog post</span>' : ""}${it.elementor ? '<span class="ws-badge is-el">Elementor</span>' : ""}${
+          it.pending ? `<span class="ws-badge is-warn" title="Changes made on the page are waiting to be published${it.pending.by ? ` (started by ${esc(it.pending.by)})` : ""}">Changes waiting</span>` : ""}<span class="ws-use-sm">${useBadges(it)}</span>
         ${checksOf(it).filter((c) => c[2] !== "info").map((c) => `<span class="ws-badge is-${c[2]}">${esc(c[1])}</span>`).join("")}</td>
       <td><span class="ws-pill is-${esc(it.status)}">${esc(STATUS[it.status] || it.status)}</span></td>
       <td class="ws-st">${lenTag(t.length, LIM.title)} ${esc(cut(t, 70))}${a.title ? "" : '<small>Default title</small>'}</td>
@@ -399,13 +400,71 @@ export async function mountSeoSite(container, { param = "" } = {}) {
     if (i >= 0) cache.items[i] = { ...cache.items[i], ...item }; else cache.items.unshift(item);
     if (root.isConnected) drawBody();
   };
-  // Clicking a row: blog posts open the full post editor, pages (and Elementor posts) the SEO window
-  const openRow = (id) => {
+  // Edit content: Elementor pages and posts open on the page itself, everything else in the editor
+  const editContent = (it) => openPostEditor({ id: it.id, design: !!it.elementor, onSaved: upsert,
+    onTrashed: (x) => { cache.items = cache.items.filter((y) => y.id !== x.id); if (root.isConnected) drawBody(); } });
+
+  // Clicking a row opens a small menu: Edit content, SEO title and description, the live page, Elementor or WordPress
+  let rm = null;
+  const rmOut = (e) => { if (rm && !rm.el.contains(e.target)) closeRowMenu(); };
+  const rmScroll = (e) => { if (rm && !(e.target instanceof Node && rm.el.contains(e.target))) closeRowMenu(); };
+  function closeRowMenu(focusRow) {
+    if (!rm) return;
+    const id = rm.id;
+    rm.el.remove();
+    rm = null;
+    document.removeEventListener("pointerdown", rmOut, true);
+    window.removeEventListener("scroll", rmScroll, true);
+    window.removeEventListener("resize", closeRowMenu);
+    window.removeEventListener("hashchange", closeRowMenu);
+    if (focusRow === true) { const tr = root.querySelector(`tr[data-id="${id}"]`); if (tr) tr.focus(); }
+  }
+  function openRow(id, at) {
     const it = byId(id);
     if (!it) return;
-    if (edit && it.type === "post" && !it.elementor) openPostEditor({ id: it.id, onSaved: upsert });
-    else openEditor(it);
-  };
+    closeRowMenu();
+    closePop();
+    const item = (tag, attrs, ic, label, sub) => `<${tag} role="menuitem" class="ws-pop-o" ${attrs}><span class="ws-pop-tick" aria-hidden="true">${ic}</span><span>${
+      esc(label)}${sub ? `<small>${esc(sub)}</small>` : ""}</span></${tag}>`;
+    const wpUrl = it.elementor ? it.elementorUrl || it.editUrl : it.editUrl;
+    const el = document.createElement("div");
+    el.className = "ws-pop ws-rmenu";
+    el.setAttribute("role", "menu");
+    el.innerHTML = `<p class="ws-pop-h">${esc(cut(it.title || "(no title)", 46))}</p>${[
+      edit ? item("button", 'type="button" data-rm="edit"', "✎", "Edit content",
+        it.pending ? "Changes waiting to publish" : it.elementor ? "Change the words and photos on the page itself" : "Open it in the editor") : "",
+      item("button", 'type="button" data-rm="seo"', "G", "SEO title and description", "How it shows in Google"),
+      it.status === "publish" ? item("a", `href="${esc(it.link)}" target="_blank" rel="noopener"`, "↗", "View live page", it.path) : "",
+      edit && wpUrl ? item("a", `href="${esc(wpUrl)}" target="_blank" rel="noopener"`, "↗", it.elementor ? "Edit in Elementor" : "Edit in WordPress", "") : "",
+    ].join("")}`;
+    document.body.appendChild(el);
+    const tr = root.querySelector(`tr[data-id="${id}"]`);
+    const b = tr ? tr.getBoundingClientRect() : null;
+    const p = at || (b ? { x: b.left + 24, y: b.top + Math.min(b.height, 44) } : { x: 40, y: 120 });
+    el.style.top = `${Math.max(8, Math.min(p.y + 6, innerHeight - el.offsetHeight - 8))}px`;
+    el.style.left = `${Math.max(8, Math.min(p.x - 12, innerWidth - el.offsetWidth - 8))}px`;
+    rm = { el, id };
+    el.addEventListener("click", (e) => {
+      if (e.target.closest("a")) { setTimeout(closeRowMenu); return; }   // the link opens first
+      const x = e.target.closest("[data-rm]");
+      if (!x) return;
+      closeRowMenu();
+      if (x.dataset.rm === "edit") editContent(it); else openEditor(it);
+    });
+    el.addEventListener("keydown", (e) => {
+      const list = [...el.querySelectorAll('[role="menuitem"]')];
+      const i = list.indexOf(document.activeElement);
+      if (e.key === "Escape") { e.preventDefault(); closeRowMenu(true); }
+      else if (e.key === "ArrowDown" || e.key === "ArrowUp") { e.preventDefault(); list[(i + (e.key === "ArrowDown" ? 1 : -1) + list.length) % list.length].focus(); }
+      else if (e.key === "Tab") closeRowMenu();
+    });
+    document.addEventListener("pointerdown", rmOut, true);
+    window.addEventListener("scroll", rmScroll, true);
+    window.addEventListener("resize", closeRowMenu);
+    window.addEventListener("hashchange", closeRowMenu);
+    const first = el.querySelector('[role="menuitem"]');
+    if (first) first.focus();
+  }
 
   root.addEventListener("input", (e) => {
     if (e.target.dataset.role === "q") { st.q = e.target.value.trim().toLowerCase(); st.n = PAGE; drawBody(); }
@@ -437,7 +496,7 @@ export async function mountSeoSite(container, { param = "" } = {}) {
     const ch = e.target.closest("[data-chk]");
     if (ch) { st.chk = st.chk === ch.dataset.chk ? "" : ch.dataset.chk; st.n = PAGE; drawBody(); return; }
     const tr = e.target.closest("tr[data-id]");
-    if (tr) { openRow(tr.dataset.id); return; }
+    if (tr) { openRow(tr.dataset.id, { x: e.clientX, y: e.clientY }); return; }
     const a = e.target.closest("[data-act]");
     if (!a) return;
     if (a.dataset.act === "more") { st.n += PAGE; drawBody(); }
