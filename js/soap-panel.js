@@ -5,7 +5,7 @@ import { SECTIONS, parseSoap, assembleSoap, transcriptHtml, cleanPlaceholders, t
 import {
   readSidecar, buildSidecar, planFromSidecar, planToSidecarPlan, planToText, priorCategories,
   planCardHtml, planFieldHtml, getPlanValue, setPlanValue, refFrom, catKey, planFromText,
-  schedulesOf, setSchedule, treatmentLines, areaRepeats,
+  schedulesOf, setSchedule, treatmentLines, areaRepeats, applyStartMonth,
 } from "./plan-editor.js";
 import { freqHtml, mountFreq, countOf } from "./plan-frequency.js";
 import { fetchTranscriptRecords, parseRecordDate } from "./transcripts.js";
@@ -1301,9 +1301,9 @@ function editFrequency(ci, si) {
     }
     dlg.querySelector('[data-role="startquick"]').innerHTML = picks.map(([k, l]) =>
       `<button type="button" class="fq-chip${k === m ? " is-on" : ""}" data-start="${k}">${escapeHtml(l)}</button>`).join("");
-    hint.textContent = m ? `${first}'s first ${name} is due in ${monthLabel(m)}.`
-      : last ? `${first}'s last ${name} was ${dayLabel(last)}. Choose a month, or plan it from her last one.`
-      : "No month chosen: the plan uses the suggested timeline, or shows “Choose a month” until one is set.";
+    hint.textContent = m ? `${first}'s first ${name} is due in ${monthLabel(m)}. The suggested timeline moves it there, and any later ones keep the same gaps.`
+      : last ? `${first}'s last ${name} was ${dayLabel(last)}. Choose a month, or plan it from her last one. With no month, the timeline stays as the conversation had it.`
+      : "No month chosen: the suggested timeline stays as the conversation had it.";
     hint.hidden = false;
   };
 
@@ -1374,9 +1374,12 @@ function editFrequency(ci, si) {
       start_month: sm,
       after_n: after ? an : 0, after_unit: after ? (f.after_unit.value === "w" ? "w" : "m") : "", after_service: after ? asvc : "",
     });
+    // First one in: the suggested timeline follows (no month: back to where the conversation had it)
+    const moved = applyStartMonth(current.plan, ci, si);
     markDirty();
     rerenderPlan();
     dlg.close();
+    if (moved) showToast(`${moved} Save to keep it.`);
   });
 }
 

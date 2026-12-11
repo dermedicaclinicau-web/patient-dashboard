@@ -122,6 +122,18 @@ function syncConcernArea(c) {
   c.area = list.join(", ");
   c.areas = eff.map((a) => (sameArea(a, c.area) ? "" : a));
 }
+// What "First one in" moved in the suggested timeline, so clearing the month can put it back.
+// from: the step it came from (null = it wasn't in the timeline, so it was added)
+const cleanMoved = (list) => (Array.isArray(list) ? list : []).slice(0, 40).map((m) => ({
+  from: m && m.from === null ? null : str(m && m.from),
+  line: str(m && m.line),
+  to: /^\d{4}-\d{2}$/.test(str(m && m.to)) ? str(m.to) : "",
+  text: str(m && m.text),
+  instr: (Array.isArray(m && m.instr) ? m.instr : []).map(str).filter(Boolean),
+  fromInstr: str(m && m.fromInstr),
+  concern: str(m && m.concern),
+})).filter((m) => m.to && m.text);
+
 const cleanSched = (s = {}) => ({
   pattern: PATTERNS.includes(str(s.pattern)) ? str(s.pattern) : "unknown",
   sessions: whole(s.sessions),
@@ -132,6 +144,7 @@ const cleanSched = (s = {}) => ({
   after_unit: /^[wm]$/.test(str(s.after_unit)) ? str(s.after_unit) : "",
   after_service: str(s.after_service).slice(0, 150),                      // …the patient's last of this service
   start_month: /^\d{4}-\d{2}$/.test(str(s.start_month)) ? str(s.start_month) : "",   // as planned: the first one's month
+  moved: cleanMoved(s.moved),                                             // what that month moved in the timeline
 });
 
 // "starts 6 months after the last Ulthera" ("" when it starts as planned)
@@ -180,7 +193,7 @@ export function setSchedule(c, i, s) {
   const all = schedulesOf(c);
   // Anything not given stays as it was (the comment, and when it starts)
   const keep = { ...s };
-  ["note", "after_n", "after_unit", "after_service", "start_month"].forEach((k) => { if (keep[k] === undefined) keep[k] = all[i] ? all[i][k] : ""; });
+  ["note", "after_n", "after_unit", "after_service", "start_month", "moved"].forEach((k) => { if (keep[k] === undefined) keep[k] = all[i] ? all[i][k] : ""; });
   c.schedules = all.map((x, k) => (k === i ? cleanSched(keep) : saved[k] ? cleanSched(saved[k]) : null));
   const lines = all.map((x, k) => (c.schedules[k] ? schedText(c.schedules[k]) : freqs[k] || ""));
   c.frequency_interval = lines.some(Boolean) ? lines.map((l) => l || "—").join("\n") : "";
@@ -342,6 +355,152 @@ function freqRowHtml(c, ci) {
       ${names.length > 1 ? `<span class="pe-freq-tx">${escapeHtml(names[k])}</span>` : ""}
       <span class="pe-freq-v">${label ? escapeHtml(label) : "Set how often"}</span>
     </button>`).join("")}</div>`;
+}
+
+/* ===================== First one in → the suggested timeline ===================== */
+// A treatment with a "First one in" month moves in the timeline: its first session goes to that month and the
+// later ones keep the conversation's gaps. What moved is saved on its schedule, so clearing the month puts it back.
+
+const MONTH_FULL = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
+
+// "December 2026", "Dec 2026", "January 15, 2027", "2027-01" → "2027-01" ("" if there's no month in it)
+export function stepMonth(s) {
+  const t = str(s);
+  let m = /^(\d{4})-(\d{2})/.exec(t);
+  if (m) return `${m[1]}-${m[2]}`;
+  m = /\b([A-Za-z]{3,9})\.?\s+(?:\d{1,2}(?:st|nd|rd|th)?,?\s+)?(\d{4})\b/.exec(t);
+  if (!m) return "";
+  const i = MONTH_FULL.findIndex((x) => x.toLowerCase().startsWith(m[1].toLowerCase()));
+  return i < 0 ? "" : `${m[2]}-${String(i + 1).padStart(2, "0")}`;
+}
+const monthName = (k) => { const m = /^(\d{4})-(\d{2})$/.exec(k || ""); return m ? `${MONTH_FULL[+m[2] - 1]} ${m[1]}` : ""; };
+const monthNum = (k) => { const m = /^(\d{4})-(\d{2})$/.exec(k || ""); return m ? +m[1] * 12 + (+m[2] - 1) : NaN; };
+const numMonth = (n) => `${Math.floor(n / 12)}-${String((n % 12) + 1).padStart(2, "0")}`;
+
+const stepLines = (t) => String((t && t.treatment) || "").split(/\n+/).filter((l) => l.trim());
+const instrLines = (t) => str(t && t.pretreatment_instructions).split(/\n+/).map(str).filter(Boolean);
+const setInstr = (t, list) => { t.pretreatment_instructions = list.join("\n\n"); };
+// "Genesis Glow (Full Face) on January 15, 2027" → "Genesis Glow (Full Face)": a day that no longer holds
+const DAY_RE = /\s+(?:on|[-–—])\s+(?:[A-Za-z]{3,9}\.?\s+\d{1,2}(?:st|nd|rd|th)?|\d{1,2}(?:st|nd|rd|th)?\s+[A-Za-z]{3,9}\.?),?\s+\d{4}\s*$/i;
+const dropDay = (l) => String(l).replace(DAY_RE, "");
+// Just the treatment's name: no bullet, no "(Full Face)", no day
+const lineCore = (l) => dropDay(String(l || "").replace(/^\s*[-•*]\s*/, "")).replace(/\([^)]*\)/g, " ").replace(/\s+/g, " ").trim();
+
+// Which treatment a timeline line is: the one sharing the most words with it (the step's own concern wins a tie)
+function lineOwner(plan, step, line) {
+  const core = lineCore(line);
+  let best = null;
+  plan.concerns.forEach((c, ci) => treatmentLines(c).forEach((name, si) => {
+    const n = shared(core, lineCore(name));
+    if (!n) return;
+    const score = n + (step && step.concern && c.key === step.concern ? 0.5 : 0);
+    if (!best || score > best.score) best = { ci, si, score };
+  }));
+  return best;
+}
+
+function dropStep(plan, t) {
+  const i = plan.timeline.indexOf(t);
+  if (i >= 0) plan.timeline.splice(i, 1);
+}
+
+function removeLine(plan, t, line) {
+  const lines = stepLines(t);
+  const i = lines.findIndex((l) => l.trim() === str(line));
+  if (i < 0) return;
+  lines.splice(i, 1);
+  t.treatment = lines.join("\n");
+  if (!lines.length) dropStep(plan, t);
+}
+
+// Adds a line to a step (made, in month order, when there isn't one). Returns the instructions it added.
+function putLine(plan, date, line, concern, instr) {
+  const key = stepMonth(date);
+  let t = plan.timeline.find((x) => (key ? stepMonth(x.date) === key : x.date === date));
+  if (!t) {
+    t = { date: key ? monthName(key) : date, treatment: "", pretreatment_instructions: "", concern: concern || "" };
+    const at = key ? plan.timeline.findIndex((x) => { const k = stepMonth(x.date); return k && k > key; }) : -1;
+    plan.timeline.splice(at < 0 ? plan.timeline.length : at, 0, t);
+  }
+  t.treatment = [...stepLines(t), line].join("\n");
+  const have = instrLines(t);
+  const added = (instr || []).filter((x) => x && !have.includes(x));
+  if (added.length) setInstr(t, [...have, ...added]);
+  return added;
+}
+
+// Undoes what this schedule's month moved: each line goes back to its step (and anything added is taken out)
+function putBack(plan, s) {
+  [...(s.moved || [])].reverse().forEach((m) => {
+    const t = plan.timeline.find((x) => stepMonth(x.date) === m.to);
+    if (t) {
+      const lines = stepLines(t);
+      let i = lines.findIndex((l) => l.trim() === m.text.trim());
+      if (i < 0) i = lines.findIndex((l) => lineCore(l).toLowerCase() === lineCore(m.text).toLowerCase());   // edited since
+      if (i >= 0) {
+        lines.splice(i, 1);
+        t.treatment = lines.join("\n");
+        if (!lines.length) dropStep(plan, t);
+        else if (m.instr.length) setInstr(t, instrLines(t).filter((x) => !m.instr.includes(x)));
+      }
+    }
+    if (m.from !== null) putLine(plan, m.from, m.line, m.concern, instrLines({ pretreatment_instructions: m.fromInstr }));
+  });
+}
+
+// Puts one treatment where its "First one in" month says, or back where the conversation had it when there's no month.
+// Call after setSchedule. Returns a line for a message ("" when the timeline didn't change).
+export function applyStartMonth(plan, ci, si) {
+  const c = plan && plan.concerns[ci];
+  if (!c || plan.intent === "reviewing_existing" || !Array.isArray(plan.timeline)) return "";
+  const s = schedulesOf(c)[si];
+  if (!s) return "";
+  const name = treatmentLines(c)[si] || "";
+  const had = s.moved.length;
+  putBack(plan, s);
+
+  const moved = [];
+  if (s.start_month && name) {
+    // This treatment's lines in the timeline
+    const found = [];
+    plan.timeline.forEach((t) => stepLines(t).forEach((line) => {
+      const o = lineOwner(plan, t, line);
+      if (o && o.ci === ci && o.si === si) found.push({ t, line, key: stepMonth(t.date) });
+    }));
+    // The first one goes to the chosen month; the later ones keep the same gaps
+    const dated = found.filter((x) => x.key).sort((a, b) => monthNum(a.key) - monthNum(b.key));
+    const shift = dated.length ? monthNum(s.start_month) - monthNum(dated[0].key) : 0;
+    const go = (dated.length ? dated : found.slice(0, 1))
+      .map((x) => ({ ...x, to: x.key ? numMonth(monthNum(x.key) + shift) : s.start_month }))
+      .filter((x) => x.to !== x.key);
+    // All out first, then all in, so moving earlier or later both land right
+    go.forEach((x) => {
+      x.instr = instrLines(x.t);
+      x.fromInstr = str(x.t.pretreatment_instructions);
+      x.from = x.t.date;
+      x.concern = x.t.concern || "";
+      removeLine(plan, x.t, x.line);
+    });
+    go.forEach((x) => {
+      const text = dropDay(x.line);
+      const added = putLine(plan, monthName(x.to), text, c.key || x.concern, x.instr);
+      moved.push({ from: x.from, line: x.line, to: x.to, text, instr: added, fromInstr: x.fromInstr, concern: x.concern });
+    });
+    // Not in the timeline at all: add it in that month
+    if (!found.length) {
+      const area = rowAreas(c)[si] || str(c.area);
+      const text = `${name}${area ? ` (${area})` : ""}`;
+      putLine(plan, monthName(s.start_month), text, c.key || "", []);
+      moved.push({ from: null, line: "", to: s.start_month, text, instr: [], fromInstr: "", concern: c.key || "" });
+    }
+  }
+  if (Array.isArray(c.schedules)) c.schedules[si] = cleanSched({ ...schedulesOf(c)[si], moved });
+
+  const label = name || "This treatment";
+  if (moved.length) {
+    return `${label} ${moved.some((m) => m.from === null) ? "added to" : "moved to"} ${monthName(s.start_month)} in the suggested timeline.`;
+  }
+  return had ? `${label} is back where the conversation had it in the suggested timeline.` : "";
 }
 
 /* ===================== Structured sidecar (same encoding as the recorder) ===================== */
