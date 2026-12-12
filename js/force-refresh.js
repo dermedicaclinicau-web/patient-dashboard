@@ -63,6 +63,10 @@ let snoozes = 0;
 let reloading = false;
 let loop = null;
 let bar = null;
+// The last request this computer refreshed for, kept across reloads, so one request can never refresh it twice
+const DONE_KEY = "dm-refresh-done";
+const doneId = () => { try { return localStorage.getItem(DONE_KEY) || ""; } catch { return ""; } };
+const markDone = (id) => { try { if (id) localStorage.setItem(DONE_KEY, id); } catch { /* private mode */ } };
 
 function showBar(kind) {
   if (!bar) {
@@ -110,9 +114,15 @@ function step() {
 async function hardReload() {
   if (reloading) return;
   reloading = true;
+  if (pending) markDone(pending.id);
+  // Nobody looking at this tab: wait up to a minute at random, so the whole clinic doesn't refresh at once.
+  // Back on the tab by then (or busy again): the usual countdown instead of a refresh without warning.
+  if (document.hidden) {
+    await new Promise((r) => setTimeout(r, Math.random() * 60000));
+    if (!document.hidden || blocker()) { reloading = false; countdown = null; return; }
+  }
   if (bar) bar.innerHTML = "<span>Refreshing…</span>";
-  // Nobody looking at this tab: wait up to a minute at random, so the whole clinic doesn't refresh at once
-  await freshReload([], { jitterMs: document.hidden ? 60000 : 0 });
+  await freshReload([], { jitterMs: 0 });
   // Still here (e.g. "Leave site?" was cancelled): try again in 5 minutes
   setTimeout(() => { reloading = false; countdown = null; snoozeUntil = Date.now() + SNOOZE; hideBar(); }, 3000);
 }
@@ -124,12 +134,13 @@ onAuthStateChanged(auth, (u) => {
   if (unsub) { unsub(); unsub = null; }
   if (!u) return;
   let first = true;
-  unsub = onSnapshot(doc(db, "app_settings", "refresh"), (s) => {
+  unsub = onSnapshot(doc(db, "app_settings", "refresh"), { includeMetadataChanges: true }, (s) => {
+    if (s.metadata.fromCache) return;   // only the server's copy: the one saved on this computer can be out of date
     const x = s.exists() ? s.data() : null;
     const id = x && typeof x.id === "string" ? x.id : "";
-    // The request already there when this page opened is old news
+    // The request already there when this page opened is old news, and so is one this computer already refreshed for
     if (first) { first = false; seenId = id; return; }
-    if (!id || id === seenId) return;
+    if (!id || id === seenId || id === doneId()) return;
     seenId = id;
     // Sent to some people only (Chat → Refresh their portal): everyone else ignores it
     const uids = Array.isArray(x.uids) ? x.uids.map(String) : [];
