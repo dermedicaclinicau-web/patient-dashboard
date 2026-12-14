@@ -28,7 +28,7 @@ const localKey = (d) => `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.g
 export function receivedAtFrom(review, result = null, scannedAt = new Date()) {
   const d = String((review && review.receivedDate) || "");
   if (!/^\d{4}-\d{2}-\d{2}$/.test(d)) return scannedAt;
-  const written = !!(result && result.receivedDateHandwritten === true);
+  const written = !!(result && result.receivedDateHandwritten === true && String(result.receivedDate || "") === d);
   if (!written && d === String((review && review.docketDate) || "")) return scannedAt;
   const t = /^\d{2}:\d{2}$/.test((review && review.receivedTime) || "") ? review.receivedTime
     : d === localKey(scannedAt) ? `${pad2(scannedAt.getHours())}:${pad2(scannedAt.getMinutes())}` : "12:00";

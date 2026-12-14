@@ -4,7 +4,7 @@
 import { db, auth } from "./firebase-config.js";
 import { contentHtml, contentClick, recheckPages, altBody, fixApi, fixErr, askConfirm, injectCss as fxCss } from "./seo-content.js";
 import { peekLeads, leadsByPage } from "./seo-leads.js?v=3";
-import { loadConflicts, conflictsHtml, conflictsClick, conflictsBadge } from "./seo-conflicts.js";
+import { loadConflicts, conflictsHtml, conflictsClick, conflictsBadge } from "./seo-conflicts.js?v=2";
 import {
   doc, getDoc, setDoc, collection, query, where, getDocs, serverTimestamp,
 } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";

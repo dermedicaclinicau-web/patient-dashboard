@@ -1,6 +1,8 @@
 // seo-conflicts.js — SEO → Site health → Conflicts.
 // Pages Google shows for the same searches (SeoConflicts.gs → seo_conflicts/main): which one to keep,
 // what to do with the other, and the buttons to do it. Statuses live in seo_issues/x_… like other issues.
+// Recheck (SeoConflicts.gs → wpCfRecheck_, op cfRecheck): is the change on the website, and does Google still show both?
+// Results are saved in seo_conflicts/checks. Conflicts marked done are rechecked every morning.
 
 import { db, auth } from "./firebase-config.js";
 import { doc, getDoc, setDoc, serverTimestamp } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
@@ -18,8 +20,18 @@ const ACT = {
   differentiate: { label: "Make them different", tone: "amber" },
   leave: { label: "Leave both", tone: "grey" },
 };
+const WEB = {
+  fixed: { label: "✓ Changes found", cls: "ok" },
+  partly: { label: "Partly done", cls: "part" },
+  not: { label: "Not done yet", cls: "no" },
+  broken: { label: "Page to keep doesn't open", cls: "no" },
+  unread: { label: "Couldn't read the pages", cls: "grey" },
+};
+const GST = { both: "Google still shows both", less: "Google shows both much less", one: "Google now shows one" };
 const DONE_DAYS = 28;   // a conflict marked done stays in Done this long while Google catches up
+const WAIT_DAYS = 17;   // Google's numbers cover 14 days and run 3 behind, so a change shows after about this long
 const CF = new Map();   // per conflict while the page is open: { busy, err, review, keep, act, link, linked }
+const ALL = { busy: false, err: "" };   // Recheck all
 
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (ch) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[ch]));
 const fmtInt = (n) => Math.round(n || 0).toLocaleString("en-AU");
@@ -29,6 +41,8 @@ const when = (t) => {
   const d = tsDate(t);
   return d && !isNaN(d) ? d.toLocaleString("en-AU", { day: "numeric", month: "short", hour: "numeric", minute: "2-digit" }) : "";
 };
+const daysAgo = (t) => { const d = tsDate(t); return d && !isNaN(d) ? Math.max(0, Math.floor((Date.now() - d) / 864e5)) : null; };
+const fmtDay = (iso) => (iso ? new Date(iso + "T00:00:00Z").toLocaleDateString("en-AU", { day: "numeric", month: "short", timeZone: "UTC" }) : "");
 const norm = (p) => {
   let s = String(p || "").trim().replace(/^https?:\/\/[^/]+/i, "").split("#")[0].split("?")[0];
   try { s = decodeURIComponent(s); } catch { /* as is */ }
@@ -56,23 +70,42 @@ export async function loadConflicts() {
   const d = s.data();
   let list = [];
   try { list = JSON.parse(d.json || "[]"); } catch { list = []; }
-  return { state: d, list: Array.isArray(list) ? list : [] };
+  let checks = {};
+  try {
+    const k = await getDoc(doc(db, "seo_conflicts", "checks"));
+    checks = k.exists() ? JSON.parse(k.data().json || "{}") || {} : {};
+  } catch (e) { console.warn("Conflict rechecks not read:", e); }
+  return { state: d, list: Array.isArray(list) ? list : [], checks };
 }
 
-// Each conflict with its status: open, done (marked done in the last 28 days) or left (left as they are)
+const keepChecks = (c, checks) => {
+  const C = c.work.health?.conflicts;
+  if (C && checks) C.checks = { ...(C.checks || {}), ...checks };
+};
+
+// Each conflict with its status: open, done or left, and its latest recheck (ck).
+// Marked done but the recheck finds nothing on the website: back to open (reopened).
+// Marked done, rechecked, and Google shows one page: resolved, and it never ages out of Done.
 function withStatus(H) {
   const C = H?.conflicts;
   if (!C) return [];
   const sk = H.skipTest || (() => false);
+  const checks = C.checks || {};
   return C.list.filter((x) => x && x.a && x.b && !sk(x.a.path) && !sk(x.b.path)).map((x) => {
     const st = H.status?.[x.id] || null;
-    if (st?.status === "ignored") return { ...x, s: "left", st };
+    const ck = checks[x.id] || null;
+    const at = tsDate(st?.at);
+    const since = !!(ck && at && !isNaN(at) && Date.parse(ck.at) > at.getTime());   // rechecked since it was marked
+    const base = { ...x, st, ck, since };
+    if (st?.status === "ignored") return { ...base, s: "left" };
     if (st?.status === "fixed") {
-      const at = tsDate(st.at);
+      if (since && ck.web === "not") return { ...base, s: "open", reopened: true };
+      const google = since && ck.g && ck.g.state !== "both" ? ck.g.state : "";
       const old = at && !isNaN(at) && (Date.now() - at) / 864e5 > DONE_DAYS;
-      return old ? { ...x, s: "open", st, again: true } : { ...x, s: "done", st };
+      if (old && !google) return { ...base, s: "open", again: true };
+      return { ...base, s: "done", resolved: google === "one" && ck.web !== "partly" && ck.web !== "broken" };
     }
-    return { ...x, s: "open", st };
+    return { ...base, s: "open" };
   });
 }
 
@@ -106,13 +139,15 @@ export function conflictsHtml(c, ui) {
   if (!["open", "done", "left"].includes(ui.cfv)) ui.cfv = "open";
   const by = { open: [], done: [], left: [] };
   withStatus(H).forEach((x) => by[x.s].push(x));
-  const list = by[ui.cfv].slice().sort((a, b) => (SEV[a.sev]?.rank ?? 2) - (SEV[b.sev]?.rank ?? 2) || b.score - a.score);
+  const list = by[ui.cfv].slice().sort((a, b) => (b.reopened ? 1 : 0) - (a.reopened ? 1 : 0)
+    || (SEV[a.sev]?.rank ?? 2) - (SEV[b.sev]?.rank ?? 2) || b.score - a.score);
   const S = C.state || {};
   const hi = by.open.filter((x) => x.sev === "high").length;
   const LM = leadsByPage(peekLeads());
   const fmtD = (iso) => (iso ? new Date(iso + "T00:00:00Z").toLocaleDateString("en-AU", { day: "numeric", month: "short", year: "numeric", timeZone: "UTC" }) : "");
   const chip = (v, l, n) => `<button type="button" class="seo-btn ${ui.cfv === v ? "on" : ""}" data-cf-v="${v}">${l} <span class="seo-w-n">${n}</span></button>`;
   const empty = { open: "Nothing to sort out. 👍", done: "Nothing marked done in the last 4 weeks.", left: "Nothing left as it is." }[ui.cfv];
+  const canCheck = c.can("seo.work") || c.can("seo.fix");
   return `
     ${S.ok === false ? `<div class="seo-warn">The last conflicts check failed, so this may be out of date: ${esc(S.error || "")}</div>` : ""}
     <div class="seo-card seo-cf-intro">
@@ -125,9 +160,16 @@ export function conflictsHtml(c, ui) {
         10 times in 90 days, in the top 40. <b>The page to keep</b>: your cluster plan first, then the home page, a priority page (★) or a cluster's main page;
         otherwise the one that brought more clicks and key events from Google; if they're close, the one ranking higher. <b>The other page</b>:
         Remove when it had almost no clicks and nothing of its own; Merge when most of its searches are shared and it brings in less than half as much;
-        otherwise Make them different. Nothing changes on the website until you choose to. Check both pages with Claude for a second opinion that reads the pages themselves.</p></details>
+        otherwise Make them different. Nothing changes on the website until you choose to. Check both pages with Claude for a second opinion that reads the pages themselves.</p>
+        <p><b>Recheck</b> reads both pages to see whether the change is on the website (the redirect, the new title, the link), and Search Console's
+        last 14 days to see whether Google still shows both. Conflicts marked done are rechecked every morning: they show Resolved once Google
+        shows one page, and come back to To sort out if the change is no longer on the website.</p></details>
     </div>
-    <div class="seo-row">${chip("open", "To sort out", by.open.length)}${chip("done", "Done", by.done.length)}${chip("left", "Left as they are", by.left.length)}</div>
+    <div class="seo-row">${chip("open", "To sort out", by.open.length)}${chip("done", "Done", by.done.length)}${chip("left", "Left as they are", by.left.length)}
+      <span class="seo-sp"></span>
+      ${canCheck ? `<button type="button" class="seo-btn" data-cf-all${ALL.busy ? " disabled" : ""}>${
+        ALL.busy ? spin + "Rechecking all… (about a minute)" : "↻ Recheck all"}</button>` : ""}</div>
+    ${ALL.err ? `<div class="seo-fx-err"><span>⚠</span><div>${esc(ALL.err)}</div></div>` : ""}
     ${list.length ? list.map((x, i) => cardHtml(c, x, ui.cfx === undefined ? i === 0 : ui.cfx === x.id, LM)).join("")
       : `<div class="seo-empty">${empty}</div>`}`;
 }
@@ -149,6 +191,53 @@ function pageBox(c, p, isKeep, act, LM) {
   </div>`;
 }
 
+// The small label in the card's heading
+function ckPill(x) {
+  const k = x.ck;
+  if (x.reopened) return `<span class="seo-cf-ck is-no" title="Marked done, but the recheck didn't find the change on the website">↺ Reopened</span>`;
+  if (x.s === "done") {
+    if (x.resolved) return `<span class="seo-cf-ck is-ok" title="The change is on the website and Google shows one page">✓ Resolved</span>`;
+    return x.since && k.web !== "not" ? `<span class="seo-cf-ck is-wait" title="The change is on the website. Google takes 2 to 4 weeks to catch up.">Waiting for Google</span>` : "";
+  }
+  if (x.s !== "open" || !k || !WEB[k.web]) return "";
+  return `<span class="seo-cf-ck is-${WEB[k.web].cls}">${WEB[k.web].label}</span>`;
+}
+
+function gText(x, k) {
+  const g = k.g;
+  if (!g) return `<span class="seo-note">Google's numbers couldn't be read this time.</span>`;
+  const range = `${fmtDay(g.from)} to ${fmtDay(g.to)}`;
+  const marked = x.st?.status === "fixed" ? daysAgo(x.st.at) : null;
+  const early = marked != null && marked < WAIT_DAYS;
+  if (g.state === "one") return `<b>Google:</b> only one of them showed for these searches (${range}). 👍`;
+  if (g.state === "less") {
+    return `<b>Google:</b> both still showed for ${plural(g.n, "search", "searches")}, but much less: about ${fmtInt(g.shared)} shared showings (${range}),
+      down from about ${fmtInt(g.before)} before. Nearly there.`;
+  }
+  return `<b>Google:</b> both still showed for ${plural(g.n, "search", "searches")}: about ${fmtInt(g.shared)} shared showings (${range}),
+    against about ${fmtInt(g.before)} before.${early ? ` That's expected for now: it was marked done ${marked === 0 ? "today" : plural(marked, "day") + " ago"},
+    and Google takes 2 to 4 weeks to catch up.` : ""}`;
+}
+
+function checkHtml(x, keep, act, full) {
+  const k = x.ck;
+  if (!k) return "";
+  const who = k.auto ? " automatically" : k.by ? ` by ${esc(k.by)}` : "";
+  const line = `Rechecked ${esc(when(k.at))}${who}`;
+  if (!full) {
+    return `<p class="seo-note seo-cf-ckline">${line}${WEB[k.web] ? ` · ${WEB[k.web].label}` : ""}${k.g && GST[k.g.state] ? ` · ${GST[k.g.state]}` : ""}</p>`;
+  }
+  const icon = (ok) => (ok === true ? "✓" : ok === false ? "✗" : ok === "warn" ? "!" : "·");
+  const cls = (ok) => (ok === true ? "ok" : ok === false ? "no" : ok === "warn" ? "warn" : "info");
+  const earlier = k.keep !== keep || k.act !== act;
+  return `<div class="seo-cf-check">
+    <div class="seo-fx-lab">Recheck ${WEB[k.web] ? `<span class="seo-cf-ck is-${WEB[k.web].cls}">${WEB[k.web].label}</span>` : ""}<span class="seo-note"> · ${line}</span></div>
+    ${earlier ? `<p class="seo-note" style="margin:4px 0">Checked against the earlier plan (${esc(ACT[k.act]?.label || k.act)}, keeping ${
+      esc(x[k.keep]?.path || "")}). Press Recheck to check this one.</p>` : ""}
+    ${(k.items || []).length ? `<ul class="seo-cf-ckl">${k.items.map((i) => `<li class="is-${cls(i.ok)}"><span>${icon(i.ok)}</span><span>${esc(i.text)}</span></li>`).join("")}</ul>` : ""}
+    <p class="seo-cf-g">${gText(x, k)}</p></div>`;
+}
+
 function cardHtml(c, x, open, LM) {
   const F = CF.get(x.id) || {};
   const keep = F.keep || x.keep, act = F.act || x.act;
@@ -159,6 +248,7 @@ function cardHtml(c, x, open, LM) {
   const head = `<div class="seo-cf-head">
     ${done ? `<span class="seo-sh-donepill">✓ Done</span>` : left ? `<span class="seo-w-pill is-grey">Left as they are</span>`
       : `<span class="seo-w-pill is-${sev.tone}">${sev.label}</span>`}
+    ${ckPill(x)}
     <span class="seo-cf-top">“${esc(x.top)}”</span>
     <span class="seo-note">· ${plural(x.n, "shared search", "shared searches")} · Google showed both about ${fmtInt(x.month)} times a month</span>
     ${x.swap ? `<span class="seo-cf-swap" title="Google switched which page it showed most between the first and second half of the 90 days">Google keeps switching</span>` : ""}
@@ -173,12 +263,14 @@ function cardHtml(c, x, open, LM) {
   }[act];
   const rec = `<div class="seo-cf-rec"><span class="seo-w-pill is-${ACT[act].tone}">${ACT[act].label}</span>${recTxt}${
     F.act ? ` <span class="seo-note">(Claude's suggestion)</span>` : ""}</div>`;
-  const stNote = (done || left || x.again) && x.st ? `<p class="seo-note" style="margin:8px 0 0">${x.again ? "⚠ Marked done" : done ? "Marked done" : "Left as they are"}
+  const stNote = (done || left || x.again || x.reopened) && x.st ? `<p class="seo-note" style="margin:8px 0 0">${
+    x.reopened ? "↺ Marked done" : x.again ? "⚠ Marked done" : done ? "Marked done" : "Left as they are"}
     by ${esc(x.st.byName || "someone")}${x.st.at ? " · " + esc(when(x.st.at)) : ""}${x.st.note ? ": " + esc(x.st.note) : ""}${
-    x.again ? `. Google still shows both pages ${DONE_DAYS}+ days later: check the redirect works and the links point to the page to keep.`
-      : done ? ". It drops off once Google stops showing both, usually within 2 to 4 weeks." : ""}</p>` : "";
+    x.reopened ? `. The recheck on ${esc(when(x.ck.at))} didn't find the change on the website, so it's back on the list.`
+      : x.again ? `. Google still shows both pages ${DONE_DAYS}+ days later: check the redirect works and the links point to the page to keep.`
+      : done ? (x.resolved ? ". Google now shows one page for these searches. 👍" : ". It drops off once Google stops showing both, usually within 2 to 4 weeks.") : ""}</p>` : "";
   const pair = `<div class="seo-cf-pair">${pageBox(c, K, true, act, LM)}<div class="seo-cf-vs">vs</div>${pageBox(c, O, false, act, LM)}</div>`;
-  if (!open) return `<div class="seo-cf is-${tone}">${head}${pair}${rec}${stNote}</div>`;
+  if (!open) return `<div class="seo-cf is-${tone}">${head}${pair}${rec}${checkHtml(x, keep, act, false)}${stNote}</div>`;
 
   const pos = (v) => (v == null ? "—" : v);
   const rows = (x.q || []).slice(0, 8).map((s) => `<tr><td>${esc(s.q)}</td>
@@ -192,6 +284,7 @@ function cardHtml(c, x, open, LM) {
       <thead><tr><th>Search both show for</th><th>Page to keep: position · shown</th><th>Other page: position · shown</th></tr></thead>
       <tbody>${rows}</tbody></table></div>
     ${reviewHtml(x, F, keep, act)}
+    ${checkHtml(x, keep, act, true)}
     ${actsHtml(c, x, F, K, O, act)}
     ${stNote}
     ${F.err ? `<div class="seo-fx-err"><span>⚠</span><div>${esc(F.err)}</div></div>` : ""}</div>`;
@@ -249,11 +342,17 @@ function linkHtml(x, F, K, O) {
 function actsHtml(c, x, F, K, O, act) {
   const busy = F.busy ? " disabled" : "";
   const work = c.can("seo.work");
+  const canCheck = work || c.can("seo.fix");
+  const keep = F.keep || x.keep;
   const cmp = `<button class="seo-fx-b is-ghost" type="button" data-cmp2="${esc(K.path + "|" + O.path)}">Compare head to head</button>`;
+  const recheck = canCheck ? `<button class="seo-fx-b is-ghost" type="button" data-cf-recheck="${x.id}"${busy}>${
+    F.busy === "check" ? spin + "Rechecking… (about 15 seconds)" : "↻ Recheck"}</button>` : "";
   if (x.s !== "open") {
-    return `<div class="seo-fx-bar">${work ? `<button class="seo-fx-b is-ghost" type="button" data-cf-reopen="${x.id}"${busy}>Back to open</button>` : ""}${cmp}</div>`;
+    return `<div class="seo-fx-bar">${recheck}${work ? `<button class="seo-fx-b is-ghost" type="button" data-cf-reopen="${x.id}"${busy}>Back to open</button>` : ""}${cmp}</div>`;
   }
   const top = x.top, focus = F.review?.other_focus || "";
+  const k = x.ck, same = !!k && k.keep === keep && k.act === act;
+  const ready = same && k.web === "fixed" && act !== "leave";
   let steps = "", main = "";
   if (act === "merge" || act === "remove") {
     steps = `<ol class="seo-cf-steps">
@@ -263,13 +362,13 @@ function actsHtml(c, x, F, K, O, act) {
         <code>${esc(O.path)}</code> to <code>${esc(K.path)}</code>.</li>
       <li><b>Unpublish ${esc(O.path)}</b> (set it to Draft) once the redirect works, so nobody lands on a missing page.</li>
       <li><b>Point links at the page to keep.</b> Any left behind show in To fix as “Links that redirect”, with a one-click fix.</li>
-      <li>Press <b>Mark done</b>. It goes in the Change log, so Results can show whether it worked.</li></ol>`;
+      <li>Press <b>↻ Recheck</b> to confirm it's on the website, then <b>Mark done</b>. It goes in the Change log, so Results can show whether it worked.</li></ol>`;
   } else if (act === "differentiate") {
     steps = `<ol class="seo-cf-steps">
       <li><b>Give ${esc(O.path)} its own focus:</b> a new title and description without “${esc(top)}”${focus ? `, aimed at “${esc(focus)}”` : ""}.</li>
       <li><b>Link it to ${esc(K.path)}</b> with words about ${esc(top)}, so Google sees which page is the main one.</li>
       <li><b>Make sure ${esc(K.path)} answers “${esc(top)}” fully</b>, near the top.</li>
-      <li>Press <b>Mark done</b>.</li></ol>`;
+      <li>Press <b>↻ Recheck</b> to confirm it's on the website, then <b>Mark done</b>.</li></ol>`;
     if (c.can("seo.pages")) {
       main += `<button class="seo-fx-b is-accept" type="button" data-wsfix="${esc(`${O.path}|both|!${top}`)}"
         title="Opens it in the Website tab, with suggestions that leave these words out">✨ New title without “${esc(top)}”</button>`;
@@ -277,10 +376,13 @@ function actsHtml(c, x, F, K, O, act) {
     }
   }
   const leave = act === "leave";
+  const hint = ready ? `<p class="seo-cf-hint">✓ The change is on the website. Press <b>Mark done</b>: Site health then rechecks it every morning while Google catches up.</p>` : "";
   return `${steps}
     ${act === "differentiate" && c.can("seo.fix") ? linkHtml(x, F, K, O) : ""}
+    ${hint}
     <div class="seo-fx-bar">${main}
-      ${work && !leave ? `<button class="seo-fx-b is-ghost" type="button" data-cf-done="${x.id}"${busy}>✓ Mark done</button>` : ""}
+      ${recheck}
+      ${work && !leave ? `<button class="seo-fx-b ${ready ? "is-accept" : "is-ghost"}" type="button" data-cf-done="${x.id}"${busy}>✓ Mark done</button>` : ""}
       ${work ? `<button class="seo-fx-b ${leave ? "is-accept" : "is-ghost"}" type="button" data-cf-leave="${x.id}"${busy}>Leave both as they are</button>` : ""}
       ${cmp}
       <button class="seo-fx-b is-ghost" type="button" data-cmpcl="${esc(`${K.path}|${O.path}|${act === "merge" || act === "remove" ? "merge" : "sup"}`)}">Plan it in Clusters</button>
@@ -290,12 +392,30 @@ function actsHtml(c, x, F, K, O, act) {
 /* ---------- clicks (from seo-health.js) ---------- */
 
 export async function conflictsClick(e, c, ui, draw) {
-  const t = e.target.closest("[data-cf-v],[data-cf-x],[data-cf-review],[data-cf-use],[data-cf-link],[data-cf-linkok],[data-cf-linkx],[data-cf-linkundo],[data-cf-adv],[data-cf-done],[data-cf-leave],[data-cf-reopen]");
+  const t = e.target.closest("[data-cf-v],[data-cf-x],[data-cf-review],[data-cf-use],[data-cf-link],[data-cf-linkok],[data-cf-linkx],[data-cf-linkundo],[data-cf-adv],[data-cf-done],[data-cf-leave],[data-cf-reopen],[data-cf-recheck],[data-cf-all]");
   if (!t) return false;
   e.stopPropagation();
   const d = t.dataset;
   if (d.cfV) { ui.cfv = d.cfV; ui.cfx = undefined; draw(); return true; }
-  const id = d.cfX || d.cfReview || d.cfUse || d.cfLink || d.cfLinkok || d.cfLinkx || d.cfLinkundo || d.cfAdv || d.cfDone || d.cfLeave || d.cfReopen;
+  if (d.cfAll !== undefined) {
+    if (ALL.busy) return true;
+    const picks = {};
+    CF.forEach((F, id) => { if (F.act) picks[id] = { keep: F.keep, act: F.act }; });
+    ALL.busy = true; ALL.err = ""; draw();
+    try {
+      const r = await fixApi("cfRecheck", { all: true, picks });
+      if (r?.problem) ALL.err = r.problem;
+      else if (r?.checks) {
+        keepChecks(c, r.checks);
+        const v = Object.values(r.checks);
+        toast(`${plural(v.length, "conflict")} rechecked · ${v.filter((k) => k.web === "fixed").length} with the change on the website`);
+        if (r.saved === false) toast("Rechecked, but not saved: another SEO update was running. Try again in a few minutes.", true);
+      }
+    } catch (err) { ALL.err = fixErr(err); }
+    finally { ALL.busy = false; draw(); }
+    return true;
+  }
+  const id = d.cfX || d.cfReview || d.cfUse || d.cfLink || d.cfLinkok || d.cfLinkx || d.cfLinkundo || d.cfAdv || d.cfDone || d.cfLeave || d.cfReopen || d.cfRecheck;
   const x = withStatus(c.work.health).find((y) => y.id === id);
   if (!x) return true;
   if (d.cfX !== undefined) {
@@ -315,6 +435,21 @@ export async function conflictsClick(e, c, ui, draw) {
     finally { F.busy = ""; draw(); }
   };
 
+  if (d.cfRecheck) {
+    const r = await run("check", "cfRecheck", { id, keep, act });
+    if (r?.problem) { F.err = r.problem; draw(); return true; }
+    const k = r?.checks?.[id];
+    if (!k) return true;
+    keepChecks(c, r.checks);
+    const back = x.s === "done" && k.web === "not";
+    toast(back ? "The change isn't on the website, so it's back in To sort out"
+      : { fixed: "Change found on the website ✓", partly: "Partly done: see the list", not: "Not done yet",
+        broken: "The page to keep doesn't open", unread: "Couldn't read the pages" }[k.web] || "Rechecked",
+      back || ["not", "broken", "unread"].includes(k.web));
+    if (r.saved === false) toast("Rechecked, but not saved: another SEO update was running.", true);
+    draw();
+    return true;
+  }
   if (d.cfReview) {
     const r = await run("review", "cfReview", { id, fresh: !!F.review });
     if (r?.review) { F.review = r.review; draw(); }
@@ -367,6 +502,8 @@ export async function conflictsClick(e, c, ui, draw) {
     if (note === null) return true;
     try {
       await setSt(c, x, "fixed", note.trim() || what);
+      // Recheck straight away, in the background, so Done shows whether it's on the website (and which plan was done)
+      fixApi("cfRecheck", { id, keep, act }).then((r) => keepChecks(c, r?.checks)).catch(() => { /* the morning recheck picks it up */ });
       c.work.prefill = { url: O.path, title: (note.trim() || what).slice(0, 200), type: act === "differentiate" ? "Content" : "Technical" };
       toast("Marked done");
       c.setTab("log");
@@ -401,6 +538,7 @@ export async function conflictsClick(e, c, ui, draw) {
 
 const CSS = `
 .seo-cf-intro p{margin:0 0 4px}
+.seo-cf-intro .seo-h-help p + p{margin-top:6px}
 .seo-cf-sum{font-size:14px;line-height:1.6}
 .seo-cf{margin-bottom:12px;padding:14px;background:#fff;border:1px solid #e5e7eb;border-left:3px solid var(--tone,#94a3b8);border-radius:12px;font-size:13px}
 .seo-cf.is-red{--tone:#dc2626}.seo-cf.is-amber{--tone:#d97706}.seo-cf.is-done{--tone:#16a34a}
@@ -427,6 +565,22 @@ const CSS = `
 .seo-cf-rev{margin-top:10px;padding:10px 12px;border:1px solid #ddd6fe;border-radius:10px;background:#faf5ff;line-height:1.55}
 .seo-cf-ok{color:#15803d;font-weight:700}.seo-cf-diff{color:#b45309;font-weight:700}
 .seo-cf-link{margin-top:10px;padding:10px 12px;border:1px dashed #cbd5e1;border-radius:10px}
+.seo-cf-ck{padding:1px 8px;border-radius:999px;font-size:11.5px;font-weight:700;white-space:nowrap}
+.seo-cf-ck.is-ok{background:#dcfce7;color:#166534}
+.seo-cf-ck.is-part,.seo-cf-ck.is-wait{background:#fef3c7;color:#92400e}
+.seo-cf-ck.is-no{background:#fee2e2;color:#b91c1c}
+.seo-cf-ck.is-grey{background:#f1f5f9;color:#475569}
+.seo-cf-ckline{margin:6px 0 0}
+.seo-cf-check{margin-top:10px;padding:10px 12px;border:1px solid #e5e7eb;border-radius:10px;background:#f8fafc;line-height:1.5}
+.seo-cf-ckl{list-style:none;margin:6px 0 0;padding:0}
+.seo-cf-ckl li{display:flex;gap:8px;padding:3px 0}
+.seo-cf-ckl li > span:first-child{flex:none;width:16px;font-weight:700;text-align:center}
+.seo-cf-ckl li.is-ok > span:first-child{color:#16a34a}
+.seo-cf-ckl li.is-no > span:first-child{color:#dc2626}
+.seo-cf-ckl li.is-warn > span:first-child{color:#d97706}
+.seo-cf-ckl li.is-info{color:#64748b}
+.seo-cf-g{margin:8px 0 0}
+.seo-cf-hint{margin:10px 0 0;padding:8px 12px;border:1px solid #bbf7d0;border-radius:8px;background:#f0fdf4;line-height:1.5}
 @media (max-width:760px){
   .seo-cf-pair{grid-template-columns:minmax(0,1fr)}
   .seo-cf-vs{display:none}
