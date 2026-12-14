@@ -8,11 +8,12 @@
 // Auto (takes the photo when held still) and Space / Enter to take the photo on a computer.
 import { listProducts, INV_CATEGORIES, plural } from "./inventory-api.js";
 import { preparePhoto, readBillingSheet, readDocket, readPrescription, startReview, reviewBilling, saveBillingScan,
-  earlierScans, findBooking, money, searchPatientsQuick, todaysScans, readAuto, smallCopy,
+  findBooking, money, searchPatientsQuick, todaysScans, readAuto, smallCopy,
   setScanJob, newScanJobId, parkScan, scanJobs, openScanJob, finishScanJob, staffList, warmPatientSearch, listOpenPos,
   scansToCheck, updateScan} from "./scanner-api.js";
 import { queueScan, queueState, onQueueChange, resumeQueue, retryStuck, dropStuck } from "./scanner-queue.js";
 import { autoRx } from "./scanner-rx-auto.js";
+import { settleRescan, closeReplacedTask } from "./scanner-dedupe.js";
 import { mountRxResult } from "./scanner-rx.js";
 import { rxProductList } from "./rx-products.js";
 import { mountDocketResult } from "./scanner-docket.js";
@@ -487,14 +488,17 @@ export function mountScanner(container, { staff = null, kindPicker = true } = {}
         ${st.photoUrl ? `<img class="scan-done-img" src="${st.photoUrl}" alt="" />` : ""}
         <div class="scan-done-main">
           ${d.saved
-            ? `<strong>✓ Saved to ${esc((d.patient && d.patient.name) || "the patient")}</strong><small>${esc(what || "Product prescription")}</small>`
+            ? `<strong>✓ ${d.rescan ? "Updated the prescription already saved for" : "Saved to"} ${esc((d.patient && d.patient.name) || "the patient")}</strong>
+               <small>${esc(what || "Product prescription")}</small>${d.rescan
+                 ? `<small class="muted">${d.rescan === "new" ? "This photo read better, so it replaced the earlier one." : "The earlier photo read as well or better, so it was kept."}</small>` : ""}`
             : `<strong>Sent to ${esc(d.reviewer ? d.reviewer.name : "the team")} to check</strong>
                <small>${esc((d.reasons || []).join(" · "))}</small>
                <small class="muted">It isn't on any patient's record until it's checked.</small>`}
           <small class="scan-done-next" data-role="donenext"></small>
         </div>
         <div class="scan-acts">
-          ${d.saved ? '<button type="button" class="lh-btn" data-act="rx-undo">Undo</button>'
+          ${d.saved && !d.rescan ? '<button type="button" class="lh-btn" data-act="rx-undo">Undo</button>'
+            : d.saved ? '<button type="button" class="lh-btn" data-act="rx-fixnow">Review</button>'
             : '<button type="button" class="lh-btn" data-act="rx-fixnow">Check it now</button>'}
           <button type="button" class="lh-btn is-primary" data-act="again">Next scan</button>
         </div>
@@ -1349,7 +1353,7 @@ export function mountScanner(container, { staff = null, kindPicker = true } = {}
     if (!force && st.todayAt && Date.now() - st.todayAt < 30000) return;
     st.todayAt = Date.now();
     todaysScans()
-      .then((list) => { st.today = list.filter((s) => REAL.some(([k]) => k === s.kind)); })
+      .then((list) => { st.today = list.filter((s) => REAL.some(([k]) => k === s.kind) && !s.mergedInto); })   // rescans: kept on the first scan
       .catch((err) => { console.warn("Today's scans didn't load:", err); st.todayAt = 0; st.today = st.today || []; })
       .finally(drawSide);
   }
@@ -1359,7 +1363,7 @@ export function mountScanner(container, { staff = null, kindPicker = true } = {}
     if (!force && st.checksAt && Date.now() - st.checksAt < 30000) return;
     st.checksAt = Date.now();
     scansToCheck()
-      .then((list) => { st.checks = list.filter((s) => can(`scanner.${s.kind}`)); })
+      .then((list) => { st.checks = list.filter((s) => can(`scanner.${s.kind}`) && !s.mergedInto); })
       .catch((err) => { console.warn("To check didn't load:", err); st.checksAt = 0; st.checks = st.checks || []; })
       .finally(drawSide);
   }
@@ -1385,7 +1389,7 @@ export function mountScanner(container, { staff = null, kindPicker = true } = {}
 
   async function undoRx(btn) {
     const d = st.rxDone;
-    if (!d || !d.saved || btn.disabled) return;
+    if (!d || !d.saved || d.rescan || btn.disabled) return;
     holdDone();
     btn.disabled = true;
     btn.textContent = "Undoing…";
@@ -1440,31 +1444,21 @@ export function mountScanner(container, { staff = null, kindPicker = true } = {}
 
   async function save(btn) {
     if (st.busy) return;
-    const given = st.lines.filter((l) => l.product && l.take > 0);
     const who = patientName();
-
-    // This patient's billing sheet already scanned today with some of these? Probably the same sheet twice.
-    if (given.length) {
-      const before = await earlierScans(who, given.map((l) => l.productId)).catch(() => []);
-      if (before.length) {
-        const ok = await confirmDialog({
-          title: "Already scanned today?",
-          message: `A billing sheet for ${who} with ${before.map((b) => `${b.qty} × ${b.name}${b.by ? ` (by ${b.by})` : ""}`).join(", ")} `
-            + "was already scanned today. Save this one as well?",
-          confirmLabel: "Save as well", tone: "warning",
-        });
-        if (!ok) return;
-      }
-    }
-
     st.busy = true;
     btn.disabled = true;
     btn.textContent = "Saving…";
     try {
       const note = root.querySelector('[data-role="note"]');
-      await saveBillingScan({ photo: st.photo, result: st.result, review: st.review,
+      const saved = await saveBillingScan({ photo: st.photo, result: st.result, review: st.review,
         note: note ? note.value : "", patient: st.patient }, staff);
-      showToast("Saved. It's checked against the Timely invoice when the invoices are uploaded.");
+      // The same sheet saved before: this checked copy replaces it. Nobody is asked.
+      const r = await settleRescan("billing", saved.id, { manual: true, staff })
+        .catch((err) => { console.warn("Rescan check skipped:", err); return null; });
+      closeReplacedTask(r);
+      showToast(r
+        ? `This sheet was already saved for ${who || "this patient"}. It's been updated with this one.`
+        : "Saved. It's checked against the Timely invoice when the invoices are uploaded.");
       again();
     } catch (err) {
       console.error("Save scan failed:", err);
