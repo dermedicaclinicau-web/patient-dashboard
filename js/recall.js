@@ -1970,7 +1970,8 @@ export function mountRecall(container, { staff = null } = {}) {
     });
     draw();
     dlg.showModal();
-  }.
+  }
+
   /* ---------- Select several patients and email them together ---------- */
   const isEmailAddr = (s) => /^[^\s@,;<>]+@[^\s@,;<>]+\.[^\s@,;<>]+$/.test(String(s || "").trim());
   // When we last emailed them, from the card's History (staff, the flow, or logged by hand)
