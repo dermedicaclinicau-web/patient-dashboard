@@ -1781,6 +1781,7 @@ match /inv_count_drafts/{id} {
           && d.shiftMin is int && d.shiftMin > -1440 && d.shiftMin < 1440
           && d.cancel in ['', 'cancelled', 'no-show']
           && d.note is string && d.note.size() <= 500
+          && d.get('lens', {}) is map && d.get('lens', {}).size() <= 12
           && d.status in ['active', 'removed'];
       }
       allow read: if isStaff();

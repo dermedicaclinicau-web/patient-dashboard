@@ -16,11 +16,28 @@ function defaultStart(dateKey) {
   return `${pad(Math.floor(m / 60))}:${pad(m % 60)}`;
 }
 
+// The slot clicked on the calendar: 615, "10:15" or "10:15 am" → "10:15". Anything else → null.
+function slotTime(v) {
+  let m = null;
+  if (typeof v === "number" && Number.isFinite(v)) m = Math.round(v);
+  else {
+    const x = /^(\d{1,2}):(\d{2})\s*([ap])?/i.exec(String(v || "").trim());
+    if (x) {
+      let h = Number(x[1]) % 24;
+      if (x[3]) h = (h % 12) + (/p/i.test(x[3]) ? 12 : 0);
+      m = h * 60 + Number(x[2]);
+    }
+  }
+  if (m === null || m < 0 || m >= 1440) return null;
+  m = Math.min(m, 23 * 60 + 55);
+  return `${pad(Math.floor(m / 60))}:${pad(m % 60)}`;
+}
+
 // The same search as the Patients page (any word order, part words, email or mobile)
 const searchPts = (term) => searchPatients(term, 8);
 
 // Resolves { dateKey } once saved, or null
-export function openBookingDialog({ dateKey, staffNames = [], services = [], defaultStaff = "", existing = null }) {
+export function openBookingDialog({ dateKey, staffNames = [], services = [], defaultStaff = "", defaultTime = null, existing = null }) {
   return new Promise((resolve) => {
     let result = null, saving = false, seq = 0, timer = 0, found = [];
     let chosen = existing ? { id: existing.patientId || "", name: existing.patientName, isNew: !existing.patientId, meta: "" } : null;
@@ -44,7 +61,7 @@ export function openBookingDialog({ dateKey, staffNames = [], services = [], def
           <label class="lh-field"><span class="lh-label">Date</span>
             <input type="date" name="date" value="${esc(existing ? existing.dateKey : dateKey)}" /></label>
           <label class="lh-field"><span class="lh-label">Start</span>
-            <input type="time" name="start" step="300" value="${esc(existing ? existing.start : defaultStart(dateKey))}" /></label>
+            <input type="time" name="start" step="300" value="${esc(existing ? existing.start : (slotTime(defaultTime) || defaultStart(dateKey)))}" /></label>
           <label class="lh-field"><span class="lh-label">Length</span>
             <select class="fb-select" name="len">${lens.map((n) => `<option value="${n}"${n === curLen ? " selected" : ""}>${lenText(n)}</option>`).join("")}</select></label>
         </div>

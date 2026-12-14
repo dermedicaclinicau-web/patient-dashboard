@@ -5,7 +5,7 @@
 // couldn't sort, and ones it couldn't read are kept under Ready to check for the person who took them.
 import { auth } from "./firebase-config.js";
 import { preparePhoto, readAuto, readForQueue, setScanJob, newScanJobId, parkScan, openScanJob, finishScanJob, scanDayOf } from "./scanner-api.js";
-import { autoRx, autoBilling, autoDocket } from "./scanner-rx-auto.js";
+import { autoRx, autoBilling, autoDocket } from "./scanner-rx-auto.js?v=2";
 import { listProducts } from "./inventory-api.js";
 import { rxProductList } from "./rx-products.js";
 import { showToast } from "./utils.js";

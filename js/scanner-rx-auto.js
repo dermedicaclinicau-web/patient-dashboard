@@ -87,10 +87,8 @@ export async function autoRx({ photo, result, staff }) {
   const review = reviewRx(result, rxProductList());
   const today = dayKey();
   const reviewerLater = scanReviewer();
-  const [pm, dup] = await Promise.all([
-    findRxPatient(review).catch(() => ({ match: null, sure: false, candidates: [] })),
-    rxScanExists(review.scriptNumber).catch(() => null),
-  ]);
+  // A second photo of the same script is handled after saving (settleRescan), so no lookup is needed here
+  const pm = await findRxPatient(review).catch(() => ({ match: null, sure: false, candidates: [] }));
 
   const reasons = [];
   if (!review.patientName) reasons.push("Patient's name not read");

@@ -3,7 +3,7 @@ import { callApi } from "./appointments.js";
 import { confirmDialog } from "./dialog.js";
 import { showToast, escapeHtml as esc, getInitials, hueFromString } from "./utils.js";
 import { uploadStaffPhoto, photoErrText } from "./staff-photo.js";
-import { IDLE_CHOICES, idleText, hoursText, loadSessionFor, saveSessionFor } from "./session-person.js";
+import { IDLE_CHOICES, idleText, hoursText, loadSessionFor, saveSessionFor } from "./session-person.js?v=2";
 
 const api = (op, extra = {}) => callApi({ action: "staff", op, ...extra });
 const ERR = {
