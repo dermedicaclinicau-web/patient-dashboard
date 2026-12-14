@@ -28,6 +28,7 @@ let reason = "";
 let reasonAt = 0;
 let box = null;
 let banner = null;
+let pingedAt = 0;   // when this tab asked the others "is anyone using the portal?" before an idle log-out
 
 const mmss = (ms) => { const s = Math.max(0, Math.ceil(ms / 1000)); return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`; };
 const plural = (n, w) => `${n} ${w}${n === 1 ? "" : "s"}`;
@@ -92,12 +93,18 @@ function check() {
   } else hideBanner();
 
   // 2. Nobody using it
-  if (!cfg.idleMin || busy) { hideWarn(); return; }
+  if (!cfg.idleMin || busy) { pingedAt = 0; hideWarn(); return; }
   const idleMs = cfg.idleMin * 60000, idle = now - lastActive;
   if (idle >= idleMs) {
+    // Check first that no other portal tab is in use. A tab that was asleep in the background may not have
+    // heard from the others yet. A tab in use answers with when it was last used, which cancels this.
+    if (CH && !pingedAt) { pingedAt = now; CH.postMessage({ t: "ping" }); return; }
+    if (CH && now - pingedAt < 2000) return;
+    pingedAt = 0;
     out(`You were logged out after ${cfg.idleMin} minutes without use, to keep patient information private.`);
     return;
   }
+  pingedAt = 0;
   if (idle >= idleMs - WARN_IDLE) showWarn(idleMs - idle); else hideWarn();
 }
 
@@ -154,6 +161,8 @@ export function startIdleLogout(staff) {
   on = true;
   uid = staff.uid;
   lastActive = Date.now();
+  pingedAt = 0;
+  mark(lastActive, true, true);   // opening a tab is use: the other tabs reset their idle time too
   if (!Number(sessionStorage.getItem("loginAt"))) sessionStorage.setItem("loginAt", String(Date.now()));
   ACTIVITY.forEach((ev) => document.addEventListener(ev, onAct, { capture: true, passive: true }));
   document.addEventListener("visibilitychange", onVis);
@@ -166,6 +175,7 @@ export function startIdleLogout(staff) {
 
 export function stopIdleLogout() {
   on = false;
+  pingedAt = 0;
   clearInterval(timer);
   timer = null;
   if (unsub) { unsub(); unsub = null; }

@@ -72,17 +72,44 @@ if (TAB_CH) {
   });
 }
 
-// The login from another open portal tab, or null if none answers in time
-function askOtherTabs(ms = 800) {
+// The login from another open portal tab, or null if none answers in time.
+// Asks a few times, because a tab that's busy or in the background can be slow to answer.
+function askOtherTabs(ms = 2500) {
   if (!TAB_CH) return Promise.resolve(null);
   const id = Math.random().toString(36).slice(2) + Date.now().toString(36);
   return new Promise((resolve) => {
-    const finish = (v) => { clearTimeout(timer); TAB_CH.removeEventListener("message", onMsg); resolve(v); };
+    const ask = () => TAB_CH.postMessage({ t: "ask", id });
+    const again = [400, 1000, 1800].map((t) => setTimeout(ask, t));
+    const finish = (v) => {
+      clearTimeout(timer);
+      again.forEach(clearTimeout);
+      TAB_CH.removeEventListener("message", onMsg);
+      resolve(v);
+    };
     const onMsg = (e) => { const m = e.data || {}; if (m.t === "give" && m.id === id && m.session) finish(m); };
     const timer = setTimeout(() => finish(null), ms);
     TAB_CH.addEventListener("message", onMsg);
-    TAB_CH.postMessage({ t: "ask", id });
+    ask();
   });
+}
+
+// A login token for this tab from another tab's login pass. Tries twice if the server is slow or unreachable;
+// a pass that has expired or an account that's turned off gets the PIN screen straight away.
+async function tokenForSession(session) {
+  for (let i = 0; i < 2; i++) {
+    try {
+      const res = await fetch(LOGIN_ENDPOINT, {
+        method: "POST",
+        headers: { "Content-Type": "text/plain;charset=utf-8" },
+        body: JSON.stringify({ action: "staff", op: "me", session }),
+      });
+      const data = await res.json().catch(() => null);
+      if (data && data.ok && data.token) return data;
+      if (data && data.ok === false && data.error && data.error !== "SERVER_ERROR") return null;
+    } catch { /* network: try again */ }
+    if (i === 0) await new Promise((r) => setTimeout(r, 1200));
+  }
+  return null;
 }
 
 // Signs this tab in with another tab's login. true if it worked.
@@ -90,13 +117,8 @@ async function loginFromOtherTab() {
   const got = await askOtherTabs();
   if (!got) return false;
   try {
-    const res = await fetch(LOGIN_ENDPOINT, {
-      method: "POST",
-      headers: { "Content-Type": "text/plain;charset=utf-8" },
-      body: JSON.stringify({ action: "staff", op: "me", session: got.session }),
-    });
-    const data = await res.json().catch(() => null);
-    if (!data || !data.ok || !data.token) return false;   // expired or turned off: the PIN screen shows
+    const data = await tokenForSession(got.session);
+    if (!data) return false;   // expired or turned off: the PIN screen shows
     sessionStorage.setItem("appSession", data.session || got.session);
     sessionStorage.setItem("loginAt", String(Number(got.loginAt) || Date.now()));   // same login: the hour limit doesn't restart
     if (got.uid && got.name) sessionStorage.setItem(`staffName:${got.uid}`, got.name);
