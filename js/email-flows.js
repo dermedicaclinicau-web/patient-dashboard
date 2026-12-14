@@ -94,9 +94,12 @@ const TRIGGERS = [
   ["form", "A patient fills in a form online", false],
   ["missed", "An appointment is cancelled or missed", false],
   ["upcoming", "An appointment is coming up", false],
+  ["smsstop", "A patient opts out of texts", false],
   ["ssp_created", "A Skin Script is created", true],
 ];
-const TRIG_ICON = { purchase: "cart", visit: "cal", daily: "sun", task: "doc", form: "user", missed: "calx", upcoming: "cal" };
+const TRIG_ICON = { purchase: "cart", visit: "cal", daily: "sun", task: "doc", form: "user", missed: "calx", upcoming: "cal", smsstop: "sms"};
+// "A patient opts out of texts": how they opted out (flowEnrolSmsStop_ in Code.gs reads trigger.via)
+const SMS_VIA = [["any", "Replied STOP or used an opt-out link"], ["reply", "Replied STOP"], ["link", "Used an opt-out link"]];
 const AHEAD_DAYS = [[7, "7 days away or less"], [14, "2 weeks away or less"], [21, "3 weeks away or less"],
   [28, "4 weeks away or less"], [42, "6 weeks away or less"], [60, "60 days away or less"], [90, "90 days away or less"]];
 const UNTIL_UNITS = [["days", "days"], ["weeks", "weeks"]];
@@ -384,6 +387,9 @@ function flowProblems(flow, tasks) {
     if (s.type === "reply" && t.event !== "task" && !emailBefore(flow.steps, s.id)) p.push("Add an email before this card, so there's something to reply to");
     if (s.type === "update" && t.event !== "form") p.push("Only works when the flow starts from an online form");
     if (s.type === "until" && t.event !== "upcoming") p.push("Only works when the flow starts from an appointment coming up");
+    if (t.event === "smsstop" && s.type === "sms") p.push("They've just opted out of texts, so use an email instead");
+    if (t.event === "smsstop" && (s.type === "email" || s.type === "task") && s.cfg.promo)
+      p.push("Untick Promotional: they've just opted out, so keep this to a confirmation");
     if (s.type === "task" && s.cfg.taskId && Array.isArray(tasks)) {
       const tt = tasks.find((x) => x.id === s.cfg.taskId);
       if (!tt) p.push("The task isn't published any more");
@@ -406,7 +412,7 @@ function snapshot(d = {}) {
     description: String(d.description || ""),
     trigger: {
       event: "purchase", scope: "any", serviceScope: "any", repeatDays: 0, dailyMax: 25, existing: false, again: "restart",
-      skipRebooked: true, missGap: 30, missBack: 0, missFuture: false, aheadDays: 21, ...t,
+      skipRebooked: true, missGap: 30, missBack: 0, missFuture: false, aheadDays: 21, via: "any", ...t,
       products: cleanNames(t.products), services: cleanNames(t.services), taskIds: cleanNames(t.taskIds),
       formIds: cleanNames(t.formIds), rules: cleanGroup(t.rules),
       missKinds: Array.isArray(t.missKinds) ? cleanNames(t.missKinds).filter((k) => MISS_KINDS.some((m) => m[0] === k)) : ["cancelled", "noshow"],
@@ -686,6 +692,22 @@ const RECIPES = [
           "Just checking in, as we haven't found you a new time yet. Reply to this email or call us on {Clinic phone} whenever suits.", SIGN)),
         rWait(2, "days"),
         rTodo("Call {Patient name}: they cancelled their appointment on {Appointment date} ({Appointment services}) and haven't rebooked."),
+      ],
+    }),
+  },
+  {
+    key: "smsstop", icon: "sms", title: "Opted out of texts",
+    who: "When someone replies STOP: an email confirming it, with a form to tell you why.",
+    build: () => ({
+      name: "Opted out of texts",
+      description: "Starts when a patient replies STOP. Their mobile is already opted out.",
+      trigger: { event: "smsstop", via: "any" },
+      stop: { booking: false },
+      steps: [
+        rEmail("You won't get any more texts from us", rp("Hi {First name},",
+          "Thanks for letting us know. We've taken your mobile off our text list, so you won't get any more promotional texts from Dermedica.",
+          "If you have a moment, we'd love to know why.", "[Add an Open a form button for your unsubscribe form here]",
+          "If you change your mind, just call us on {Clinic phone}.", SIGN)),
       ],
     }),
   },
@@ -1101,6 +1123,9 @@ async function mountFlowEditor(container, { id, staff }) {
         : t.serviceScope === "except" ? ` (not ${n} service${n === 1 ? "" : "s"})` : "") +
         ` · from ${Number(t.aheadDays) || 21} days away` + rules;
     }
+    if (t.event === "smsstop") {
+      return (t.via === "reply" ? "A patient replies STOP" : t.via === "link" ? "A patient uses an opt-out link" : "A patient opts out of texts") + rules;
+    }
     if (t.event === "daily") return "Daily check" + (r ? rules : " · no rules yet");
     const n = t.products.length;
     const what = t.scope === "catalogue" ? " (Skin Script catalogue)" : t.scope === "list" ? ` (${n} product${n === 1 ? "" : "s"})` : "";
@@ -1464,6 +1489,17 @@ async function mountFlowEditor(container, { id, staff }) {
 
   function triggerHtml() {
     const t = flow.trigger;
+    if (t.event === "smsstop") {
+      return `
+        <label class="tb-field"><span>How they opted out</span>
+          <select class="fb-select" data-f="trigger.via">${opt(SMS_VIA, t.via || "any")}</select></label>
+        <div class="tb-field"><span>Only start for patients who… <small>(optional)</small></span><div data-role="trig-rules"></div></div>
+        <p class="tb-info">Starts when a patient replies STOP to a text from the portal. Their mobile is already opted out by then:
+          this flow only sends the email. Each patient starts it at most once a day. Opt-outs older than two days, and ones that only
+          come in through the Textmagic sync, don't start it. Only patients in the Patient List with an email address get it.</p>
+        <p class="tb-info">Keep the email a short confirmation: say they won't get any more texts, and add an <strong>Open a form</strong>
+          button for the unsubscribe form so they can tell you why. Leave Promotional unticked.</p>`;
+    }
     if (t.event === "upcoming") {
       return `
         <label class="tb-field"><span>Which appointments</span>
@@ -1643,6 +1679,7 @@ async function mountFlowEditor(container, { id, staff }) {
         : flow.trigger.event === "task" ? "Everyone the task is sent to starts the flow."
         : flow.trigger.event === "missed" ? "Anyone who cancels or misses a matching appointment starts the flow."
         : flow.trigger.event === "upcoming" ? "Anyone with a matching appointment coming up starts the flow."
+        : flow.trigger.event === "smsstop" ? "Everyone who opts out of texts starts the flow."
         : flow.trigger.event === "form" ? "Everyone who sends the form starts the flow."
         : "Anyone who makes a matching purchase starts the flow." });
     const sr = side.querySelector('[data-role="stop-rules"]');
@@ -2602,6 +2639,8 @@ async function mountFlowEditor(container, { id, staff }) {
     if (r.kind === "upcoming") return [`Appointment on ${r.visitDate || ""}${r.apptTime ? " at " + r.apptTime : ""}`, (r.visitServices || []).join(", ")];
     if (r.kind === "missed") return [`${r.missKind === "noshow" ? "Missed" : "Cancelled"} appointment on ${r.visitDate || ""}`, (r.visitServices || []).join(", ")];
     if (r.kind === "form") return [`“${r.formName || "Form"}” filled in ${String(r.startedAt || "").slice(0, 10)}`];
+    if (r.kind === "smsstop") return [`Opted out of texts ${String(r.startedAt || "").slice(0, 10)}`,
+      r.via === "link" ? "used the link" : r.via === "reply" ? "replied STOP" : ""];
     if (r.kind === "daily") return [`Daily check · started ${String(r.startedAt || "").slice(0, 10)}`];
     return [r.product, r.purchaseDate && `bought ${r.purchaseDate}`];
   }
@@ -2644,6 +2683,7 @@ async function mountFlowEditor(container, { id, staff }) {
     const waiting = ev === "form" ? "Patients start the flow when they send the form."
       : ev === "missed" ? "Patients start the flow after a Day Sheet upload shows a cancelled or missed appointment."
       : ev === "upcoming" ? `Patients start the flow when an appointment is ${Number(flow.trigger.aheadDays) || 21} days away or less.`
+      : ev === "smsstop" ? "Patients start the flow when they reply STOP to a text."
       : ev === "task" ? "Patients start the flow when the task is sent to them."
       : ev === "visit" ? "Patients start the flow the morning after a matching visit."
       : ev === "daily" ? "Patients start the flow when the morning check finds them."
@@ -2699,6 +2739,7 @@ async function mountFlowEditor(container, { id, staff }) {
           <input type="text" name="extra" maxlength="300" list="ef-test-list" placeholder="e.g. WR Forehead" /></label>
         <datalist id="ef-test-list">${serviceNames.map((n) => `<option value="${esc(n)}"></option>`).join("")}</datalist>`
       : ev === "form" ? '<p class="tb-info">Uses what they sent the last time they filled in the form online. Their record isn\'t changed in a test.</p>'
+      : ev === "smsstop" ? '<p class="tb-info">Runs as if they had just replied STOP. Their mobile isn\'t opted out in a test.</p>'
       : '<p class="tb-info">The patient is checked against the daily rules now, then the whole flow runs.</p>';
     let waitsReply = false;
     walk(flow.steps, (x) => { if (x.type === "reply") waitsReply = true; });
@@ -2850,6 +2891,7 @@ async function mountFlowEditor(container, { id, staff }) {
               flow.trigger.missFuture ? "an upcoming appointment that's already cancelled" : ""].filter(Boolean).join(" or ")} start the flow (unless they've rebooked). After that, new ones start after each Day Sheet upload`
           : "Patients who cancel or miss an appointment from now on start the flow after the next Day Sheet upload. Cancellations already in the book are only noted")
         : ev === "upcoming" ? `Patients with a matching appointment ${Number(flow.trigger.aheadDays) || 21} days away or less start the flow within 15 minutes, and others as their appointments come closer`
+        : ev === "smsstop" ? "Patients who opt out of texts from now on start the flow"
         : ev === "task" ? "Patients start the flow as soon as the task is sent to them"
         : ev === "visit" ? "Patients who come in from today start the flow the next morning"
         : ev === "daily" ? (flow.trigger.existing

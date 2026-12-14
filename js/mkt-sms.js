@@ -15,9 +15,14 @@ const COL = "mkt_campaigns";
 const LIST_HREF = "#/tasks/marketing/campaigns";
 const BACK = `<a class="back-link" href="${LIST_HREF}">← Campaigns</a>`;
 const STOP_LINE = "Reply STOP to opt out.";
-// {Opt out link}: each text gets its own link (Code.gs → smsOptUrl_). This example is the same length, so the count is right.
+// {Opt out link} is no longer used in texts: replying STOP opts them out, and Email flows → "A patient opts out of texts"
+// emails them the form. Older drafts that still have it are stopped before sending (problems()).
 const OPT_RE = /\{\s*opt out link\s*\}/i;
-const OPT_SAMPLE = "https://dermedicaclinicau-web.github.io/patient-dashboard/unsubscribe.html?c=Ab3dE6gH9";
+// Links: Apps Script (smsShorten_) swaps each one for the person's own go.dermedica.com.au link, which counts their click.
+// Each counts as 35 characters (SMS_GO_LEN_ in Code.gs). This example is exactly 35, so the length shown is right.
+const GO_SAMPLE = "https://go.dermedica.com.au/Ab3dE6g";
+const MAX_LINKS = 3;
+const LINK_RE = /https?:\/\/[^\s<>"]+/gi;
 const MAX_TEXT = 560;
 const PACE_MINS = [[10, "10 minutes"], [20, "20 minutes"], [30, "30 minutes"], [60, "1 hour"]];
 const PACE_DEFAULT = { n: 25, mins: 30 };
@@ -68,22 +73,19 @@ const FILL = {
   next: ["{Next appointment}", "Their next booked appointment, if they have one"],
   interest: ["{Interest}", "What they enquired about"],
   phone: ["{Clinic phone}", "The clinic's number (Recall settings → Texts)"],
-  optout: ["{Opt out link}", "A link they tap to stop texts, then tell us why. About 86 characters."],
 };
 const FILLS_BY = {
-  patients: [FILL.first, FILL.last, FILL.next, FILL.phone, FILL.optout],
-  recall: [FILL.first, FILL.treatment, FILL.months, FILL.due, FILL.seen, FILL.phone, FILL.optout],
-  prospects: [FILL.first, FILL.interest, FILL.phone, FILL.optout],
-  list: [FILL.first, FILL.last, FILL.next, FILL.phone, FILL.optout],
+  patients: [FILL.first, FILL.last, FILL.next, FILL.phone],
+  recall: [FILL.first, FILL.treatment, FILL.months, FILL.due, FILL.seen, FILL.phone],
+  prospects: [FILL.first, FILL.interest, FILL.phone],
+  list: [FILL.first, FILL.last, FILL.next, FILL.phone],
 };
 const KNOWN_BY = {
-  patients: ["first name", "full name", "last visit", "next appointment", "clinic phone", "opt out link"],
-  recall: ["first name", "full name", "treatment", "main treatment", "months", "due date", "last visit", "last seen with",
-    "clinic phone", "opt out link"],
-  prospects: ["first name", "full name", "interest", "clinic phone", "opt out link"],
-  list: ["first name", "full name", "last visit", "next appointment", "clinic phone", "opt out link"],
+  patients: ["first name", "full name", "last visit", "next appointment", "clinic phone"],
+  recall: ["first name", "full name", "treatment", "main treatment", "months", "due date", "last visit", "last seen with", "clinic phone"],
+  prospects: ["first name", "full name", "interest", "clinic phone"],
+  list: ["first name", "full name", "last visit", "next appointment", "clinic phone"],
 };
-
 const PLACEHOLDER = {
   patients: "Hi {First name}, it's Dermedica. It's been a while since we've seen you. Reply YES and we'll call you to book.",
   recall: "Hi {First name}, it's Dermedica. You're due for your {Treatment}. Reply YES and we'll call you to book.",
@@ -152,6 +154,19 @@ export const withStop = (t) => {
   const s = String(t || "").replace(/\s+/g, " ").trim();
   return /reply\s+stop/i.test(s) ? s : `${s}${s ? " " : ""}${STOP_LINE}`;
 };
+
+// Links in a text: the ones Apps Script shortens. Links already on go.dermedica.com.au, or the old unsubscribe page, stay as they are.
+const trimLink = (u) => u.replace(/[.,;:!?)\]'"]+$/, "");
+const willShorten = (u) => !/^https?:\/\/go\.dermedica\.com\.au(\/|$)/i.test(u) && !/\/unsubscribe\.html/i.test(u);
+export const smsLinks = (t) => [...String(t || "").matchAll(LINK_RE)].map((m) => trimLink(m[0])).filter(willShorten);
+// The text as it's sent: each link swapped for an example the same length as the real short link
+export const asSent = (t) => String(t || "").replace(LINK_RE, (m) => {
+  const u = trimLink(m);
+  return (willShorten(u) ? GO_SAMPLE : u) + m.slice(u.length);
+});
+// "www.dermedica.com.au/…" with no https:// isn't shortened or tracked
+const bareLink = (t) => /(^|[\s(])(www\.[a-z0-9-]+\.[a-z]|[a-z0-9-]+\.com\.au\/)/i.test(String(t || "").replace(LINK_RE, " "));
+
 // How long it is, and how many texts it takes. One curly quote or emoji makes the whole text Unicode (70 a text).
 export function smsLength(t) {
   let len = 0;
@@ -171,7 +186,8 @@ const fill = (t, vals) => String(t || "").replace(/\{\s*([A-Za-z][A-Za-z ]{0,40}
   return vals && key in vals ? String(vals[key] ?? "") : m;
 });
 const unknownTags = (t, src) => [...String(t || "").matchAll(/\{\s*([^{}]{1,40}?)\s*\}/g)].map((m) => m[1])
-  .filter((k) => !(KNOWN_BY[src] || []).includes(k.toLowerCase().replace(/\s+/g, " ")) && !/^today\b/i.test(k));
+  .filter((k) => !(KNOWN_BY[src] || []).includes(k.toLowerCase().replace(/\s+/g, " ")) && !/^today\b/i.test(k)
+    && !/^opt out link$/i.test(k.replace(/\s+/g, " ").trim()));
 const sampleVals = (phone) => ({
   "first name": "Sarah", "full name": "Sarah Smith", treatment: "anti-wrinkle treatment", "main treatment": "anti-wrinkle treatment",
   months: "5", "due date": dayText(new Date(Date.now() - 20 * 864e5).toISOString()),
@@ -244,7 +260,8 @@ export function normSms(snap) {
     text: String(x.text || ""), audience: cleanAud(x.audience), pace: cleanPace(x.pace), weekdaysOnly: x.weekdaysOnly === true,
     sendAtMs: num(x.sendAtMs), total: num(x.total), sent: num(x.sent), skipped: num(x.skipped), failed: num(x.failed),
     stats: { delivered: num(st.delivered), undelivered: num(st.undelivered), pending: num(st.pending), replied: num(st.replied),
-      yes: num(st.yes), other: num(st.other), optedOut: num(st.optedOut), booked: num(st.booked), tallyAt: String(st.tallyAt || "") },
+      yes: num(st.yes), other: num(st.other), optedOut: num(st.optedOut), booked: num(st.booked),
+      clicked: num(st.clicked), clicksTotal: num(st.clicksTotal), clickedBooked: num(st.clickedBooked), tallyAt: String(st.tallyAt || "") },
     buildStats: x.buildStats && typeof x.buildStats === "object" ? x.buildStats : null,
     paceChanges: Array.isArray(x.paceChanges) ? x.paceChanges : [],
     waiting: String(x.waiting || ""), lastError: String(x.lastError || ""), note: String(x.note || ""),
@@ -399,7 +416,8 @@ export function mountSmsDraft(page, c, staff) {
           <textarea class="fe-input sc-text" data-role="text" rows="5" maxlength="${MAX_TEXT}" aria-label="Text message">${esc(c.text)}</textarea>
           <div class="mb-tags" data-role="fills"></div>
           <small class="fe-note" data-role="len"></small>
-          <p class="fe-note">“${STOP_LINE}” is added to the end of every text. <span data-role="replyNote"></span></p>
+          <p class="fe-note">“${STOP_LINE}” is added to the end of every text. Anyone who replies STOP is opted out, and the
+            “Opted out of texts” email flow (when it's on) emails them the opt-out form. <span data-role="replyNote"></span></p>
           <p class="fe-note" data-role="optNote" hidden></p>
           <div class="sc-test">
             <input class="fe-input" data-role="testTo" inputmode="tel" placeholder="Your mobile" value="${esc(testTo)}" aria-label="Send a test to" />
@@ -587,9 +605,9 @@ export function mountSmsDraft(page, c, staff) {
   const people = () => (lastCount && Array.isArray(lastCount.people) ? lastCount.people : null);
   const leftOutOf = () => { const p = people(); if (!p) return 0; const s = exSet(); return p.filter((x) => s.has(x.m)).length; };
   const sendCount = () => (lastCount ? Math.max(0, Number(lastCount.count || 0) - leftOutOf()) : 0);
-  // The server's sample has no opt-out link (each text gets its own), so an example of the same length is used
-  const vals = () => ({ ...(sample || sampleVals(opts && opts.phone)), "opt out link": OPT_SAMPLE });
-  const textParts = () => smsLength(withStop(fill(c.text, vals()))).parts;
+  const vals = () => ({ ...(sample || sampleVals(opts && opts.phone)) });
+  // Counted as it's sent: each link shortened to 35 characters
+  const textParts = () => smsLength(withStop(asSent(fill(c.text, vals())))).parts;
 
   function drawCount() {
     const out = $("count");
@@ -694,27 +712,32 @@ export function mountSmsDraft(page, c, staff) {
   /* ---------- The message ---------- */
   function drawPreview() {
     const v = vals();
-    const full = withStop(fill(c.text, v));
+    const full = withStop(asSent(fill(c.text, v)));
     $("pv").textContent = c.text.trim() ? full : "Your message appears here.";
     $("pvName").textContent = v["full name"] || "";
-    $("pvNote").textContent = sample ? "As the first person on the list gets it. Each person gets their own details."
+    $("pvNote").textContent = sample ? "As the first person on the list gets it. Each person gets their own details and links."
       : "An example. Press Count to see it for a real person.";
     const L = smsLength(full);
     const bad = unknownTags(c.text, src());
+    const n = smsLinks(c.text).length;
     $("len").innerHTML = `${n0(L.len)} characters · ${L.parts} text${L.parts === 1 ? "" : "s"} each (names vary a little)` +
+      (n ? ` · ${n} link${n === 1 ? "" : "s"}, 35 characters each` : "") +
       (L.uni ? ` · <span class="du-warn">${esc(L.odd.slice(0, 5).join(" "))} ${L.odd.length === 1 ? "isn't" : "aren't"} a standard text
         character, so each text holds 70 characters, not 160. Straight quotes ' " are fine.</span>` : "") +
       (bad.length ? ` · <span class="du-warn">{${esc(bad.join("}, {"))}} can't be filled in for this list</span>` : "");
-    const optNote = $("optNote");
-    optNote.hidden = !OPT_RE.test(c.text);
-    if (!optNote.hidden) {
-      optNote.textContent = "{Opt out link} opens a page where they can stop texts straight away. After that it offers the " +
-        "form ticked in Form Builder (“Offer it to patients who unsubscribe”), if there is one. The link is about 86 characters, " +
-        "so most texts take 2 parts." +
-        (src() === "prospects" ? " Prospects who aren't patients yet can still opt out, but aren't offered the form." : "");
+    const note = $("optNote");
+    const old = OPT_RE.test(c.text);
+    const bare = bareLink(c.text);
+    note.hidden = !(n || old || bare);
+    if (!note.hidden) {
+      note.innerHTML = [
+        old ? '<span class="du-warn">Take out {Opt out link}. Texts don\'t carry an opt-out link any more: replying STOP opts them out, and the “Opted out of texts” email flow sends them the form.</span>' : "",
+        n > MAX_LINKS ? `<span class="du-warn">Up to ${MAX_LINKS} links in a text.</span>` : "",
+        n ? "Each link becomes a short go.dermedica.com.au link of its own for each person, so Results shows who clicked, and who clicked then booked. Clicks on test texts aren't counted." : "",
+        bare ? '<span class="du-warn">Start links with https:// (for example https://dermedica.com.au/…), so they\'re shortened and tracked.</span>' : "",
+      ].filter(Boolean).join(" ");
     }
   }
-
   async function sendTest() {
     const to = $("testTo").value.trim();
     if (!to) { showToast("Type your mobile number first."); return; }
@@ -750,6 +773,8 @@ export function mountSmsDraft(page, c, staff) {
     else if (src() === "list" && !(lastCount && lastCount.source === "list")) out.push("To: press Count patients to check the list before it's sent.");
     if (t.length < 10) out.push("Message: write the message.");
     else if (!/dermedica/i.test(t)) out.push("Message: say it's from Dermedica. Every marketing text has to say who sent it.");
+    if (OPT_RE.test(t)) out.push("Message: take out {Opt out link}. Replying STOP opts them out, and the Opted out of texts email flow sends the form.");
+    if (smsLinks(t).length > MAX_LINKS) out.push(`Message: up to ${MAX_LINKS} links in a text.`);
     const tags = unknownTags(t, src());
     if (tags.length) out.push(`Message: {${tags.join("}, {")}} can't be filled in for this list.`);
     return out;
@@ -1052,6 +1077,8 @@ export function mountSmsDraft(page, c, staff) {
 
 /* ===================== Scheduled, sending or sent ===================== */
 
+// A send row someone tapped a link on (smsGoRecord_: ck = first click, cks = how many taps)
+const clickedRow = (x) => !!x.ck || Number(x.cks) > 0;
 const WHO = [
   ["sent", "Sent", (x) => x.st === "sent"],
   ["delivered", "Delivered", (x) => x.dl === "Delivered"],
@@ -1059,11 +1086,14 @@ const WHO = [
   ["failed", "Not sent", (x) => x.st === "failed"],
   ["replied", "Replied", (x) => !!x.rp],
   ["yes", "Wants to book", (x) => !!x.rp && x.rp.kind === "yes"],
+  ["clicked", "Clicked", (x) => clickedRow(x)],
+  ["clickbooked", "Clicked, then booked", (x) => clickedRow(x) && !!x.bk],
   ["stop", "Opted out", (x) => !!x.out],
   ["booked", "Booked", (x) => !!x.bk],
   ["skipped", "Skipped", (x) => x.st === "skipped"],
   ["queued", "Still to go", (x) => x.st === "queued" || x.st === "sending"],
 ];
+
 const REPLY_NAME = { yes: "Wants to book", stop: "Replied STOP", other: "Replied" };
 const BOOKED_HELP = {
   recall: "Booked counts bookings within 60 days, from the appointment book or booked by phone in Recall.",
@@ -1078,9 +1108,10 @@ const statLink = (label, val, help, f) => `<button type="button" class="mc-stat 
 
 function whoCsv(c, rows) {
   const cell = (v) => { let s = String(v ?? ""); if (/^[=+\-@]/.test(s)) s = `'${s}`; return `"${s.replace(/"/g, '""')}"`; };
-  const lines = [["Name", "Mobile", "Details", "Sent", "Delivery", "Reply", "Opted out", "Booked", "Note"],
+  const lines = [["Name", "Mobile", "Details", "Sent", "Delivery", "Reply", "Opted out", "Clicked", "Clicks", "Booked", "Note"],
     ...rows.map((x) => [x.n, mobileText(x.m), infoOf(x), shortWhen(x.at),
-      x.st === "sent" ? x.dl || "Sent" : x.st, x.rp ? x.rp.text : "", x.out ? "Yes" : "", x.bk || "", x.why || ""])];
+      x.st === "sent" ? x.dl || "Sent" : x.st, x.rp ? x.rp.text : "", x.out ? "Yes" : "",
+      clickedRow(x) ? shortWhen(x.ck) || "Yes" : "", Number(x.cks) || "", x.bk || "", x.why || ""])];
   const blob = new Blob(["\ufeff" + lines.map((l) => l.map(cell).join(",")).join("\r\n")], { type: "text/csv;charset=utf-8" });
   const a = document.createElement("a");
   a.href = URL.createObjectURL(blob);
@@ -1106,7 +1137,7 @@ export function mountSmsView(page, c0, staff) {
       <section class="tb-card"><h4 class="mc-h">Details</h4><dl class="mc-dl" data-v="dl"></dl></section>
       <section class="tb-card"><h4 class="mc-h">The text</h4>
         <div class="sc-phone"><div class="sc-bubble" data-v="text"></div></div>
-        <small class="fe-note">Tags like {First name} are filled in for each person.</small></section>
+        <small class="fe-note">Tags like {First name} are filled in, and links shortened, for each person.</small></section>
     </div>
     <section class="tb-card mc-whobox" data-v="whobox" hidden></section>`;
   const v = (k) => root.querySelector(`[data-v="${k}"]`);
@@ -1169,15 +1200,19 @@ export function mountSmsView(page, c0, staff) {
       const nm = `<strong>${esc(x.n || "Unknown")}</strong>`;
       return href ? `<a href="${href}">${nm}</a>` : nm;
     };
+    const links = smsLinks(c.text).length > 0 || c.stats.clicked > 0;
+    const clickCell = (x) => (clickedRow(x)
+      ? `✓${Number(x.cks) > 1 ? ` ${n0(x.cks)}×` : ""}${shortWhen(x.ck) ? `<small>${esc(shortWhen(x.ck))}</small>` : ""}` : dash);
     box.querySelector('[data-role="who-list"]').innerHTML = rows.length ? `
       <div class="mk-scroll"><table class="inv-table mc-whotable">
-        <thead><tr><th>Who</th><th>Sent</th><th>Delivery</th><th>Reply</th><th>Booked</th></tr></thead>
+        <thead><tr><th>Who</th><th>Sent</th><th>Delivery</th><th>Reply</th>${links ? "<th>Clicked</th>" : ""}<th>Booked</th></tr></thead>
         <tbody>${rows.slice(0, who.shown).map((x) => `<tr>
           <td>${nameCell(x)}<small>${esc([mobileText(x.m), infoOf(x)].filter(Boolean).join(" · "))}</small></td>
           <td>${x.at ? esc(shortWhen(x.at)) : dash}</td>
           <td>${delivery(x)}${x.why ? `<small>${esc(x.why)}</small>` : ""}</td>
           <td>${x.rp ? `<span class="mc-pill ${x.rp.kind === "yes" ? "is-yes" : x.rp.kind === "stop" ? "is-cancel" : "is-sched"}">${esc(REPLY_NAME[x.rp.kind] || "Replied")}</span>
             <small class="sc-rp">${esc(x.rp.text || "")}</small>` : x.out ? '<span class="mc-pill is-cancel">Opted out</span>' : dash}</td>
+          ${links ? `<td>${clickCell(x)}</td>` : ""}
           <td>${x.bk ? `✓ ${esc(dayText(x.bk))}` : dash}</td></tr>`).join("")}</tbody></table></div>
       ${rows.length > who.shown ? `<button type="button" class="lh-btn is-quiet" data-act="who-more">Show ${n0(Math.min(200, rows.length - who.shown))} more</button>` : ""}`
       : `<p class="muted">${who.q ? "Nobody matches that search." : "Nobody here yet."}</p>`;
@@ -1341,6 +1376,7 @@ export function mountSmsView(page, c0, staff) {
           of sending at ${c.pace.n} every ${esc(minsText(c.pace.mins))}, between 8 am and 8 pm${c.weekdaysOnly ? " on weekdays" : ""}.</p>` : ""}`;
 
     const s = c.stats;
+    const links = smsLinks(c.text).length > 0 || s.clicked > 0;
     const rep = v("report");
     rep.hidden = !(c.sent > 0);
     if (c.sent > 0) {
@@ -1349,13 +1385,16 @@ export function mountSmsView(page, c0, staff) {
           ${statLink("Delivered", rate(s.delivered, c.sent), `${n0(s.delivered)} texts${s.pending ? ` · ${n0(s.pending)} not confirmed yet` : ""}`, "delivered")}
           ${statLink("Replied", rate(s.replied, c.sent), `${n0(s.replied)} people`, "replied")}
           ${statLink("Wants to book", rate(s.yes, c.sent), `${n0(s.yes)} replied YES`, "yes")}
+          ${links ? statLink("Clicked", rate(s.clicked, c.sent), `${n0(s.clicked)} people · ${n0(s.clicksTotal)} clicks`, "clicked") : ""}
+          ${links ? statLink("Clicked, then booked", rate(s.clickedBooked, s.clicked), `${n0(s.clickedBooked)} of ${n0(s.clicked)} who clicked`, "clickbooked") : ""}
           ${statLink("Opted out", rate(s.optedOut, c.sent), `${n0(s.optedOut)} people`, "stop")}
           ${statLink("Booked", rate(s.booked, c.sent), `${n0(s.booked)} within 60 days`, "booked")}
           ${s.undelivered ? statLink("Not delivered", n0(s.undelivered), "Wrong or old numbers", "undelivered") : ""}
         </div>
         <p class="fe-note">${s.tallyAt ? `Updated ${esc(shortWhen(s.tallyAt))}.` : "The first results come within about 20 minutes."}
           <button type="button" class="lh-btn is-quiet" data-act="tally">Update now</button>
-          A reply counts if it comes within 14 days of the text. ${esc(BOOKED_HELP[c.audience.source] || BOOKED_HELP.recall)}</p>`;
+          A reply counts if it comes within 14 days of the text. ${esc(BOOKED_HELP[c.audience.source] || BOOKED_HELP.recall)}
+          ${links ? "Clicked counts each person once; clicks counts every tap. Clicks on test texts aren't counted." : ""}</p>`;
     }
 
     v("text").textContent = withStop(c.text);
