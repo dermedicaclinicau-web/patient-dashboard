@@ -18436,3 +18436,9 @@ dialog.lh-dialog.st-edit-dlg[open] { display: flex; flex-direction: column; }
 @media (prefers-reduced-motion: reduce) { .stx-sw-ui, .stx-sw-ui::after, .stx-nav button { transition: none; } }
 
 .sc-bubble { overflow-wrap: anywhere; }
+
+/* SMS campaigns: the opt-out line box */
+.sc-optline { margin: 10px 0 6px; padding: 10px 12px; border: 1px solid #e2e7ea; border-radius: 10px; background: #f8fafb; }
+.sc-optline.is-dirty { border-color: #e0b84a; background: #fffbef; }
+.sc-optline-row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 6px 0 4px; }
+.sc-optline-row .fe-input { flex: 1 1 240px; min-width: 0; }

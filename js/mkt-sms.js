@@ -14,7 +14,36 @@ import { mountRuleBuilder, cleanGroup, groupProblem, describeGroup, blankGroup, 
 const COL = "mkt_campaigns";
 const LIST_HREF = "#/tasks/marketing/campaigns";
 const BACK = `<a class="back-link" href="${LIST_HREF}">← Campaigns</a>`;
-const STOP_LINE = "Reply STOP to opt out.";
+// The opt-out line at the end of every text. Saved in Apps Script (Code.gs → smsOptLine_, sms_settings/config) and
+// loaded with smsOptions. The rules match smsOptLineProblem_: it must say STOP, 8 to 50 characters.
+const STOP_DEFAULT = "Reply STOP to opt out.";
+const STOP_MAX = 50;
+let stopLine = STOP_DEFAULT;
+let stopDefault = STOP_DEFAULT;
+let stopReady = null;
+// Curly quotes and long dashes would make every text Unicode (70 characters a text), so they're swapped for plain ones
+export const cleanStopLine = (t) => String(t || "").replace(/[‘’‚‛′]/g, "'").replace(/[“”„‟″]/g, '"')
+  .replace(/[–—‒−]/g, "-").replace(/…/g, "...").replace(/\s+/g, " ").trim();
+const stopProblem = (t) => {
+  if (!t) return "Type the opt-out line.";
+  if (!/\bstop\b/i.test(t)) return "It has to tell them to reply STOP.";
+  if (t.length < 8) return "Make it at least 8 characters.";
+  if (t.length > STOP_MAX) return `Keep it to ${STOP_MAX} characters.`;
+  return "";
+};
+const takeStopLine = (r) => {
+  if (r && typeof r.optOutLine === "string" && r.optOutLine.trim()) stopLine = cleanStopLine(r.optOutLine);
+  if (r && typeof r.optOutDefault === "string" && r.optOutDefault.trim()) stopDefault = cleanStopLine(r.optOutDefault);
+};
+// For pages that don't load smsOptions themselves (a sent campaign): fetched once per visit
+export function loadStopLine() {
+  if (!stopReady) {
+    stopReady = callApi({ action: "marketing", op: "smsOptions" })
+      .then((r) => { if (!r.problem) takeStopLine(r); return stopLine; })
+      .catch(() => { stopReady = null; return stopLine; });
+  }
+  return stopReady;
+}
 // {Opt out link} is no longer used in texts: replying STOP opts them out, and Email flows → "A patient opts out of texts"
 // emails them the form. Older drafts that still have it are stopped before sending (problems()).
 const OPT_RE = /\{\s*opt out link\s*\}/i;
@@ -150,9 +179,10 @@ const infoOf = (x) => x.info
 /* ---------- The text ---------- */
 const GSM = "@£$¥èéùìòÇ\nØø\rÅåΔ_ΦΓΛΩΠΨΣΘΞÆæßÉ !\"#¤%&'()*+,-./0123456789:;<=>?¡ABCDEFGHIJKLMNOPQRSTUVWXYZÄÖÑÜ§¿abcdefghijklmnopqrstuvwxyzäöñüà";
 const GSM_EXT = "^{}\\[~]|€";
-export const withStop = (t) => {
+export const withStop = (t, line = stopLine) => {
   const s = String(t || "").replace(/\s+/g, " ").trim();
-  return /reply\s+stop/i.test(s) ? s : `${s}${s ? " " : ""}${STOP_LINE}`;
+  const has = /reply\s+stop/i.test(s) || (line && s.toLowerCase().includes(line.toLowerCase()));
+  return has ? s : `${s}${s ? " " : ""}${line}`;
 };
 
 // Links in a text: the ones Apps Script shortens. Links already on go.dermedica.com.au, or the old unsubscribe page, stay as they are.
@@ -355,6 +385,8 @@ export function mountSmsDraft(page, c, staff) {
   let saving = null;
   let lastCount = null;
   let showWho = false;
+  let optBusy = false;     // saving the opt-out line
+  let optServer = false;   // Apps Script sent the line, so it can be changed
   let whoQ = "";
   let whoShown = 100;
   let testTo = "";
@@ -416,8 +448,18 @@ export function mountSmsDraft(page, c, staff) {
           <textarea class="fe-input sc-text" data-role="text" rows="5" maxlength="${MAX_TEXT}" aria-label="Text message">${esc(c.text)}</textarea>
           <div class="mb-tags" data-role="fills"></div>
           <small class="fe-note" data-role="len"></small>
-          <p class="fe-note">“${STOP_LINE}” is added to the end of every text. Anyone who replies STOP is opted out, and the
-            “Opted out of texts” email flow (when it's on) emails them the opt-out form. <span data-role="replyNote"></span></p>
+          <div class="sc-optline" data-role="optLine">
+            <span class="sc-f-l">Opt-out line, added to the end of every text</span>
+            <div class="sc-optline-row">
+              <input class="fe-input" data-role="optLineIn" maxlength="${STOP_MAX}" value="${esc(stopLine)}" aria-label="Opt-out line" disabled />
+              <button type="button" class="lh-btn" data-act="optSave" disabled>Save</button>
+              <button type="button" class="lh-btn is-quiet" data-act="optUndo" hidden>Undo</button>
+              <button type="button" class="lh-btn is-quiet" data-act="optReset" hidden>Use default</button>
+            </div>
+            <small class="fe-note" data-role="optLineMsg">Loading…</small>
+          </div>
+          <p class="fe-note">Anyone who replies STOP is opted out, and the “Opted out of texts” email flow (when it's on) emails
+            them the opt-out form. <span data-role="replyNote"></span></p>
           <p class="fe-note" data-role="optNote" hidden></p>
           <div class="sc-test">
             <input class="fe-input" data-role="testTo" inputmode="tel" placeholder="Your mobile" value="${esc(testTo)}" aria-label="Send a test to" />
@@ -607,7 +649,7 @@ export function mountSmsDraft(page, c, staff) {
   const sendCount = () => (lastCount ? Math.max(0, Number(lastCount.count || 0) - leftOutOf()) : 0);
   const vals = () => ({ ...(sample || sampleVals(opts && opts.phone)) });
   // Counted as it's sent: each link shortened to 35 characters
-  const textParts = () => smsLength(withStop(asSent(fill(c.text, vals())))).parts;
+  const textParts = () => smsLength(withStop(asSent(fill(c.text, vals())), currentLine())).parts;
 
   function drawCount() {
     const out = $("count");
@@ -709,10 +751,79 @@ export function mountSmsDraft(page, c, staff) {
     }
   }
 
+  /* ---------- The opt-out line ---------- */
+  // What the preview uses: the line being typed, once it's allowed, otherwise the saved line
+  function currentLine() {
+    const t = cleanStopLine($("optLineIn").value);
+    return t && !stopProblem(t) ? t : stopLine;
+  }
+  const optUnsaved = () => optServer && cleanStopLine($("optLineIn").value) !== stopLine;
+  function drawOptLine() {
+    const inp = $("optLineIn");
+    const msg = $("optLineMsg");
+    const bSave = root.querySelector('[data-act="optSave"]');
+    const bUndo = root.querySelector('[data-act="optUndo"]');
+    const bReset = root.querySelector('[data-act="optReset"]');
+    if (!opts || !optServer) {
+      inp.disabled = true;
+      bSave.disabled = true;
+      bUndo.hidden = true;
+      bReset.hidden = true;
+      if (opts) msg.innerHTML = '<span class="du-warn">To change this line, deploy a new version of Apps Script (Deploy → Manage deployments → Edit → New version).</span>';
+      return;
+    }
+    const t = cleanStopLine(inp.value);
+    const changed = t !== stopLine;
+    const bad = changed ? stopProblem(t) : "";
+    $("optLine").classList.toggle("is-dirty", changed);
+    inp.disabled = optBusy;
+    bSave.disabled = optBusy || !changed || !!bad;
+    bUndo.hidden = !changed;
+    bUndo.disabled = optBusy;
+    bReset.hidden = changed || stopLine === stopDefault;
+    bReset.disabled = optBusy;
+    msg.innerHTML = bad ? `<span class="du-warn">${esc(bad)}</span>`
+      : changed ? `<span class="du-warn">Not saved yet.</span> The preview shows the new line. ${t.length} of ${STOP_MAX} characters.`
+      : "Used on every text from the portal: SMS campaigns, Recall, the Recall flow and email-flow texts." +
+        (stopLine === stopDefault ? "" : ` The default is “${esc(stopDefault)}”.`);
+  }
+  const lineChanged = () => { drawOptLine(); drawPreview(); if (lastCount) drawCount(); refresh(); };
+  async function saveOptLine(reset) {
+    const t = cleanStopLine($("optLineIn").value);
+    if (!reset) {
+      const bad = stopProblem(t);
+      if (bad) { showToast(bad); return; }
+      if (t === stopLine) return;
+    }
+    const next = reset ? stopDefault : t;
+    const ok = await confirmDialog({
+      title: reset ? "Go back to the default opt-out line?" : "Change the opt-out line?",
+      message: `Every text from the portal will end with “${next}”: SMS campaigns, Recall, the Recall flow and email-flow texts. ` +
+        "Campaigns already sending use it from their next batch. Texts already sent don't change.",
+      confirmLabel: reset ? "Use default" : "Change it", tone: "primary",
+    });
+    if (!ok) return;
+    optBusy = true;
+    drawOptLine();
+    try {
+      const res = await callApi(reset ? { action: "marketing", op: "smsOptLineSet", reset: true }
+        : { action: "marketing", op: "smsOptLineSet", line: t });
+      if (res.problem) { showToast(res.problem); return; }
+      stopLine = cleanStopLine(res.line || next);
+      $("optLineIn").value = stopLine;
+      showToast("Opt-out line saved");
+    } catch (err) {
+      showToast(errText(err, "Couldn't save the opt-out line. Try again."));
+    } finally {
+      optBusy = false;
+      lineChanged();
+    }
+  }
+
   /* ---------- The message ---------- */
   function drawPreview() {
     const v = vals();
-    const full = withStop(asSent(fill(c.text, v)));
+    const full = withStop(asSent(fill(c.text, v)), currentLine());
     $("pv").textContent = c.text.trim() ? full : "Your message appears here.";
     $("pvName").textContent = v["full name"] || "";
     $("pvNote").textContent = sample ? "As the first person on the list gets it. Each person gets their own details and links."
@@ -741,6 +852,7 @@ export function mountSmsDraft(page, c, staff) {
   async function sendTest() {
     const to = $("testTo").value.trim();
     if (!to) { showToast("Type your mobile number first."); return; }
+    if (optUnsaved()) { showToast("Save the opt-out line first, or press Undo, so the test uses it."); return; }
     try { localStorage.setItem("mkt.smsTestTo", to); } catch { /* private mode */ }
     const btn = root.querySelector('[data-act="test"]');
     btn.disabled = true;
@@ -775,6 +887,7 @@ export function mountSmsDraft(page, c, staff) {
     else if (!/dermedica/i.test(t)) out.push("Message: say it's from Dermedica. Every marketing text has to say who sent it.");
     if (OPT_RE.test(t)) out.push("Message: take out {Opt out link}. Replying STOP opts them out, and the Opted out of texts email flow sends the form.");
     if (smsLinks(t).length > MAX_LINKS) out.push(`Message: up to ${MAX_LINKS} links in a text.`);
+    if (optUnsaved()) out.push("Message: save the new opt-out line, or press Undo.");
     const tags = unknownTags(t, src());
     if (tags.length) out.push(`Message: {${tags.join("}, {")}} can't be filled in for this list.`);
     return out;
@@ -843,6 +956,7 @@ export function mountSmsDraft(page, c, staff) {
     const el = e.target;
     if (el.closest(".mc-rules")) return;   // the rule builder tells us through onChange
     const r = el.dataset.role;
+    if (r === "optLineIn") { lineChanged(); return; }   // saved with its own button, not with the campaign
     if (r === "name") { c.name = el.value; touch(); return; }
     if (r === "text") { c.text = el.value; drawPreview(); if (lastCount) drawCount(); touch(); return; }
     if (r === "who-q") { whoQ = el.value; whoShown = 100; drawWhoList(); return; }
@@ -1016,6 +1130,9 @@ export function mountSmsDraft(page, c, staff) {
     if (a === "count") { count(); return; }
     if (a === "test") { sendTest(); return; }
     if (a === "schedule") { schedule(); return; }
+    if (a === "optSave") { saveOptLine(false); return; }
+    if (a === "optReset") { saveOptLine(true); return; }
+    if (a === "optUndo") { $("optLineIn").value = stopLine; lineChanged(); return; }
     if (a === "dup") {
       try {
         await save();
@@ -1052,11 +1169,19 @@ export function mountSmsDraft(page, c, staff) {
   };
   document.addEventListener("click", closeDropdowns);
   document.addEventListener("keydown", closeDropdowns);
+  root.addEventListener("keydown", (e) => {
+    if (e.key === "Enter" && e.target.dataset.role === "optLineIn") { e.preventDefault(); saveOptLine(false); }
+  });
   callApi({ action: "marketing", op: "smsOptions" })
     .then((r) => {
       if (!root.isConnected) return;
       if (r.problem) throw new Error(r.problem);
       opts = r;
+      optServer = typeof r.optOutLine === "string";   // an older Apps Script doesn't send it
+      takeStopLine(r);
+      stopReady = Promise.resolve(stopLine);
+      $("optLineIn").value = stopLine;
+      drawOptLine();
       drawFilters();
       drawPreview();
       refresh();
@@ -1066,6 +1191,7 @@ export function mountSmsDraft(page, c, staff) {
       const msg = `<p class="du-warn">${esc(errText(err, "Couldn't load the options."))}</p>`;
       $("f-recall").innerHTML = msg;
       $("f-prospects").innerHTML = msg;
+      $("optLineMsg").textContent = "Couldn't load the opt-out line. Refresh the page.";
     });
   drawSource();
   drawPreview();
@@ -1137,7 +1263,7 @@ export function mountSmsView(page, c0, staff) {
       <section class="tb-card"><h4 class="mc-h">Details</h4><dl class="mc-dl" data-v="dl"></dl></section>
       <section class="tb-card"><h4 class="mc-h">The text</h4>
         <div class="sc-phone"><div class="sc-bubble" data-v="text"></div></div>
-        <small class="fe-note">Tags like {First name} are filled in, and links shortened, for each person.</small></section>
+        <small class="fe-note">Tags like {First name} are filled in, and links shortened, for each person. The opt-out line shown is the current one.</small></section>
     </div>
     <section class="tb-card mc-whobox" data-v="whobox" hidden></section>`;
   const v = (k) => root.querySelector(`[data-v="${k}"]`);
@@ -1415,5 +1541,6 @@ export function mountSmsView(page, c0, staff) {
     if (any && !wb.innerHTML) drawWho();
     if (any && !who.rows && !who.busy && !who.tried) loadWho();
   }
+  loadStopLine().then(() => { if (root.isConnected) v("text").textContent = withStop(c.text); });
   return { update };
 }
