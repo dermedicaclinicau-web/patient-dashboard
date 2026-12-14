@@ -1,9 +1,10 @@
 // Recall → Results (#/recall/results): how recall is going, for managers.
 // Worked out in Apps Script (Code.gs → recallResults_) from every card that became due in the period and its History.
 import { callApi } from "./appointments.js";
+import { can as canPerm } from "./perms.js";
 
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
-const can = (staff, p) => !!staff && (/^admin$/i.test(String(staff.role || "")) || (Array.isArray(staff.perms) && staff.perms.includes(p)));
+const can = (_staff, p) => canPerm(p);   // from the login token, the same as recall.js
 const PERIODS = [["30", "Last 30 days"], ["90", "Last 3 months"], ["180", "Last 6 months"], ["365", "Last 12 months"], ["custom", "Choose dates…"]];
 const VIA = [["call", "Phone call"], ["reply", "They replied to a message"], ["text", "Text"], ["email", "Email"],
   ["chat", "Chat (Messenger, Instagram, website)"], ["self", "No contact needed"]];
@@ -13,6 +14,7 @@ const WAIT = [["early", "Before they were due"], ["w1", "Within a week of being 
 
 const pct = (n, d) => (d ? Math.round((n / d) * 100) : 0);
 const num = (n) => Number(n || 0).toLocaleString();
+const money = (n) => `$${Math.round(Number(n) || 0).toLocaleString("en-AU")}`;
 const keyDate = (k) => { const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(k || ""); return m ? new Date(+m[1], +m[2] - 1, +m[3]) : null; };
 const nice = (k) => { const d = keyDate(k); return d ? d.toLocaleDateString("en-AU", { day: "numeric", month: "short", year: "numeric" }) : ""; };
 const monthName = (k) => {
@@ -107,10 +109,10 @@ export function mountRecallResults(container, { staff = null } = {}) {
 
     const treatments = `<div class="rr-scroll"><table class="rr-table">
       <thead><tr><th>Treatment</th><th class="n">Due</th><th class="n">Came back</th><th>Rate</th>
-        <th class="n">Still open</th><th class="n">Didn't book</th><th class="n">Typical time to book</th></tr></thead>
+        <th class="n">Still open</th><th class="n">Didn't book</th><th class="n">Typical time to book</th>${d.revenue ? '<th class="n">Brought in</th>' : ""}</tr></thead>
       <tbody>${d.cats.map((c) => `<tr><td>${esc(c.key)}</td><td class="n">${num(c.due)}</td><td class="n">${num(c.booked)}</td>
         ${rate(c.booked, c.due)}<td class="n">${num(c.open)}</td><td class="n">${num(c.lost)}</td>
-        <td class="n">${esc(dayText(c.median))}</td></tr>`).join("")}</tbody></table></div>`;
+        <td class="n">${esc(dayText(c.median))}</td>${d.revenue ? `<td class="n">${money(c.rev)}</td>` : ""}</tr>`).join("")}</tbody></table></div>`;
 
     const viaHtml = d.booked ? VIA.map(([k, l]) => bar(l, d.via[k] || 0, d.booked)).join("")
       : '<p class="rc-empty">Nobody has booked yet.</p>';
@@ -136,11 +138,11 @@ export function mountRecallResults(container, { staff = null } = {}) {
     const teamHtml = d.people.length
       ? `<div class="rr-scroll"><table class="rr-table">
         <thead><tr><th>Team member</th><th class="n">Calls</th><th class="n">Texts</th><th class="n">Emails</th><th class="n">Chats</th>
-          <th class="n">Bookings</th><th class="n">Calls per booking</th></tr></thead>
+          <th class="n">Bookings</th><th class="n">Calls per booking</th>${d.revenue ? '<th class="n">Brought in</th>' : ""}</tr></thead>
         <tbody>${d.people.map((p) => `<tr><td>${esc(p.name)}</td><td class="n">${num(p.calls)}</td><td class="n">${num(p.texts)}</td>
           <td class="n">${num(p.emails)}</td><td class="n">${num(p.chats)}</td><td class="n"><b>${num(p.booked)}</b></td>
-          <td class="n">${p.booked ? (p.calls / p.booked).toFixed(1) : "–"}</td></tr>`).join("")}</tbody></table></div>
-        ${f.booked ? `<p class="rr-help-line">The Recall flow booked ${num(f.noCall)} more on its own.</p>` : ""}`
+          <td class="n">${p.booked ? (p.calls / p.booked).toFixed(1) : "–"}</td>${d.revenue ? `<td class="n">${money(p.rev)}</td>` : ""}</tr>`).join("")}</tbody></table></div>
+        ${f.booked ? `<p class="rr-help-line">The Recall flow booked ${num(f.noCall)} more on its own${d.revenue && d.revenue.flow ? `, worth ${money(d.revenue.flow)}` : ""}.</p>` : ""}`
       : '<p class="rc-empty">Nobody on the team has worked these cards yet.</p>';
 
     box.innerHTML = `
@@ -149,6 +151,8 @@ export function mountRecallResults(container, { staff = null } = {}) {
         ${stat("Came back", `${pct(d.booked, d.total)}%`, `${num(d.booked)} booked or came in`, "rc-good")}
         ${stat("Still being worked", num(d.open), `${pct(d.open, d.total)}% of them`)}
         ${stat("Didn't book", num(d.lost), `${pct(d.lost, d.total)}% of them`)}
+        ${d.revenue ? stat("Brought in", money(d.revenue.total),
+          `${num(d.revenue.visits)} visit${d.revenue.visits === 1 ? "" : "s"} · ${money(d.revenue.visits ? d.revenue.total / d.revenue.visits : 0)} each`, "rc-good") : ""}
       </div>
       ${d.open / d.total > 0.25 ? `<p class="rr-note">${num(d.open)} of these are still being worked, so the rates will go up as
         they're followed up. Older periods give the truest picture.</p>` : ""}
@@ -173,6 +177,10 @@ export function mountRecallResults(container, { staff = null } = {}) {
         <li><strong>Calls</strong> are logged calls (no answer, voicemail, spoke to them) plus the call where it was booked.</li>
         <li><strong>Team bookings</strong> go to whoever logged it as booked, otherwise whoever last called, texted or emailed them in the 30 days before.</li>
         <li><strong>Time to book</strong> runs from the due date to the day it was booked or they came in.</li>
+        <li><strong>Brought in</strong>: what they paid (inc GST) on the day they came in, from the invoice history. A visit that
+          closed two recalls counts once, under the first treatment. Bookings still to come aren't counted until they come in.
+          A visit paid for with a package bought earlier shows $0${d.revenue && d.revenue.zero ? ` (${num(d.revenue.zero)} visit${d.revenue.zero === 1 ? "" : "s"} here)` : ""}.
+          It only shows once the invoice history is loaded in Daily uploads.</li>
       </ul><p class="rr-help-line">Worked out ${esc(new Date(d.checkedAt).toLocaleString("en-AU", { day: "numeric", month: "short", hour: "numeric", minute: "2-digit" }))}.
         Refresh works it out again.</p></details>`;
   }

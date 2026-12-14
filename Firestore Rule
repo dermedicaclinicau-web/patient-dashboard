@@ -17,8 +17,8 @@ service cloud.firestore {
 
     // Who's on the portal: everyone signed in can see it; each person only writes their own
     match /presence/{uid} {
-      allow read: if request.auth != null;
-      allow create, update: if request.auth != null && request.auth.uid == uid
+      allow read: if isStaff();
+      allow create, update: if isStaff() && request.auth.uid == uid
         && request.resource.data.keys().hasOnly(["name", "devices", "updatedAt"])
         && request.resource.data.devices is map
         && request.resource.data.devices.size() <= 30;
@@ -34,7 +34,7 @@ service cloud.firestore {
     }
 
     match /staff_prefs/{uid} {
-      allow read, write: if request.auth != null && request.auth.uid == uid;
+      allow read, write: if isStaff() && request.auth.uid == uid;
     }
 
     // Reporting → patient lists: who's been contacted (one per list and patient)
@@ -52,16 +52,16 @@ service cloud.firestore {
     }
     
     match /data_uploads/{kind} {
-      allow read: if request.auth != null;
+      allow read: if isStaff();
       allow write: if false; // written by Apps Script only
     }
 
     match /marketing_consent_log/{id} {
-      allow read: if request.auth != null;
+      allow read: if isStaff();
       allow write: if false;
     }
     match /email_suppress/{id} {
-      allow read: if request.auth != null;
+      allow read: if isStaff();
       allow write: if false;
     }
     // Online forms already sent back by patients, one per link (written by Apps Script only)
@@ -71,7 +71,8 @@ service cloud.firestore {
     }
 
     match /mkt_templates/{id} {
-    allow read: if request.auth != null && resource.data.taskOn == true;  
+      allow read: if isStaff();
+      allow create: if isStaff() && validSpecialist(request.resource.data)  
     allow read: if can('marketing.manage');
     allow create: if can('marketing.manage')
       && request.resource.data.name is string && request.resource.data.name.size() > 0 && request.resource.data.name.size() <= 120
@@ -245,7 +246,7 @@ service cloud.firestore {
         && request.resource.data.active == true
         && request.resource.data.createdByUid == request.auth.uid
         && request.resource.data.updatedByUid == request.auth.uid;
-      allow update: if request.auth != null && validSpecialist(request.resource.data)
+      allow update: if isStaff() && validSpecialist(request.resource.data)
         && request.resource.data.createdByUid == resource.data.createdByUid
         && request.resource.data.createdAt == resource.data.createdAt
         && request.resource.data.updatedByUid == request.auth.uid
@@ -629,8 +630,8 @@ match /inv_count_drafts/{id} {
     }
 
     match /inv_po_emails/{id} {
-      allow read: if request.auth != null;                 // same as who can read purchase orders
-      allow create: if request.auth != null
+      allow read: if can('menu.inventory') || invReceive();   // the same as who can read purchase orders
+      allow create: if invOrder()
         && request.resource.data.byUid == request.auth.uid;
       allow update, delete: if false;                      // a copy of what was sent is never changed
     }
@@ -783,7 +784,7 @@ match /inv_count_drafts/{id} {
     }
 
     match /form_settings/marking_sets {
-      allow read: if request.auth != null;
+      allow read: if isStaff();
       allow write: if can('forms.build');
     }
 
@@ -1724,7 +1725,7 @@ match /inv_count_drafts/{id} {
     }
 
     match /transcript_fixes/{id} {
-      allow read: if request.auth != null && request.auth.token.staffRole == 'Admin';
+      allow read: if isAdmin();
       allow write: if false;
     }
 
@@ -2206,22 +2207,22 @@ match /inv_count_drafts/{id} {
 
         // Start of Day: the layout everyone sees (Settings → Start of Day)
     match /sod_settings/{id} {
-      allow read: if request.auth != null;
-      allow create, update: if request.auth != null
+      allow read: if isStaff();
+      allow create, update: if isStaff()
         && (request.auth.token.get('staffRole', '').lower() == 'admin'
             || 'sod.manage' in request.auth.token.get('perms', []));
       allow delete: if false;
     }
 
     match /sod_announcements/{id} {
-      allow read: if request.auth != null;
+      allow read: if isStaff();
       allow create, update: if can('sod.manage');
       allow delete: if false;
 
       // Each person's "seen" and "confirmed": only they write their own
       match /reads/{uid} {
-        allow read: if request.auth != null && (request.auth.uid == uid || can('sod.manage'));
-        allow create, update: if request.auth != null && request.auth.uid == uid
+        allow read: if isStaff() && (request.auth.uid == uid || can('sod.manage'));
+        allow create, update: if isStaff() && request.auth.uid == uid
           && request.resource.data.uid == uid;
         allow delete: if false;
       }
