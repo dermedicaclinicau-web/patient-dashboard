@@ -27,6 +27,7 @@ import { initUpdateCheck } from "./updates.js";
 import { initEndOfDay, teardownEndOfDay, endOfDayPending, askEndBeforeLogout, openEndOfDay } from "./end-of-day.js";
 //import { mountStaffDays } from "./staff-days.js";
 import { initTopbar, closeTopbarMenu } from "./topbar.js";
+import { startIdleLogout, stopIdleLogout, takeLogoutReason } from "./idle-logout.js";
 import { initChat, teardownChat } from "./chat.js";
 import { openMyPhoto } from "./my-photo.js";
 import { setPrinterStatusApi } from "./printer-status.js";
@@ -414,6 +415,8 @@ const PAGES = {
     }
     if (top === "sod" && sub === "announcements") return lazyPage("./sod-announcements.js", "Announcements",
       (m, e) => m.mountSodAnnouncements(e, { staff: currentStaff }))(el, param);
+    if (top === "session") return lazyPage("./session-settings.js", "Log-out times",
+      (m, e) => m.mountSessionSettings(e, { staff: currentStaff }))(el, param);
     if (top === "flows") return lazyPage("./email-flows.js", "Email flows",
       (m, e, p) => m.mountEmailFlows(e, { param: p, staff: currentStaff }))(el, param);
     if (top === "system-emails") return lazyPage("./system-emails.js", "System emails",
@@ -622,12 +625,14 @@ watchAuth((staff) => {
     initEndOfDay(staff, { onLogout: () => els.logoutBtn.click() }); // runs the usual "recording in progress" checks
     initChat(staff);
     setPrinterStatusApi((b) => callApi({ action: "printStatus", ...b }));   // the printer pill beside Print buttons
+    startIdleLogout(staff);   // log out after no use, and after the hour limit (System configuration → Log-out times)
     clearInterval(accessTimer);
     accessTimer = setInterval(checkAccess, 5 * 60 * 1000);
     lastAccessCheck = 0;
     setTimeout(checkAccess, 3000);
   } else {
     clearInterval(accessTimer);
+    stopIdleLogout();
     currentStaff = null;
     els.content.innerHTML = ""; // remove patient data from the page on logout
     import("./patient-list.js").then((m) => m.clearPatientCache()).catch(() => {});
@@ -644,6 +649,8 @@ watchAuth((staff) => {
     resetTabIcon();                   // the login screen shows the usual icon and name
     clearTabTitle(APP_TITLE);
     resetLogin();
+    const why = takeLogoutReason();
+    if (why) els.loginError.textContent = why;   // why the portal logged out by itself (clears when they type)
     showView("login");
     warmUpLogin(); // start Apps Script while the PIN is being typed
     setTimeout(() => els.pinInput.focus(), 50); // ready to type

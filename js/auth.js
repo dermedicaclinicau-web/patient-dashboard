@@ -34,6 +34,7 @@ export async function loginWithPin(pin, { remember = false } = {}) {
   const data = await res.json().catch(() => ({ ok: false, error: "SERVER_ERROR" }));
   if (!data.ok) throw new Error(ERROR_MESSAGES[data.error] || ERROR_MESSAGES.SERVER_ERROR);
   sessionStorage.setItem("appSession", data.session || "");
+  sessionStorage.setItem("loginAt", String(Date.now()));   // the hour limit counts from here (idle-logout.js)
 
   // Session-only login: closing the tab/browser logs out (safer on shared clinic PCs)
   await setPersistence(auth, remember ? browserLocalPersistence : browserSessionPersistence);
@@ -60,7 +61,8 @@ if (TAB_CH) {
       const session = sessionStorage.getItem("appSession");
       if (session) {
         TAB_CH.postMessage({ t: "give", id: m.id, session, uid: user.uid,
-          name: sessionStorage.getItem(`staffName:${user.uid}`) || "" });
+          name: sessionStorage.getItem(`staffName:${user.uid}`) || "",
+          loginAt: sessionStorage.getItem("loginAt") || "" });
       }
     } else if (m.t === "logout" && user) {
       clearAllDrafts();
@@ -96,6 +98,7 @@ async function loginFromOtherTab() {
     const data = await res.json().catch(() => null);
     if (!data || !data.ok || !data.token) return false;   // expired or turned off: the PIN screen shows
     sessionStorage.setItem("appSession", data.session || got.session);
+    sessionStorage.setItem("loginAt", String(Number(got.loginAt) || Date.now()));   // same login: the hour limit doesn't restart
     if (got.uid && got.name) sessionStorage.setItem(`staffName:${got.uid}`, got.name);
     await setPersistence(auth, browserSessionPersistence);
     await signInWithCustomToken(auth, data.token);

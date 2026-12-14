@@ -25,6 +25,20 @@ service cloud.firestore {
       allow delete: if false;
     }
 
+
+    match /session_settings/{id} {
+      allow read: if isStaff();
+      allow create, update: if isAdmin() && id == 'main'
+        && request.resource.data.keys().hasOnly(['idleMinutes', 'maxHours', 'people', 'updatedAt', 'updatedBy', 'updatedByName'])
+        && request.resource.data.idleMinutes in [0, 5, 10, 15, 20, 30, 45, 60, 90, 120]
+        && request.resource.data.maxHours is int
+        && request.resource.data.maxHours >= 1 && request.resource.data.maxHours <= 12
+        && request.resource.data.people is map
+        && request.resource.data.people.size() <= 300
+        && request.resource.data.updatedBy == request.auth.uid;
+    }
+
+    
     match /rx_settings/{docId} {
   allow read: if request.auth != null
     && (isAdmin() || 'rx.write' in request.auth.token.get('perms', []));
