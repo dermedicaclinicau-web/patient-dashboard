@@ -91,6 +91,31 @@ function lastSentByName(log) {
   return map;
 }
 
+/* ===================== The suggested timeline (from the plan) ===================== */
+
+// Logged as a "treatment" when emailed, so the card can show when the timeline was last sent
+export const TIMELINE_LOG = "Suggested timeline";
+
+// plan (plan-editor model) → { visits: [{ date, treatments: [] }], instructions: [{ text, dates: [] }] }
+// Each pre-treatment instruction is kept once, with the visits it applies to.
+export function emailTimelineFrom(plan) {
+  const out = { visits: [], instructions: [] };
+  if (!plan || plan.intent === "reviewing_existing" || !Array.isArray(plan.timeline)) return out;
+  plan.timeline.forEach((t) => {
+    const treatments = String((t && t.treatment) || "").split(/\n+/)
+      .map((s) => s.replace(/^\s*[-•*]\s*/, "").trim()).filter(Boolean);
+    if (!treatments.length) return;
+    const date = str(t.date);
+    out.visits.push({ date, treatments });
+    String(t.pretreatment_instructions || "").split(/\n\s*\n/).map(str).filter(Boolean).forEach((text) => {
+      let n = out.instructions.find((x) => x.text === text);
+      if (!n) { n = { text, dates: [] }; out.instructions.push(n); }
+      if (date && !n.dates.includes(date)) n.dates.push(date);
+    });
+  });
+  return out;
+}
+
 /* ===================== The card ===================== */
 
 function areaHtml(a) {
@@ -102,12 +127,22 @@ function areaHtml(a) {
     </span>`;
 }
 
-// Inner HTML for <section class="sp-card ..." data-email-card>
-export function emailCardHtml(items, sentLog) {
+// Inner HTML for <section class="sp-card ..." data-email-card>. timeline: how many visits the plan's timeline has
+export function emailCardHtml(items, sentLog, timeline = 0) {
   const sent = lastSentByName(sentLog);
+  const tlSent = sent.get(norm(TIMELINE_LOG));
+  const parts = timeline ? `
+      <div class="em-parts" role="group" aria-label="What to include in the email">
+        ${items.length ? `<label class="em-part"><input type="checkbox" data-em-part="tx" checked />
+          <span><b>Treatment information</b><small>${items.length} treatment${items.length === 1 ? "" : "s"}</small></span></label>` : ""}
+        <label class="em-part"><input type="checkbox" data-em-part="tl"${items.length ? "" : " checked"} />
+          <span><b>Suggested timeline</b><small>${timeline} visit${timeline === 1 ? "" : "s"}${
+            tlSent ? `<span class="em-sent">${I.check}Emailed ${tlSent.getDate()} ${MONTHS[tlSent.getMonth()]}</span>` : ""}</small></span></label>
+      </div>` : "";
   return `
     <header>${I.mail}<span>Treatment Info to Email</span></header>
     <div class="em-body">
+      ${parts}
       <ul class="em-list">
         ${items.map((it, i) => {
           const when = sent.get(norm(it.name));
@@ -182,13 +217,33 @@ function treatmentBlocksHtml({ items, links, accent = "#0284c7" }) {
   }).join("");
 }
 
+// The suggested timeline: month | treatments, then each pre-treatment instruction once
+function timelineBlockHtml({ timeline, accent = "#0284c7" }) {
+  if (!timeline || !timeline.visits.length) return "";
+  const cell = "padding:9px 0;vertical-align:top;border-bottom:1px solid #e5e7eb;";
+  const rows = timeline.visits.map((v) => `<tr>
+      <td style="${cell}padding-right:16px;white-space:nowrap;font-weight:bold;color:${accent};">${escapeHtml(v.date || "To be booked")}</td>
+      <td style="${cell}">${v.treatments.map(escapeHtml).join("<br>")}</td>
+    </tr>`).join("");
+  const notes = timeline.instructions.map((n) => `
+    <p style="margin:0 0 12px;padding:10px 12px;background:#fff7ed;border-left:3px solid #f59e0b;">
+      <strong>Before your treatment${n.dates.length ? ` (${escapeHtml(n.dates.join(", "))})` : ""}:</strong><br>${escapeHtml(n.text).replace(/\n/g, "<br>")}</p>`).join("");
+  return `
+    <p style="margin:0 0 8px;font-weight:bold;font-size:16px;">Your suggested treatment timeline</p>
+    <table role="presentation" cellpadding="0" cellspacing="0" style="border-collapse:collapse;width:100%;margin:0 0 16px;">${rows}</table>
+    ${notes}
+    <p style="margin:0 0 18px;color:#6b7280;font-size:13px;">These dates are a guide. We'll confirm each appointment with you when you book.</p>`;
+}
+
 // The built-in email, used when no Treatment Info email is published in Task types
-function buildEmailHtml({ firstName, items, links, staffName }) {
+function buildEmailHtml({ firstName, items, timeline, blockHtml, staffName }) {
+  const what = items.length && timeline ? "the treatment information and suggested timeline we discussed"
+    : timeline ? "the suggested treatment timeline we discussed" : "the treatment information you requested";
   return `
     <div style="font-family:Arial,Helvetica,sans-serif;font-size:15px;line-height:1.6;color:#1f2937;">
       <p style="margin:0 0 16px;">Hi ${escapeHtml(firstName || "there")},</p>
-      <p style="margin:0 0 18px;">Please see below the treatment information you requested:</p>
-      ${treatmentBlocksHtml({ items, links })}
+      <p style="margin:0 0 18px;">Please see below ${what}:</p>
+      ${blockHtml}
       <p style="margin:0 0 16px;">If you have any questions, simply reply to this email or give us a call.</p>
       <p style="margin:0;">Kind regards,<br>${escapeHtml(staffName || "The Dermedica Team")}<br>Dermedica</p>
     </div>`;
@@ -209,6 +264,7 @@ const SEND_LABEL = `${I.send}Send Email Now`;
 // opts: { items, recordId, record, staff, alive(), close(), onSent(entry, to), busy(on) }
 async function fillComposer(host, opts) {
   const { items, record, staff, alive } = opts;
+  const tl = opts.timeline && Array.isArray(opts.timeline.visits) && opts.timeline.visits.length ? opts.timeline : null;
   host.innerHTML = `<div class="em-loading"><div class="spinner"></div><p>Preparing email…</p></div>`;
 
   const patientKey = str(record["Patient Doc ID"]) || str(record["Patient ID"]);
@@ -218,6 +274,13 @@ async function fillComposer(host, opts) {
     treatmentEmailTemplate(),
   ]);
   if (!alive()) return; // closed meanwhile
+
+  // What goes in: the ticked treatments, the timeline, or both (each with its own heading when both)
+  const blockFor = (accent) => [
+    items.length && tl ? `<p style="margin:0 0 8px;font-weight:bold;font-size:16px;">Treatment information</p>` : "",
+    items.length ? treatmentBlocksHtml({ items, links, accent }) : "",
+    tl ? timelineBlockHtml({ timeline: tl, accent }) : "",
+  ].join("");
 
   const email = patient ? str(patient.email) : "";
   const firstName = (patient && str(patient.firstName)) || str(record["Patient Name"]).split(/\s+/)[0] || "";
@@ -230,7 +293,7 @@ async function fillComposer(host, opts) {
     try {
       const built = await buildTreatmentEmail({
         task, record, staff, patient: patient || {},
-        blockHtml: treatmentBlocksHtml({ items, links, accent: task.style && task.style.accent }),
+        blockHtml: blockFor(task.style && task.style.accent),
       });
       subject = built.subject || subject;
       html = built.html;
@@ -241,7 +304,7 @@ async function fillComposer(host, opts) {
   }
   if (!alive()) return;
   const designed = !!html;
-  if (!designed) html = buildEmailHtml({ firstName, items, links, staffName: staff ? staff.name : "" });
+  if (!designed) html = buildEmailHtml({ firstName, items, timeline: tl, blockHtml: blockFor(), staffName: staff ? staff.name : "" });
 
   host.innerHTML = `
     <form class="em-form" novalidate>
@@ -316,7 +379,8 @@ async function sendFrom(e, host, opts) {
       to,
       subject,
       html: htmlForSending(preview),
-      treatments: opts.items.map((i) => i.name),
+      treatments: [...opts.items.map((i) => i.name),
+        ...(opts.timeline && opts.timeline.visits && opts.timeline.visits.length ? [TIMELINE_LOG] : [])],
     });
     showToast(`Email sent to ${to}`);
     if (opts.onSent) opts.onSent(res && res.entry, to);
@@ -351,13 +415,13 @@ function ensureDialog() {
   dlg.addEventListener("close", () => { dlg.innerHTML = ""; ctx = null; });
 }
 
-export async function openEmailComposer({ items, recordId, record, staff, onSent }) {
+export async function openEmailComposer({ items, timeline = null, recordId, record, staff, onSent }) {
   ensureDialog();
   const myCtx = {};
   ctx = myCtx;
   if (!dlg.open) dlg.showModal();
   await fillComposer(dlg, {
-    items, recordId, record, staff,
+    items, timeline, recordId, record, staff,
     alive: () => ctx === myCtx,
     close: () => dlg.close(),
     onSent: (entry) => { if (onSent && entry) onSent(entry); dlg.close(); },
@@ -370,8 +434,9 @@ const HAND_KEY = "dm-email:";
 const HAND_TTL = 24 * 3600 * 1000;   // drafts never sent are tidied away after a day
 
 // From the notes: hands the ticked treatments to a new tab. false = pop-ups blocked (use the overlay).
-export function openEmailInTab({ items, recordId }) {
-  if (!recordId || !items || !items.length) return false;
+export function openEmailInTab({ items, timeline = null, recordId }) {
+  const hasTl = !!(timeline && timeline.visits && timeline.visits.length);
+  if (!recordId || !items || (!items.length && !hasTl)) return false;
   const token = Math.random().toString(36).slice(2, 10) + Date.now().toString(36);
   const key = HAND_KEY + token;
   try {
@@ -382,7 +447,7 @@ export function openEmailInTab({ items, recordId }) {
         if (Date.now() - at > HAND_TTL) localStorage.removeItem(k);
       } catch { localStorage.removeItem(k); }
     });
-    localStorage.setItem(key, JSON.stringify({ recordId, items, at: Date.now() }));
+    localStorage.setItem(key, JSON.stringify({ recordId, items, timeline: hasTl ? timeline : null, at: Date.now() }));
   } catch { return false; }   // storage blocked or full: the overlay instead
 
   const url = `${location.href.split("#")[0]}#/email/${encodeURIComponent(recordId)}/${token}`;
@@ -414,7 +479,8 @@ export async function mountEmailPage(container, param = "", { staff = null } = {
 
   let hand = null;
   try { hand = JSON.parse(localStorage.getItem(key) || "null"); } catch { hand = null; }
-  if (!token || !hand || hand.recordId !== recordId || !Array.isArray(hand.items) || !hand.items.length) {
+  const handTl = hand && hand.timeline && Array.isArray(hand.timeline.visits) && hand.timeline.visits.length;
+  if (!token || !hand || hand.recordId !== recordId || !Array.isArray(hand.items) || (!hand.items.length && !handTl)) {
     state("This email draft isn't available",
       "It may have been sent already. Go back to the consultation notes and press Draft Email for Selected again.");
     return;
@@ -449,7 +515,7 @@ export async function mountEmailPage(container, param = "", { staff = null } = {
   window.addEventListener("hashchange", onHash);
 
   await fillComposer(host, {
-    items: hand.items, recordId, record, staff,
+    items: hand.items, timeline: handTl ? hand.timeline : null, recordId, record, staff,
     alive: () => root.isConnected,
     close: closeTab,
     busy: (on) => { sending = on; setTabTitle(on ? `Sending… · ${name}` : `Email · ${name}`); },

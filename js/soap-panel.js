@@ -10,7 +10,7 @@ import {
 import { freqHtml, mountFreq, countOf } from "./plan-frequency.js";
 import { fetchTranscriptRecords, parseRecordDate } from "./transcripts.js";
 import {
-  emailItemsFrom, emailCardHtml, openEmailComposer, openEmailInTab, emailItemsToText, emailItemsToSidecar,
+  emailItemsFrom, emailCardHtml, openEmailComposer, openEmailInTab, emailItemsToText, emailItemsToSidecar, emailTimelineFrom,
 } from "./email-composer.js";
 
 import { callApi } from "./appointments.js";
@@ -171,10 +171,16 @@ function ensureDom() {
     if (e.target.matches && e.target.matches("textarea[data-key], textarea[data-extra]")) closeEdit(e.target);
   });
   // Enable "Draft Email" only when at least one treatment is ticked
+  // Treatment Info to Email: Draft is on when a treatment (with Treatment information ticked) or the timeline is ticked
   panel.addEventListener("change", (e) => {
-    if (!e.target.matches("[data-em-check]")) return;
+    if (!e.target.matches("[data-em-check], [data-em-part]")) return;
+    const tx = panel.querySelector('[data-em-part="tx"]');
+    const tl = panel.querySelector('[data-em-part="tl"]');
+    const txOn = !tx || tx.checked;
+    const list = panel.querySelector("[data-email-card] .em-list");
+    if (list) list.classList.toggle("is-off", !txOn);
     const btn = panel.querySelector(".em-draft");
-    if (btn) btn.disabled = !panel.querySelector("[data-em-check]:checked");
+    if (btn) btn.disabled = !((txOn && panel.querySelector("[data-em-check]:checked")) || (tl && tl.checked));
   });
 
   panel.addEventListener("change", (e) => {
@@ -353,7 +359,9 @@ function cardInfo(card) {
   }
   if (key === "email" && card.matches("[data-email-card]")) {
     const n = (current && current.emailItems ? current.emailItems : []).length;
-    return { empty: !n, peek: n ? `${n} treatment${n === 1 ? "" : "s"}` : "Nothing recorded" };
+    const v = emailTimelineSteps();
+    const peek = [n && `${n} treatment${n === 1 ? "" : "s"}`, v && `timeline (${v} visit${v === 1 ? "" : "s"})`].filter(Boolean).join(" · ");
+    return { empty: !n && !v, peek: peek || "Nothing recorded" };
   }
   if (key === "pn") return { empty: false, peek: "" };
   const ta = card.querySelector(":scope > textarea");
@@ -670,14 +678,22 @@ function rulesHtml(d) {
   </div>`;
 }
 
+// How many visits the plan's suggested timeline has (0 = nothing to email)
+function emailTimelineSteps() {
+  return current && current.plan ? emailTimelineFrom(current.plan).visits.length : 0;
+}
+
 function sectionHtml(s, value) {
   // Structured Treatment Plan card when the record has the recorder's sidecar
   if (s.key === "plan" && current && current.plan) {
     return `<section class="sp-card sp-tone-green full" data-plan-card data-sec="plan">${planCardHtml(current.plan, current.priorCats)}</section>`;
   }
     // Treatment Info to Email: checklist + composer
-  if (s.key === "email" && current && current.emailItems && current.emailItems.length) {
-    return `<section class="sp-card sp-tone-indigo" data-email-card data-sec="email">${emailCardHtml(current.emailItems, current.data["Treatment Emails Sent"])}</section>`;
+  // Shown with treatments to email, or with only the timeline when there's no email text at all (nothing is hidden)
+  const emItems = (current && current.emailItems) || [];
+  if (s.key === "email" && current && (emItems.length || (!String(value || "").trim() && emailTimelineSteps()))) {
+    return `<section class="sp-card sp-tone-indigo" data-email-card data-sec="email">${
+      emailCardHtml(emItems, current.data["Treatment Emails Sent"], emailTimelineSteps())}</section>`;
   }
   const planActions = "";
   return `
@@ -1453,24 +1469,33 @@ async function loadPriorCategories() {
 
 function rerenderEmail() {
   const card = panel.querySelector("[data-email-card]");
-  if (card && current && current.emailItems) {
-    card.innerHTML = emailCardHtml(current.emailItems, current.data["Treatment Emails Sent"]);
+  if (card && current) {
+    card.innerHTML = emailCardHtml(current.emailItems || [], current.data["Treatment Emails Sent"], emailTimelineSteps());
   }
   setupCards();
 }
 
 function draftEmail() {
-  if (!current || !current.emailItems) return;
-  const picked = [...panel.querySelectorAll("[data-em-check]:checked")]
-    .map((cb) => current.emailItems[Number(cb.dataset.emCheck)])
-    .filter(Boolean);
-  if (!picked.length) { showToast("Tick at least one treatment"); return; }
+  if (!current || !current.data) return;
+  const tx = panel.querySelector('[data-em-part="tx"]');
+  const tl = panel.querySelector('[data-em-part="tl"]');
+  const picked = !tx || tx.checked
+    ? [...panel.querySelectorAll("[data-em-check]:checked")].map((cb) => (current.emailItems || [])[Number(cb.dataset.emCheck)]).filter(Boolean)
+    : [];
+  let timeline = null;
+  if (tl && tl.checked) {
+    if (current.dirty) { showToast("Save the notes first, so the email has the timeline as saved."); return; }
+    timeline = emailTimelineFrom(current.plan);
+    if (!timeline.visits.length) timeline = null;
+  }
+  if (!picked.length && !timeline) { showToast("Tick a treatment or the suggested timeline"); return; }
 
   const id = current.id;
   // Its own tab, so staff can carry on here while it sends. Pop-ups blocked: the overlay as before.
-  if (openEmailInTab({ items: picked, recordId: id })) return;
+  if (openEmailInTab({ items: picked, timeline, recordId: id })) return;
   openEmailComposer({
     items: picked,
+    timeline,
     recordId: id,
     record: current.data,
     staff,
@@ -1953,7 +1978,7 @@ async function emailFromPlan(btn) {
     markDirty();
 
     // Replace just the email card (other unsaved edits stay as they are)
-    const html = `<section class="sp-card sp-tone-indigo em-flash" data-email-card data-sec="email">${emailCardHtml(items, current.data["Treatment Emails Sent"])}</section>`;
+    const html = `<section class="sp-card sp-tone-indigo em-flash" data-email-card data-sec="email">${emailCardHtml(items, current.data["Treatment Emails Sent"], emailTimelineSteps())}</section>`;
     const existing = panel.querySelector("[data-email-card]") ||
       (panel.querySelector('textarea[data-key="email"]') || {}).closest?.(".sp-card");
     if (existing) existing.outerHTML = html;
