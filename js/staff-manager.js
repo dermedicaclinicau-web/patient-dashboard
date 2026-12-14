@@ -3,6 +3,7 @@ import { callApi } from "./appointments.js";
 import { confirmDialog } from "./dialog.js";
 import { showToast, escapeHtml as esc, getInitials, hueFromString } from "./utils.js";
 import { uploadStaffPhoto, photoErrText } from "./staff-photo.js";
+import { IDLE_CHOICES, idleText, hoursText, loadSessionFor, saveSessionFor } from "./session-person.js";
 
 const api = (op, extra = {}) => callApi({ action: "staff", op, ...extra });
 const ERR = {
@@ -57,29 +58,27 @@ const leaveRow = (l = {}) => `<div class="st-leave-row">
 function schedHtml(s) {
   const sc = (s && s.schedule) || {};
   const week = sc.week || {};
-  const any = Object.values(week).some((d) => d && d.on) || (sc.leave || []).length || sc.apptName;
   return `
-    <details class="st-sched"${any ? " open" : ""}>
-      <summary>Work schedule <small class="muted" data-role="schedsum"></small></summary>
-      <p class="fe-note">Used to pop up End of day before they finish, and to email them if they forget. Leave it empty to use the clinic finish time.</p>
-      <div class="st-week">${SCHED_DAYS.map(([k, label]) => {
-        const d = week[k] || {};
-        return `<div class="st-day" data-day="${k}">
-          <label class="fe-check"><input type="checkbox" data-sd="on"${d.on ? " checked" : ""} /> ${label}</label>
-          <input class="fe-input" type="time" data-sd="start" value="${esc(d.start || "08:30")}" aria-label="${label} start" />
-          <span class="muted">to</span>
-          <input class="fe-input" type="time" data-sd="end" value="${esc(d.end || "17:00")}" aria-label="${label} finish" />
-        </div>`;
-      }).join("")}</div>
-      <button type="button" class="lh-btn is-quiet" data-act="sched-copy">Give every working day the first day's hours</button>
-      <div class="st-leave"><span class="lh-label">Leave</span>
-        <div data-role="leave">${(sc.leave || []).map(leaveRow).join("")}</div>
-        <button type="button" class="lh-btn is-quiet" data-act="leave-add">+ Add leave</button>
-      </div>
-      <label class="lh-field"><span class="lh-label">Name in the appointment book (optional)</span>
-        <input name="apptName" maxlength="80" placeholder="e.g. Dr Teh" value="${esc(sc.apptName || "")}" /></label>
-      <small class="fe-note">For clinicians: if their last appointment runs past their finish time, End of day waits until it's nearly over.</small>
-    </details>`;
+    <p class="stx-sub">Used to pop up End of day before they finish, and to email them if they forget. Leave it empty to use the clinic finish time.</p>
+    <div class="st-week">${SCHED_DAYS.map(([k, label]) => {
+      const d = week[k] || {};
+      return `<div class="st-day${d.on ? "" : " is-off"}" data-day="${k}">
+        <label class="st-day-name"><input type="checkbox" data-sd="on"${d.on ? " checked" : ""} /><span>${label}</span></label>
+        <input class="fe-input" type="time" data-sd="start" value="${esc(d.start || "08:30")}" aria-label="${label} start" />
+        <span class="st-day-to">to</span>
+        <input class="fe-input" type="time" data-sd="end" value="${esc(d.end || "17:00")}" aria-label="${label} finish" />
+        <span class="st-day-off">Not working</span>
+      </div>`;
+    }).join("")}</div>
+    <button type="button" class="lh-btn is-quiet st-copy" data-act="sched-copy">Copy the first working day's hours to the others</button>
+    <div class="st-leave"><span class="lh-label">Leave</span>
+      <div data-role="leave">${(sc.leave || []).map(leaveRow).join("")}</div>
+      <button type="button" class="lh-btn is-quiet" data-act="leave-add">+ Add leave</button>
+    </div>
+    <label class="lh-field"><span class="lh-label">Name in the appointment book (optional)</span>
+      <input name="apptName" maxlength="80" placeholder="e.g. Dr Teh" autocomplete="off" data-lpignore="true" data-1p-ignore="true"
+        value="${esc(sc.apptName || "")}" /></label>
+    <small class="fe-note">For clinicians: if their last appointment runs past their finish time, End of day waits until it's nearly over.</small>`;
 }
 
 function readSched(dlg) {
@@ -444,33 +443,30 @@ export function mountStaffManager(container, { staff: me = null } = {}) {
   });
   const readPin = (form) => (form.querySelector('[name="pinMode"]:checked').value === "typed" ? form.elements.pin.value.trim() : "");
 
-  // Per-person exceptions: Role default / Always allow / Always block
   // Per-person exceptions: Role default / Always allow / Always block, with what they end up with
   function accessHtml(s) {
     const acc = (s && s.access) || { allow: [], deny: [] };
     const val = (k) => (acc.allow || []).includes(k) ? "allow" : (acc.deny || []).includes(k) ? "deny" : "";
-    const n = (acc.allow || []).length + (acc.deny || []).length;
-    if (!catalogue.length) return '<p class="fe-note" data-role="access">Access settings are still loading. Close this and open it again.</p><p data-role="adminnote" hidden></p>';
+    if (!catalogue.length) {
+      return '<p class="fe-note">Access settings are still loading. Close this and open it again.</p><p class="fe-note" data-role="adminnote" hidden></p>';
+    }
     return `
-      <details class="st-access" data-role="access"${n ? " open" : ""}>
-        <summary>Access for this person <small class="muted" data-role="acccount"></small></summary>
-        <p class="fe-note">Leave on <strong>Role default</strong> unless this person needs something different from their role.</p>
-        <div class="st-acc-list">${groups().map((g) => `
-          <div class="st-acc-group">${esc(g)}</div>
-          ${catalogue.filter((p) => p.group === g).map((p) => `
-            <label class="st-acc-row" data-accrow="${esc(p.key)}">
-              <span>${esc(p.label)} <small class="muted" data-def="${esc(p.key)}"></small></span>
-              <select class="fb-select" data-acc="${esc(p.key)}">
-                <option value=""${val(p.key) === "" ? " selected" : ""}>Role default</option>
-                <option value="allow"${val(p.key) === "allow" ? " selected" : ""}>Always allow</option>
-                <option value="deny"${val(p.key) === "deny" ? " selected" : ""}>Always block</option>
-              </select>
-              <span class="st-acc-res" data-res="${esc(p.key)}"></span>
-            </label>`).join("")}`).join("")}
-        </div>
-        <button type="button" class="lh-btn is-quiet st-acc-reset" data-act="acc-reset">Reset all to role default</button>
-      </details>
-      <p class="fe-note" data-role="adminnote" hidden>Admins can do everything, so there are no exceptions to set.</p>`;
+      <p class="stx-sub">Leave on <strong>Role default</strong> unless this person needs something different from their role.</p>
+      <p class="fe-note st-adminnote" data-role="adminnote" hidden></p>
+      <div class="st-acc-list">${groups().map((g) => `
+        <div class="st-acc-group">${esc(g)}</div>
+        ${catalogue.filter((p) => p.group === g).map((p) => `
+          <label class="st-acc-row" data-accrow="${esc(p.key)}">
+            <span>${esc(p.label)} <small class="muted" data-def="${esc(p.key)}"></small></span>
+            <select class="fb-select" data-acc="${esc(p.key)}">
+              <option value=""${val(p.key) === "" ? " selected" : ""}>Role default</option>
+              <option value="allow"${val(p.key) === "allow" ? " selected" : ""}>Always allow</option>
+              <option value="deny"${val(p.key) === "deny" ? " selected" : ""}>Always block</option>
+            </select>
+            <span class="st-acc-res" data-res="${esc(p.key)}"></span>
+          </label>`).join("")}`).join("")}
+      </div>
+      <button type="button" class="lh-btn is-quiet st-acc-reset" data-act="acc-reset">Reset all to role default</button>`;
   }
   
   
@@ -485,70 +481,185 @@ export function mountStaffManager(container, { staff: me = null } = {}) {
 
   function editStaff(s) {
     const isNew = !s;
+    const ic = (p) => `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${p}</svg>`;
+    const SECS = [
+      ["profile", "Profile", '<path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/>'],
+      ["day", "Daily routine", '<circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/>'],
+      ["reg", "Registration", '<rect x="3" y="5" width="18" height="14" rx="2"/><circle cx="9" cy="12" r="2"/><path d="M14 10h4M14 14h4"/>'],
+      ["sched", "Work schedule", '<rect x="3" y="4" width="18" height="18" rx="2"/><path d="M16 2v4M8 2v4M3 10h18"/>'],
+      ["logout", "Log-out times", '<circle cx="12" cy="13" r="8"/><path d="M12 9v4l2 2M9 2h6"/>'],
+      ...(isNew ? [["pin", "PIN", '<circle cx="8" cy="15" r="4"/><path d="m10.8 12.2 9.2-9.2M17 6l3 3"/>']] : []),
+      ["access", "Access", '<path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/>'],
+    ];
+    // Stops password managers putting their icon in these boxes
+    const NOFILL = 'autocomplete="off" data-lpignore="true" data-1p-ignore="true" data-bwignore="true" data-form-type="other"';
+    const v = (k) => esc(s ? s[k] || "" : "");
+    const toggle = (name, on, title, help) => `
+      <label class="stx-sw"><input type="checkbox" name="${name}"${on ? " checked" : ""} />
+        <span class="stx-sw-ui" aria-hidden="true"></span>
+        <span class="stx-sw-t"><b>${title}</b><small>${help}</small></span></label>`;
+
     const dlg = document.createElement("dialog");
     dlg.className = "lh-dialog st-edit-dlg";
     dlg.innerHTML = `
-      <form class="lh-form" novalidate>
-        <div class="lh-dialog-head"><h3>${isNew ? "Add staff" : `Edit ${esc(s.name)}`}</h3>
-          <p>${isNew ? "They can log in as soon as you save." : "Changes reach them within a minute."}</p></div>
-        <label class="lh-field"><span class="lh-label">Name</span><input name="name" maxlength="120" value="${esc(s ? s.name : "")}" /></label>
-        <label class="lh-field"><span class="lh-label">Role</span>
-          <select class="fb-select" name="role">${roleOptions(s)}</select></label>
-        <label class="fe-check st-injector"><input type="checkbox" name="injector"${s && s.injector ? " checked" : ""} />
-          Injector: carries their own kit (e.g. Xeomin)</label>
-        <small class="fe-note">Gives them My kit, the kit check, and kit products in treatment records. Works with any role, including Admin.</small>
-        <label class="fe-check"><input type="checkbox" name="eodPopup"${!s || s.eodPopup !== false ? " checked" : ""} />
-          Pop up End of day before they finish</label>
-        <small class="fe-note">Off: End of day doesn't open by itself. They still have the End my day button in the top bar.</small>
-        <label class="fe-check"><input type="checkbox" name="sodOn"${!s || s.sodOn !== false ? " checked" : ""} />
-          Ask them to start their day</label>
-        <small class="fe-note">Off: no Start of Day window, no Start my day button, and injectors aren't asked for a morning kit count. End my day still works.</small>
-        <label class="lh-field"><span class="lh-label">Email (optional)</span><input type="email" name="email" maxlength="254" value="${esc(s ? s.email : "")}" /></label>
-        <div class="lh-field"><span class="lh-label">Photo (optional)</span>
-          <div class="st-photo-pick">
-            <span class="st-avatar st-avatar-lg" data-role="pv"></span>
-            <div class="st-photo-btns">
-              <label class="lh-btn">Upload photo<input type="file" accept="image/*" hidden data-role="photofile" /></label>
-              <button type="button" class="lh-btn is-quiet" data-act="photo-remove">Remove</button>
-              <small class="fe-note" data-role="photonote" role="status"></small>
-            </div>
+      <form class="lh-form stx" novalidate autocomplete="off">
+        <header class="stx-head">
+          <span class="st-avatar stx-hav" data-role="hav"></span>
+          <div class="stx-head-t">
+            <h3 data-role="htitle">${isNew ? "Add staff" : `Edit ${esc(s.name)}`}</h3>
+            <p>${isNew ? "They can log in as soon as you save." : "Changes reach them within a minute."}</p>
           </div>
-          <input type="hidden" name="photo" value="${esc(s ? s.photo || "" : "")}" />
+          <button type="button" class="stx-x" data-act="cancel" aria-label="Close">×</button>
+        </header>
+        <div class="stx-body">
+          <nav class="stx-nav" aria-label="Sections">${SECS.map(([k, label, path]) =>
+            `<button type="button" data-jump="${k}">${ic(path)}<span>${label}</span></button>`).join("")}</nav>
+          <div class="stx-main" data-role="scroll">
+            <section class="stx-sec" data-sec="profile">
+              <h4>Profile</h4>
+              <div class="stx-grid">
+                <label class="lh-field"><span class="lh-label">Name</span>
+                  <input name="name" maxlength="120" ${NOFILL} value="${v("name")}" /></label>
+                <label class="lh-field"><span class="lh-label">Role</span>
+                  <select class="fb-select" name="role">${roleOptions(s)}</select></label>
+                <label class="lh-field stx-span"><span class="lh-label">Email (optional)</span>
+                  <input type="email" name="email" maxlength="254" ${NOFILL} value="${v("email")}" /></label>
+              </div>
+              <div class="lh-field stx-photo"><span class="lh-label">Photo (optional)</span>
+                <div class="st-photo-pick">
+                  <span class="st-avatar st-avatar-lg" data-role="pv"></span>
+                  <div class="st-photo-btns">
+                    <label class="lh-btn">Upload photo<input type="file" accept="image/*" hidden data-role="photofile" /></label>
+                    <button type="button" class="lh-btn is-quiet" data-act="photo-remove">Remove</button>
+                    <small class="fe-note" data-role="photonote" role="status"></small>
+                  </div>
+                </div>
+                <input type="hidden" name="photo" value="${v("photo")}" />
+              </div>
+            </section>
+
+            <section class="stx-sec" data-sec="day">
+              <h4>Daily routine</h4>
+              ${toggle("injector", !!(s && s.injector), "Injector: carries their own kit (e.g. Xeomin)",
+                "Gives them My kit, the kit check, and kit products in treatment records. Works with any role, including Admin.")}
+              ${toggle("sodOn", !s || s.sodOn !== false, "Ask them to start their day",
+                "Off: no Start of Day window, no Start my day button, and injectors aren't asked for a morning kit count. End my day still works.")}
+              ${toggle("eodPopup", !s || s.eodPopup !== false, "Pop up End of day before they finish",
+                "Off: End of day doesn't open by itself. They still have the End my day button in the top bar.")}
+            </section>
+
+            <section class="stx-sec" data-sec="reg">
+              <h4>Registration <small>optional</small></h4>
+              <p class="stx-sub">Used to fill in forms automatically. Staff can still change them on a form.</p>
+              <div class="st-reg-grid">
+                <label class="lh-field"><span class="lh-label">Provider number</span>
+                  <input name="providerNo" maxlength="12" placeholder="e.g. 2345671A" autocapitalize="characters" ${NOFILL} value="${v("providerNo")}" /></label>
+                <label class="lh-field"><span class="lh-label">Prescriber number</span>
+                  <input name="prescriberNo" maxlength="10" inputmode="numeric" placeholder="7 digits" ${NOFILL} value="${v("prescriberNo")}" /></label>
+                <label class="lh-field"><span class="lh-label">AHPRA registration</span>
+                  <input name="ahpraNo" maxlength="16" placeholder="e.g. MED0001234567" autocapitalize="characters" ${NOFILL} value="${v("ahpraNo")}" /></label>
+                <label class="lh-field st-reg-wide"><span class="lh-label">Title and qualifications</span>
+                  <input name="quals" maxlength="150" placeholder="e.g. Dr Jane Smith, MBBS FRACGP" ${NOFILL} value="${v("quals")}" /></label>
+              </div>
+            </section>
+
+            <section class="stx-sec" data-sec="sched">
+              <h4>Work schedule <small data-role="schedsum"></small></h4>
+              ${schedHtml(s)}
+            </section>
+
+            <section class="stx-sec" data-sec="logout">
+              <h4>Log-out times</h4>
+              <p class="stx-sub">Leave on “Same as everyone” to use the clinic-wide times from Settings → Log-out times.</p>
+              <div class="stx-grid">
+                <label class="lh-field"><span class="lh-label">Log out after no use for</span>
+                  <select class="fb-select" data-lo="idle" disabled><option>Loading…</option></select></label>
+                <label class="lh-field"><span class="lh-label">Log out after being logged in for</span>
+                  <select class="fb-select" data-lo="hours" disabled><option>Loading…</option></select></label>
+              </div>
+              <p class="stx-lonote" data-role="lonote">Loading…</p>
+            </section>
+
+            ${isNew ? `<section class="stx-sec" data-sec="pin"><h4>PIN</h4>${pinChoice("PIN")}</section>` : ""}
+
+            <section class="stx-sec" data-sec="access">
+              <h4>Access <small data-role="acccount"></small></h4>
+              ${accessHtml(s)}
+            </section>
+          </div>
         </div>
-        <fieldset class="st-reg"><legend>Registration (optional)</legend>
-          <p class="fe-note">Used to fill in forms automatically. Staff can still change them on a form.</p>
-          <div class="st-reg-grid">
-            <label class="lh-field"><span class="lh-label">Provider number</span>
-              <input name="providerNo" maxlength="12" placeholder="e.g. 2345671A" autocapitalize="characters" autocomplete="off" value="${esc(s ? s.providerNo || "" : "")}" /></label>
-            <label class="lh-field"><span class="lh-label">Prescriber number</span>
-              <input name="prescriberNo" maxlength="10" inputmode="numeric" placeholder="7 digits" autocomplete="off" value="${esc(s ? s.prescriberNo || "" : "")}" /></label>
-            <label class="lh-field"><span class="lh-label">AHPRA registration</span>
-              <input name="ahpraNo" maxlength="16" placeholder="e.g. MED0001234567" autocapitalize="characters" autocomplete="off" value="${esc(s ? s.ahpraNo || "" : "")}" /></label>
-            <label class="lh-field st-reg-wide"><span class="lh-label">Title and qualifications</span>
-              <input name="quals" maxlength="150" placeholder="e.g. Dr Jane Smith, MBBS FRACGP" value="${esc(s ? s.quals || "" : "")}" /></label>
-          </div>
-        </fieldset>
-        ${schedHtml(s)}
-        ${isNew ? pinChoice("PIN") : ""}
-        ${accessHtml(s)}
-        <p class="lh-error" role="alert" hidden></p>
-        <div class="lh-actions">
+        <footer class="stx-foot">
+          <p class="lh-error" role="alert" hidden></p>
+          <span class="stx-state" data-role="state">${isNew ? "" : "No changes yet"}</span>
           <button type="button" class="lh-btn is-quiet" data-act="cancel">Cancel</button>
           <button type="submit" class="lh-btn is-primary">${isNew ? "Add staff" : "Save"}</button>
-        </div>
+        </footer>
       </form>`;
+
     const form = dlg.querySelector("form");
     const err = dlg.querySelector(".lh-error");
+    const main = dlg.querySelector('[data-role="scroll"]');
+    const state = dlg.querySelector('[data-role="state"]');
+    const showErr = (msg) => { err.textContent = msg; err.hidden = false; };
+
+    // Unsaved changes
+    let dirty = false;
+    const markDirty = () => {
+      if (dirty) return;
+      dirty = true;
+      state.textContent = "Unsaved changes";
+      state.classList.add("is-dirty");
+    };
+    dlg.addEventListener("input", markDirty);
+    dlg.addEventListener("change", markDirty);
+
+    // Section links: jump to a section, and show which one you're in
+    const navBtns = [...dlg.querySelectorAll("[data-jump]")];
+    const secEls = [...dlg.querySelectorAll("[data-sec]")];
+    const narrow = window.matchMedia("(max-width: 760px)");
+    const smooth = !window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    const setOn = (key) => navBtns.forEach((b) => {
+      const on = b.dataset.jump === key;
+      b.classList.toggle("is-on", on);
+      if (on) b.setAttribute("aria-current", "true"); else b.removeAttribute("aria-current");
+      if (on && narrow.matches) b.scrollIntoView({ block: "nearest", inline: "nearest" });
+    });
+    const goTo = (key) => {
+      const sec = dlg.querySelector(`[data-sec="${key}"]`);
+      if (!sec) return;
+      main.scrollTo({ top: Math.max(0, sec.offsetTop - 12), behavior: smooth ? "smooth" : "auto" });
+      setOn(key);
+    };
+    let spy = 0;
+    main.addEventListener("scroll", () => {
+      if (spy) return;
+      spy = requestAnimationFrame(() => {
+        spy = 0;
+        let cur = secEls[0].dataset.sec;
+        for (const el of secEls) if (el.offsetTop <= main.scrollTop + 48) cur = el.dataset.sec;
+        if (main.scrollTop + main.clientHeight >= main.scrollHeight - 4) cur = secEls[secEls.length - 1].dataset.sec;
+        setOn(cur);
+      });
+    }, { passive: true });
+    dlg.querySelector(".stx-nav").addEventListener("click", (e) => {
+      const b = e.target.closest("[data-jump]");
+      if (b) goTo(b.dataset.jump);
+    });
+    setOn("profile");
+
     // Photo: uploaded straight away, saved with everything else when Save is pressed
     const pv = dlg.querySelector('[data-role="pv"]');
+    const hav = dlg.querySelector('[data-role="hav"]');
+    const htitle = dlg.querySelector('[data-role="htitle"]');
     const pnote = dlg.querySelector('[data-role="photonote"]');
     let uploading = false;
     const drawPv = () => {
       const url = form.elements.photo.value;
       const nm = form.elements.name.value.trim() || "?";
-      pv.style.setProperty("--h", hueFromString(nm));
-      pv.innerHTML = (url ? `<img src="${esc(url)}" alt="" referrerpolicy="no-referrer" onerror="this.remove()" />` : "")
+      const inner = (url ? `<img src="${esc(url)}" alt="" referrerpolicy="no-referrer" onerror="this.remove()" />` : "")
         + `<b>${esc(getInitials(nm))}</b>`;
+      [pv, hav].forEach((el) => { el.style.setProperty("--h", hueFromString(nm)); el.innerHTML = inner; });
+      if (!isNew) htitle.textContent = `Edit ${form.elements.name.value.trim() || s.name}`;
       dlg.querySelector('[data-act="photo-remove"]').hidden = !url;
     };
     drawPv();
@@ -564,6 +675,7 @@ export function mountStaffManager(container, { staff: me = null } = {}) {
       try {
         form.elements.photo.value = await uploadStaffPhoto(photoFolder, file);
         drawPv();
+        markDirty();
         pnote.textContent = "New photo ready. Press Save to keep it.";
       } catch (ex) {
         console.error("Staff photo failed:", ex);
@@ -574,9 +686,11 @@ export function mountStaffManager(container, { staff: me = null } = {}) {
     dlg.querySelector('[data-act="photo-remove"]').addEventListener("click", () => {
       form.elements.photo.value = "";
       drawPv();
+      markDirty();
       pnote.classList.remove("is-bad");
       pnote.textContent = "Photo removed. Press Save to keep the change.";
     });
+
     // Keeps every row's role default, result and highlight up to date as the role or a setting changes
     const syncAccess = () => {
       const role = form.elements.role.value;
@@ -584,7 +698,6 @@ export function mountStaffManager(container, { staff: me = null } = {}) {
       const note = dlg.querySelector('[data-role="adminnote"]');
       note.hidden = !admin;
       note.textContent = "Admins can do everything already. The only thing to set for them is which emails they get.";
-      // Admins: only the email rows
       dlg.querySelectorAll("[data-accrow]").forEach((row) => {
         row.style.display = admin && !isNotify(row.dataset.accrow) ? "none" : "";
       });
@@ -597,14 +710,14 @@ export function mountStaffManager(container, { staff: me = null } = {}) {
       let n = 0;
       dlg.querySelectorAll("[data-acc]").forEach((sel) => {
         const key = sel.dataset.acc;
-        if (admin && !isNotify(key)) return;   // not counted or shown for Admins
+        if (admin && !isNotify(key)) return;
         const def = role ? savedHas(role, key) : false;
-        const v = sel.value;
-        const has = v === "allow" ? true : v === "deny" ? false : def;
-        const pointless = (v === "allow" && def) || (v === "deny" && !def);
-        if (v) n++;
+        const val = sel.value;
+        const has = val === "allow" ? true : val === "deny" ? false : def;
+        const pointless = (val === "allow" && def) || (val === "deny" && !def);
+        if (val) n++;
         const row = sel.closest("[data-accrow]");
-        row.classList.toggle("is-changed", !!v);
+        row.classList.toggle("is-changed", !!val);
         row.querySelector("[data-def]").textContent = role
           ? `(${role}: ${def ? "yes" : "no"}${pointless ? ", so this changes nothing" : ""})` : "";
         const res = row.querySelector("[data-res]");
@@ -616,11 +729,13 @@ export function mountStaffManager(container, { staff: me = null } = {}) {
     };
     syncAccess();
     form.elements.role.addEventListener("change", syncAccess);
+
     // Work schedule: times only for working days, a summary in the heading, leave rows, copy hours
     const syncSched = () => {
       const on = [];
       dlg.querySelectorAll("[data-day]").forEach((row) => {
         const ticked = row.querySelector('[data-sd="on"]').checked;
+        row.classList.toggle("is-off", !ticked);
         row.querySelectorAll('input[type="time"]').forEach((i) => { i.disabled = !ticked; });
         if (ticked) on.push(SCHED_DAYS.find(([k]) => k === row.dataset.day)[1].slice(0, 3));
       });
@@ -635,13 +750,14 @@ export function mountStaffManager(container, { staff: me = null } = {}) {
         return;
       }
       const rm = e.target.closest('[data-act="leave-rm"]');
-      if (rm) { rm.closest(".st-leave-row").remove(); return; }
+      if (rm) { rm.closest(".st-leave-row").remove(); markDirty(); return; }
       if (e.target.closest('[data-act="sched-copy"]')) {
         const rows = [...dlg.querySelectorAll("[data-day]")].filter((r) => r.querySelector('[data-sd="on"]').checked);
         if (!rows.length) { showToast("Tick their working days first."); return; }
         const s0 = rows[0].querySelector('[data-sd="start"]').value;
         const e0 = rows[0].querySelector('[data-sd="end"]').value;
         rows.slice(1).forEach((r) => { r.querySelector('[data-sd="start"]').value = s0; r.querySelector('[data-sd="end"]').value = e0; });
+        markDirty();
       }
     });
     dlg.addEventListener("change", (e) => { if (e.target.matches("[data-acc]")) syncAccess(); });
@@ -649,23 +765,84 @@ export function mountStaffManager(container, { staff: me = null } = {}) {
       if (!e.target.closest('[data-act="acc-reset"]')) return;
       dlg.querySelectorAll("[data-acc]").forEach((sel) => { sel.value = ""; });
       syncAccess();
+      markDirty();
     });
     if (isNew) wirePinChoice(form);
+
+    // Log-out times: blank = same as everyone
+    const loIdle = dlg.querySelector('[data-lo="idle"]');
+    const loHours = dlg.querySelector('[data-lo="hours"]');
+    const loNote = dlg.querySelector('[data-role="lonote"]');
+    let loGlob = null;
+    let loWas = { idle: "", hours: "" };
+    const syncLo = () => {
+      if (!loGlob) return;
+      const idle = loIdle.value === "" ? loGlob.idleMinutes : +loIdle.value;
+      const hrs = loHours.value === "" ? loGlob.maxHours : +loHours.value;
+      loNote.textContent = (idle === 0
+        ? `Never logged out for not using the portal. Logged out after ${hoursText(hrs)} logged in.`
+        : `Logged out after ${idleText(idle)} without using the portal, or after ${hoursText(hrs)} logged in.`)
+        + " A recording or upload in progress pauses both.";
+    };
+    loadSessionFor(s ? s.id : "").then((r) => {
+      if (!dlg.isConnected) return;
+      loGlob = r;
+      const idles = [...IDLE_CHOICES];
+      if (r.person.idleMinutes != null && !idles.includes(r.person.idleMinutes)) idles.push(r.person.idleMinutes);
+      idles.sort((a, b) => a - b);
+      loIdle.innerHTML = `<option value="">Same as everyone (${esc(idleText(r.idleMinutes))})</option>`
+        + idles.map((m) => `<option value="${m}">${esc(idleText(m))}</option>`).join("");
+      loHours.innerHTML = `<option value="">Same as everyone (${esc(hoursText(r.maxHours))})</option>`
+        + Array.from({ length: 12 }, (_, i) => i + 1).map((h) => `<option value="${h}">${esc(hoursText(h))}</option>`).join("");
+      loWas = {
+        idle: r.person.idleMinutes == null ? "" : String(r.person.idleMinutes),
+        hours: r.person.maxHours == null ? "" : String(r.person.maxHours),
+      };
+      loIdle.value = loWas.idle;
+      loHours.value = loWas.hours;
+      loIdle.disabled = loHours.disabled = false;
+      syncLo();
+    }).catch((ex) => {
+      console.error("Log-out times load failed:", ex);
+      loNote.textContent = "The log-out times couldn't be loaded. Close this and open it again.";
+      loNote.classList.add("is-bad");
+    });
+    dlg.addEventListener("change", (e) => { if (e.target.matches("[data-lo]")) syncLo(); });
+
+    // Closing: asks first if something has changed
     let saving = false;
-    dlg.querySelector('[data-act="cancel"]').addEventListener("click", () => { if (!saving) dlg.close(); });
-    dlg.addEventListener("cancel", (e) => { if (saving) e.preventDefault(); });   // Esc can't close it mid-save
+    const tryClose = async () => {
+      if (saving) return;
+      if (dirty) {
+        const ok = await confirmDialog({
+          title: "Close without saving?",
+          message: "The changes you've made here won't be kept.",
+          confirmLabel: "Close without saving",
+          tone: "warning",
+        });
+        if (!ok) return;
+      }
+      dlg.close();
+    };
+    dlg.addEventListener("click", (e) => { if (e.target.closest('[data-act="cancel"]')) tryClose(); });
+    dlg.addEventListener("cancel", (e) => { e.preventDefault(); tryClose(); });
+
+    // Which section each server message belongs to
+    const ERR_SEC = { BAD_NAME: "profile", BAD_EMAIL: "profile", BAD_ROLE: "profile", BAD_PHOTO: "profile",
+      BAD_PROVIDER: "reg", BAD_PRESCRIBER: "reg", BAD_AHPRA: "reg", BAD_HOURS: "sched", BAD_LEAVE: "sched",
+      PIN_TAKEN: "pin", BAD_PIN: "pin" };
+
     form.addEventListener("submit", async (e) => {
       e.preventDefault();
       if (saving) return;
-      if (uploading) { err.textContent = "Wait for the photo to finish uploading."; err.hidden = false; return; }
-      const btn = form.querySelector('[type="submit"]');
       err.hidden = true;
+      if (uploading) { showErr("Wait for the photo to finish uploading."); goTo("profile"); return; }
+      const btn = form.querySelector('[type="submit"]');
       const sr = readSched(dlg);
       if (sr.error) {
-        err.textContent = sr.error;
-        err.hidden = false;
-        dlg.querySelector(".st-sched").open = true;
-        if (sr.focus) sr.focus.focus();
+        showErr(sr.error);
+        goTo("sched");
+        if (sr.focus) sr.focus.focus({ preventScroll: true });
         return;
       }
       const access = { allow: [], deny: [] };
@@ -679,12 +856,26 @@ export function mountStaffManager(container, { staff: me = null } = {}) {
         email: f.email.value, photo: f.photo.value, pin: isNew ? readPin(form) : "", access,
         injector: f.injector.checked, eodPopup: f.eodPopup.checked, sodOn: f.sodOn.checked,
         providerNo: f.providerNo.value, prescriberNo: f.prescriberNo.value,
-        ahpraNo: f.ahpraNo.value, quals: f.quals.value,schedule: sr.schedule,
+        ahpraNo: f.ahpraNo.value, quals: f.quals.value, schedule: sr.schedule,
       };
       saving = true;
       const done = busy(btn, isNew ? "Adding…" : "Saving…");
       try {
         const res = await api("save", { staff: payload });
+        // Their own log-out times, once the staff member is saved
+        const uid = res.id || payload.id;
+        let loFailed = false;
+        if (loGlob && uid && (loIdle.value !== loWas.idle || loHours.value !== loWas.hours)) {
+          try {
+            await saveSessionFor(uid, {
+              idleMinutes: loIdle.value === "" ? null : +loIdle.value,
+              maxHours: loHours.value === "" ? null : +loHours.value,
+            }, me);
+          } catch (ex) {
+            console.error("Log-out times save failed:", ex);
+            loFailed = true;
+          }
+        }
         // Show the change straight away; the full list is fetched again quietly
         const { pin, ...shown } = payload;
         const row = { ...(s || { active: true, lastLogin: "", hasPin: true }), ...shown,
@@ -692,16 +883,18 @@ export function mountStaffManager(container, { staff: me = null } = {}) {
         list = s ? list.map((x) => (x.id === s.id ? row : x))
           : [...list, row].sort((a, b) => String(a.name).localeCompare(String(b.name)));
         saving = false;
+        dirty = false;
         dlg.close();
         if (tab === "staff") renderStaff();
         if (res.pin) showPin(row.name, res.pin, "Staff member added");
-        else showToast(`${row.name} saved`);
+        if (loFailed) showToast(`${row.name} saved, but their log-out times weren't. Open Edit and set them again.`);
+        else if (!res.pin) showToast(`${row.name} saved`);
         refreshList();
       } catch (ex) {
         saving = false;
         done();
-        err.textContent = errText(ex);
-        err.hidden = false;
+        showErr(errText(ex));
+        if (ex && ERR_SEC[ex.code]) goTo(ERR_SEC[ex.code]);
       }
     });
     dlg.addEventListener("close", () => dlg.remove());
@@ -709,7 +902,7 @@ export function mountStaffManager(container, { staff: me = null } = {}) {
     dlg.showModal();
     form.elements.name.focus();
   }
-
+  
   function resetPin(s) {
     const dlg = document.createElement("dialog");
     dlg.className = "lh-dialog";
