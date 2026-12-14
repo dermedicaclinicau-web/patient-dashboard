@@ -18318,3 +18318,10 @@ a.ws-pop-o { text-decoration: none; }
 
 .rc-bulk .tb-mail { margin-top: 4px; }
 .rc-bulk .tb-mail-shell { max-height: 320px; overflow: auto; }
+
+.rc-sibs { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: 8px 0; padding: 8px 10px;
+  border-radius: 10px; background: var(--accent-soft, #e6f4f1); }
+.rc-sibs > small:last-child { flex-basis: 100%; }
+
+.rc-dncgrp .rc-done-ic { color: #b42318; }
+.rc-dncgrp .rc-item { opacity: .75; }

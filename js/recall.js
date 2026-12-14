@@ -411,6 +411,7 @@ export function mountRecall(container, { staff = null } = {}) {
   let panelSig = "", panelId = "";
   let moreOpen = false;
   let doneOpen = false;      // My calls → "Handled · waiting to hear back" unfolded
+  let dncOpen = false;       // "Do not contact · not called" unfolded
   let draft = blank();
   const saving = new Map();   // card id → what's being saved ("Saving: No answer")
   let autoNext = getPref("rc_autonext", true);
@@ -766,7 +767,7 @@ export function mountRecall(container, { staff = null } = {}) {
 
   function rowHtml(c, t) {
     const on = c.id === sel;
-    const meta = [esc(c.category), `<span class="${lateness(c, t)}">${esc(dueText(c, t))}</span>`,
+    const meta = [esc([c.category, ...(c.sibs || []).map((x) => x.category)].join(" + ")), `<span class="${lateness(c, t)}">${esc(dueText(c, t))}</span>`,
       c.lastStaff ? esc(`last with ${c.lastStaff}`) : "",
       c.nextAppt && c.status === "open" && c.nextAppt >= t ? `<span class="rc-appt">Appt ${esc(short(c.nextAppt))}</span>` : ""]
       .filter(Boolean).join(" · ");
@@ -778,7 +779,8 @@ export function mountRecall(container, { staff = null } = {}) {
       : c.replyOpen && c.reply
         ? `<span class="rc-tag is-${esc(c.reply.kind)}">${esc(REPLY_TAG[c.reply.kind] || "Replied")}</span>`
       : c.callBackDue && c.status === "open" && c.stage === "call"
-        ? `<span class="rc-tag is-cb">${c.callBackDue < t ? `Call back · since ${esc(short(c.callBackDue))}` : "Call back today"}</span>`
+        ? `<span class="rc-tag is-cb" title="Due ${esc(short(c.callBackDue))}">${c.callBackDue < t
+          ? `Call back · ${esc(plural(daysFrom(c.callBackDue, t), "day"))} late` : "Call back today"}</span>`
       : recentDone(c, t) ? `<span class="rc-tag is-done">${I.check}<span>${esc(handledLabel(c, t))}</span></span>`
       : c.status === "open" && c.flowState === "wait" && c.flowDueAt
         ? `<span class="rc-tag is-flow">Flow: waiting until ${esc(short(fmtKey(new Date(c.flowDueAt))))}</span>`
@@ -814,15 +816,47 @@ export function mountRecall(container, { staff = null } = {}) {
   }
   const isCallBack = (c) => !!c.callBackDue && !c.replyOpen && c.status === "open" && c.stage === "call";
   const callBacks = (rows) => rows.filter(isCallBack).sort((a, b) => a.callBackDue.localeCompare(b.callBackDue));
-
+  // No phone number and no email: nothing anyone can do from this list
+  const noWay = (c) => !telOf(c.mobile) && !c.email;
+  // On the do-not-contact list: kept aside, unless they've replied (then they need an answer)
+  const hush = (c) => c.dnc && c.status === "open" && !c.replyOpen;
+  function dncBlock(list, t) {
+    if (!list.length) return "";
+    return `<details class="rc-done rc-dncgrp" data-role="dncGroup"${dncOpen ? " open" : ""}>
+      <summary><span class="rc-done-ic">${I.ban}</span>
+        <span class="rc-done-t"><strong>Do not contact · not called</strong>
+          <small>On the do-not-contact list. Kept here so you can check them. Left out of Start calling and Select all.</small></span>
+        <em>${list.length}</em><span class="rc-done-chev">${I.chev}</span></summary>
+      <div class="rc-list">${list.map((c) => rowHtml(c, t)).join("")}</div></details>`;
+  }
+  // My calls: one row per patient. Their other cards ride along (sibs) on the most urgent one.
+  const urgency = (c, t) => (c.replyOpen ? 0 : isCallBack(c) ? 1 : isHandled(c, t) ? 3 : 2);
+  function onePerPatient(rows, t) {
+    const out = new Map();
+    rows.forEach((c) => {
+      const k = c.patientId || c.id;
+      const cur = out.get(k);
+      if (!cur) { out.set(k, { ...c, sibs: [] }); return; }
+      const a = urgency(c, t), b = urgency(cur, t);
+      if (a < b || (a === b && c.dueDate < cur.dueDate)) {
+        const { sibs, ...was } = cur;
+        out.set(k, { ...c, sibs: [...sibs, was] });
+      } else cur.sibs.push(c);
+    });
+    return [...out.values()];
+  }
   function groupedRows(rows, t) {
     const block = (g, title, list) => (list.length
       ? `<div class="rc-sub-h" data-g="${g}">${esc(title)}</div><div class="rc-list">${list.map((c) => rowHtml(c, t)).join("")}</div>` : "");
-    const rest = rows.filter((c) => !c.replyOpen && !isCallBack(c));
+    rows = onePerPatient(rows, t);
+    const quiet = rows.filter(hush);
+    rows = rows.filter((c) => !hush(c));
+    const rest = rows.filter((c) => !c.replyOpen && !isCallBack(c) && !noWay(c));
+    const stuck = rows.filter((c) => noWay(c) && !c.replyOpen && !isCallBack(c));
     const todo = rest.filter((c) => !isHandled(c, t));
     const done = rest.filter((c) => isHandled(c, t)).sort((a, b) => b.lastContactDay.localeCompare(a.lastContactDay));
     const top = block("replies", "Replied · follow up first", rows.filter((c) => c.replyOpen)) +
-      block("callbacks", "Call back today · as promised", callBacks(rows)) +
+      block("callbacks", "Call-backs due · oldest first", callBacks(rows)) +
       GROUPS.map(([g, title, test]) => block(g, title, bySpend(todo.filter((c) => test(daysFrom(c.dueDate, t)))))).join("");
     const allDone = !top && done.length ? `<div class="rc-alldone">${I.check}<div><strong>All done for now</strong>
       <small>Everyone in these calls has been contacted. Anyone who doesn't reply moves back up here after ${HANDLED_WAIT} days.</small></div></div>` : "";
@@ -832,7 +866,9 @@ export function mountRecall(container, { staff = null } = {}) {
             <small>Contacted in the last ${HANDLED_WAIT} days. They move back up if there's no reply.</small></span>
           <em>${done.length}</em><span class="rc-done-chev">${I.chev}</span></summary>
         <div class="rc-list">${done.map((c) => rowHtml(c, t)).join("")}</div></details>` : "";
-    return top + allDone + handled;
+    return top + allDone + handled +
+      block("noway", "No mobile or email · update their details on the patient page, or stop recall", stuck) +
+      dncBlock(quiet, t);
   }
   // Handled tab: grouped by the day they were contacted
   function handledRows(rows, t) {
@@ -883,7 +919,11 @@ export function mountRecall(container, { staff = null } = {}) {
     if (!sec.loaded) return `<div class="rc-sec">${head}<div class="skeleton" style="height:140px;border-radius:12px"></div></div>`;
     const body = !sec.rows.length ? `<p class="rc-empty">${esc(emptyText(sec))}</p>`
       : sec.key === "mine" ? groupedRows(sec.rows, t) : sec.key === "handled" ? handledRows(sec.rows, t)
-        : `<div class="rc-list">${sec.rows.map((c) => rowHtml(c, t)).join("")}</div>`;
+        : (() => {
+          const keep = sec.rows.filter((c) => !hush(c));
+          return (keep.length ? `<div class="rc-list">${keep.map((c) => rowHtml(c, t)).join("")}</div>` : "") +
+            dncBlock(sec.rows.filter(hush), t);
+        })();
     const more = sec.more ? `<button type="button" class="lh-btn is-quiet rc-more" data-more="${sec.key}">Load ${PAGE} more</button>` : "";
     return `<div class="rc-sec">${head}${body}${more}</div>`;
   }
@@ -910,13 +950,14 @@ export function mountRecall(container, { staff = null } = {}) {
     sections.forEach((s) => {
       if (!s.open || !s.loaded) return;
       if (s.key === "mine") {
-        s.rows.forEach((c) => { if (c.replyOpen) out.push(c.id); });
-        callBacks(s.rows).forEach((c) => out.push(c.id));
-        GROUPS.forEach(([, , test]) => bySpend(s.rows.filter((c) =>
-          !c.replyOpen && !isCallBack(c) && !isHandled(c, t) && test(daysFrom(c.dueDate, t)))).forEach((c) => out.push(c.id)));
-        if (doneOpen) s.rows.filter((c) => !c.replyOpen && !isCallBack(c) && isHandled(c, t)).forEach((c) => out.push(c.id));
+        const rows = onePerPatient(s.rows, t).filter((c) => !hush(c));
+        rows.forEach((c) => { if (c.replyOpen) out.push(c.id); });
+        callBacks(rows).forEach((c) => out.push(c.id));
+        GROUPS.forEach(([, , test]) => bySpend(rows.filter((c) =>
+          !c.replyOpen && !isCallBack(c) && !noWay(c) && !isHandled(c, t) && test(daysFrom(c.dueDate, t)))).forEach((c) => out.push(c.id)));
+        if (doneOpen) rows.filter((c) => !c.replyOpen && !isCallBack(c) && !noWay(c) && isHandled(c, t)).forEach((c) => out.push(c.id));
       }
-      else s.rows.forEach((c) => out.push(c.id));
+      else s.rows.forEach((c) => { if (!hush(c)) out.push(c.id); });
     });
     return out;
   }
@@ -968,8 +1009,21 @@ export function mountRecall(container, { staff = null } = {}) {
     return `<div class="rc-tagrow">${tagChipsHtml(c.tags, tagLib) || ""}
       <button type="button" class="rc-tag-edit" data-act="tags">${c.tags.length ? "Edit tags" : "+ Add a tag"}</button></div>`;
   }
+  // Their other open cards on this list (shown as one row): tap one to open it
+  function sibsHtml(c) {
+    if (!c.patientId || c.status !== "open") return "";
+    const others = [];
+    sections.forEach((s) => s.rows.forEach((x) => {
+      if (x.id !== c.id && x.patientId === c.patientId && x.status === "open" && !others.some((o) => o.id === x.id)) others.push(x);
+    }));
+    if (!others.length) return "";
+    const t = todayKey();
+    return `<div class="rc-sibs"><small>Also due</small>${others.map((x) =>
+      `<button type="button" class="rc-chip" data-card="${esc(x.id)}">${esc(x.category)} · ${esc(dueText(x, t))}</button>`).join("")}
+      <small class="muted">A call, text or email logged on this card counts for these too.</small></div>`;
+  }
   function noticesHtml(c) {
-    return holdNoteHtml(c) + tagRowHtml(c) + (c.reply ? `<div class="rc-reply${c.replyOpen ? " is-open" : ""}"><strong>${esc(REPLY_TAG[c.reply.kind] || "Replied")} · ${esc(when(c.reply.at))}</strong>
+    return holdNoteHtml(c) + tagRowHtml(c) + sibsHtml(c) + (c.reply ? `<div class="rc-reply${c.replyOpen ? " is-open" : ""}"><strong>${esc(REPLY_TAG[c.reply.kind] || "Replied")} · ${esc(when(c.reply.at))}</strong>
         <p>${esc(c.reply.text)}</p></div>` : "") +
       (c.dnc ? `<div class="rc-dnc-note"><strong>Do not contact</strong> · ${esc(dncTitle(c))}</div>`
         : c.smsStop ? `<div class="rc-dnc-note is-sms"><strong>No texts</strong> · ${esc(smsStopText(c))}</div>` : "");
@@ -1094,6 +1148,13 @@ export function mountRecall(container, { staff = null } = {}) {
       }
       if (canCall) return ring(`${said} Give them a call.`, "good");
       return { via: null, text: `${said} Reply by email or chat.`, tone: "good" };
+    }
+        // 1b. A call-back was promised and it's due
+    if (c.callBackDue && c.callBackDue <= todayKey()) {
+      const late = daysFrom(c.callBackDue, todayKey());
+      const due = late <= 0 ? "today" : `${plural(late, "day")} ago (${short(c.callBackDue)})`;
+      if (canCall && p.via !== "text" && p.via !== "email") return ring(`Call-back due ${due}. Call them as promised.`);
+      if (canText) return { via: "text", text: `Call-back due ${due}. ${canCall ? "Their tag says they prefer messages, so text them." : "Text them."}` };
     }
     // 2. They replied by email or chat lately
     if (last && last.in && last.ch !== "phone" && age(last) <= 14) {
@@ -1314,8 +1375,11 @@ export function mountRecall(container, { staff = null } = {}) {
     const t = tl.get(c.id);
     const all = tlItems(c);
     if (!all.length && !(t && t.state === "loading")) return "";
-    const groups = [["all", "All", () => true], ["sms", "Texts", (x) => x.type === "sms"],
-      ["mail", "Emails", (x) => x.type === "mail"], ["calls", "Calls & chats", (x) => x.type === "ev" && (x.kind === "call" || x.kind === "contact")]];
+    // "If / else: No", "Waiting 7 days…": the flow's own workings, out of the way unless asked for
+    const isStep = (x) => x.type === "ev" && /^(If \/ else|Wait)/i.test(String(x.what || ""));
+    const groups = [["all", "All", (x) => !isStep(x)], ["sms", "Texts", (x) => x.type === "sms"],
+      ["mail", "Emails", (x) => x.type === "mail"], ["calls", "Calls & chats", (x) => x.type === "ev" && (x.kind === "call" || x.kind === "contact")],
+      ["steps", "Flow steps", isStep]];
     const items = all.filter((groups.find((g) => g[0] === tlFilter) || groups[0])[2]);
     const shown = max ? items.slice(0, max) : items;
     let day = "";
@@ -2249,6 +2313,7 @@ export function mountRecall(container, { staff = null } = {}) {
     const ds = e.target.dataset || {};
     if (ds.role === "more") moreOpen = e.target.open;
     if (ds.role === "doneGroup" && !e.target.dataset.auto) doneOpen = e.target.open;
+    if (ds.role === "dncGroup") dncOpen = e.target.open;
     if (ds.mail) { if (e.target.open) openMail.add(ds.mail); else openMail.delete(ds.mail); }
   }, true);
   root.addEventListener("change", async (e) => {
