@@ -5,6 +5,8 @@ import { doc, getDoc, setDoc, serverTimestamp } from "https://www.gstatic.com/fi
 import { callApi } from "./appointments.js";
 import { showToast } from "./utils.js";
 import { loadTagLib, setTagLib, TAG_COLORS } from "./patient-tags.js";
+import { confirmDialog } from "./dialog.js";
+import { mountServicePicker } from "./flow-rules.js";
 import "./sms-count.js";
 
 // The same defaults as RECALL_CATS_ / RECALL_REASONS_ in Code.gs
@@ -62,7 +64,10 @@ const errText = (err, fallback) => (err && err.code === "permission-denied"
   ? "You don't have access to Recall settings. Check Recall access in Staff, and that the Firestore rules are published."
   : (err && err.message) || fallback);
 const smsName = (key, v) => String(v || RECALL_SMS_NAMES[key] || "treatment").replace(/\s+/g, " ").trim().slice(0, 60);
-
+// Services linked to a treatment: exact names or words ("Genesis" matches every service containing it)
+const cleanSvcs = (l) => [...new Set((Array.isArray(l) ? l : [])
+  .map((s) => String(s ?? "").replace(/\s+/g, " ").trim().slice(0, 80))
+  .filter((s) => skipNorm(s).length >= 3))].slice(0, 40);
 export function normRecallSettings(x = {}) {
   const seen = new Set();
   const saved = Array.isArray(x.categories) && x.categories.length ? x.categories
@@ -70,11 +75,19 @@ export function normRecallSettings(x = {}) {
   const categories = saved
     .map((c) => {
       const key = String((c && c.key) || "").trim().slice(0, 80);
-      return { key, months: int(c && c.months, 1, 36, 6), on: !(c && c.on === false), smsName: smsName(key, c && c.smsName) };
+      const custom = !!(c && c.custom);
+      return {
+        key, months: int(c && c.months, 1, 36, 6), on: !(c && c.on === false), smsName: smsName(key, c && c.smsName),
+        custom,
+        // Counts visits in the appointment book category with the same name (built-in treatments do, unless turned off)
+        useCat: c && typeof c.useCat === "boolean" ? c.useCat : !custom,
+        // …and visits for any service containing one of these
+        svcs: cleanSvcs(c && c.svcs),
+      };
     })
     .filter((c) => c.key && !seen.has(c.key) && seen.add(c.key));
   RECALL_CATEGORIES.forEach(([key, months]) => {
-    if (!seen.has(key)) { seen.add(key); categories.push({ key, months, on: false, smsName: smsName(key) }); }
+    if (!seen.has(key)) { seen.add(key); categories.push({ key, months, on: false, smsName: smsName(key), custom: false, useCat: true, svcs: [] }); }
   });
   const reasons = (Array.isArray(x.reasons) && x.reasons.length ? x.reasons : RECALL_REASONS)
     .map((r) => ({ label: String((r && r.label) || "").trim().slice(0, 60), askDate: !!(r && r.askDate), dnc: !!(r && r.dnc) }))
@@ -144,6 +157,9 @@ export async function mountRecallSettings(container, { staff = null } = {}) {
   let servicesBusy = false;
   let smsState = { text: "Checking Textmagic…", ok: null };
   let lastTpl = "smsTpl";   // the message box the blanks go into
+  let openCat = "";         // the treatment whose "Counts visits for" editor is open
+  // Each treatment's linked services, kept apart so the picker's list survives saves and redraws
+  const links = new Map(set.categories.map((c) => [c.key, c.svcs.slice()]));
   const $ = (r) => root.querySelector(`[data-role="${r}"]`);
 
   const statusText = () => (status && status.at
@@ -165,10 +181,18 @@ export async function mountRecallSettings(container, { staff = null } = {}) {
   function collect(keepEmpty) {
     const seen = new Set();
     return {
-      categories: [...root.querySelectorAll("[data-cat]")].map((r) => ({
-        key: r.dataset.cat, on: r.querySelector('[data-f="on"]').checked, months: Number(r.querySelector('[data-f="months"]').value) || 6,
-        smsName: smsName(r.dataset.cat, r.querySelector('[data-f="smsName"]').value),
-      })),
+      categories: [...root.querySelectorAll("tr[data-cat]")].map((r) => {
+        const key = r.dataset.cat;
+        const old = set.categories.find((x) => x.key === key) || {};
+        const uc = root.querySelector(`[data-usecat="${CSS.escape(key)}"]`);
+        return {
+          key, on: r.querySelector('[data-f="on"]').checked, months: Number(r.querySelector('[data-f="months"]').value) || 6,
+          smsName: smsName(key, r.querySelector('[data-f="smsName"]').value),
+          custom: !!old.custom,
+          useCat: uc ? uc.checked : (typeof old.useCat === "boolean" ? old.useCat : !old.custom),
+          svcs: cleanSvcs(links.get(key)),
+        };
+      }),
       maxAgeMonths: Number($("maxAge").value) || 24,
       leadDays: Number($("lead").value) || 0,
       anyFuturePauses: $("pause").checked,
@@ -304,7 +328,102 @@ export async function mountRecallSettings(container, { staff = null } = {}) {
           hits.length > 6 ? `<li class="muted">and ${hits.length - 6} more</li>` : ""}</ul>` : ""}</div>`;
     }).join("")}</div>`;
   }
-
+  /* ---------- Treatments: what each one counts ---------- */
+  function catNow(key) {
+    const c = set.categories.find((x) => x.key === key);
+    if (!c) return null;
+    const uc = root.querySelector(`[data-usecat="${CSS.escape(key)}"]`);
+    return { ...c, useCat: uc ? uc.checked : c.useCat };
+  }
+  function linkText(c) {
+    const n = (links.get(c.key) || []).length;
+    const bits = [c.useCat ? `“${c.key}” category` : "", n ? `${n} service${n === 1 ? "" : "s"}` : ""].filter(Boolean);
+    return bits.length ? bits.join(" + ") : "Nothing yet: choose services";
+  }
+  // What a treatment counts in the appointment book, and any service it shares with another treatment
+  function catMatchHtml(c) {
+    if (!services) {
+      return `<button type="button" class="lh-btn is-quiet" data-act="load-svcs"${servicesBusy ? " disabled" : ""}>${
+        servicesBusy ? "Looking through the appointment book…" : "Show which services this counts"}</button>`;
+    }
+    const skip = set.skipServices.map(skipNorm);
+    const has = (list, s) => (list || []).some((w) => skipNorm(s.service).includes(skipNorm(w)));
+    const hits = services.filter((s) => !skip.some((k) => skipNorm(s.service).includes(k))
+      && ((c.useCat && skipNorm(s.category) === skipNorm(c.key)) || has(links.get(c.key), s)));
+    if (!hits.length) return '<p class="fe-note du-warn">This counts no services yet, so nobody will be recalled for it.</p>';
+    const visits = hits.reduce((a, s) => a + s.n, 0);
+    const clash = hits.map((s) => [s, set.categories.find((x) => x.key !== c.key && has(links.get(x.key), s))]).filter(([, x]) => x);
+    return `<p class="fe-note"><strong>${hits.length} service${hits.length === 1 ? "" : "s"}, ${visits.toLocaleString()} visits</strong></p>
+      <ul class="rs-ce-list">${hits.slice(0, 12).map((s) => `<li>${esc(s.service)} <em>${esc(s.category)} · ${s.n.toLocaleString()}</em></li>`).join("")}
+        ${hits.length > 12 ? `<li class="muted">and ${hits.length - 12} more</li>` : ""}</ul>
+      ${clash.length ? `<p class="fe-note du-warn">${clash.slice(0, 4).map(([s, x]) => `“${esc(s.service)}” is also linked to ${esc(x.key)}`).join("; ")}.
+        A visit counts for one treatment only: services linked by name come first, in the order of this table, then categories.</p>` : ""}`;
+  }
+  function catEditHtml(c) {
+    return `<div class="rs-ce">
+      <label class="fe-check"><input type="checkbox" data-usecat="${esc(c.key)}"${c.useCat ? " checked" : ""} />
+        Count every visit in the appointment book category “${esc(c.key)}”</label>
+      <div><strong>And these services</strong>
+        <small class="fe-note">Search, then tick services, or use “Any service containing…” to catch every service with that word.
+          A service linked here counts for this treatment even if it's in another category.</small></div>
+      <div data-role="svcPick"></div>
+      <div data-role="catMatch">${catMatchHtml(c)}</div>
+      <div class="rc-row"><span class="inv-spacer"></span>
+        ${c.custom ? `<button type="button" class="lh-btn is-quiet rs-del" data-delcat="${esc(c.key)}">Remove this treatment</button>` : ""}
+        <button type="button" class="lh-btn" data-editcat="${esc(c.key)}">Done</button></div>
+    </div>`;
+  }
+  function catRowHtml(c) {
+    const open = openCat === c.key;
+    return `<tr data-cat="${esc(c.key)}"${open ? ' class="is-open"' : ""}>
+        <td><input type="checkbox" data-f="on"${c.on ? " checked" : ""} aria-label="Recall ${esc(c.key)}" /></td>
+        <td class="rs-cat-name">${esc(c.key)}${c.custom ? ' <span class="rs-custom">Added</span>' : ""}</td>
+        <td><select class="fb-select" data-f="months" aria-label="Every">${opts(Array.from({ length: 24 }, (_, i) => i + 1), c.months,
+          (m) => `${m} month${m === 1 ? "" : "s"}`)}</select></td>
+        <td><input class="fe-input" data-f="smsName" maxlength="60" value="${esc(c.smsName)}" aria-label="Called in texts" /></td>
+        <td><button type="button" class="lh-btn is-quiet rs-link" data-editcat="${esc(c.key)}" aria-expanded="${open}">${esc(linkText(c))}</button></td>
+      </tr>${open ? `<tr class="rs-cat-edit" data-catedit="${esc(c.key)}"><td colspan="5">${catEditHtml(c)}</td></tr>` : ""}`;
+  }
+  function refreshCat() {
+    const c = openCat && catNow(openCat);
+    if (!c) return;
+    const m = $("catMatch");
+    if (m) m.innerHTML = catMatchHtml(c);
+    const b = root.querySelector(`tr[data-cat="${CSS.escape(c.key)}"] .rs-link`);
+    if (b) b.textContent = linkText(c);
+  }
+  function mountOpenPicker() {
+    const host = $("svcPick");
+    if (!host || !openCat) return;
+    if (!links.has(openCat)) links.set(openCat, []);
+    mountServicePicker(host, links.get(openCat), { onChange: () => { dirty = true; setState(); queueSave(); refreshCat(); } });
+  }
+  function addCat() {
+    const name = $("newCat").value.replace(/\s+/g, " ").trim().slice(0, 60);
+    if (skipNorm(name).length < 3) { showToast("Type the treatment's name first, at least 3 letters."); return; }
+    set = { ...set, ...collect(true) };
+    if (set.categories.some((c) => skipNorm(c.key) === skipNorm(name))) { showToast("There's already a treatment with that name."); return; }
+    if (set.categories.length >= 30) { showToast("Up to 30 treatments."); return; }
+    set.categories.push({ key: name, months: 6, on: true, smsName: smsName("", name.toLowerCase()), custom: true, useCat: false, svcs: [] });
+    links.set(name, []);
+    openCat = name;
+    dirty = true;
+    draw();
+    if (!services) loadServices();
+    const q = root.querySelector('[data-role="svcPick"] [data-sp-q]');
+    if (q) q.focus();
+  }
+  async function removeCat(key) {
+    if (!(await confirmDialog({ title: `Remove "${key}"?`,
+      message: "No new recall cards are made for it, and its open cards close at the next check. " +
+        "Visits for its services count for the other treatments again.", confirmLabel: "Remove", tone: "danger" }))) return;
+    set = { ...set, ...collect(true) };
+    set.categories = set.categories.filter((c) => c.key !== key);
+    links.delete(key);
+    openCat = "";
+    dirty = true;
+    draw();
+  }
   function addSkip() {
     const w = $("skipNew").value.replace(/\s+/g, " ").trim();
     if (skipNorm(w).length < 3) { showToast("Use at least 3 letters."); return; }
@@ -321,6 +440,7 @@ export async function mountRecallSettings(container, { staff = null } = {}) {
     if (servicesBusy) return;
     servicesBusy = true;
     $("skipMatches").innerHTML = matchesHtml();
+    refreshCat();
     try {
       const res = await callApi({ action: "recall", op: "services" });
       services = Array.isArray(res.services) ? res.services : [];
@@ -328,7 +448,7 @@ export async function mountRecallSettings(container, { staff = null } = {}) {
       showToast(errText(err, "Couldn't read the appointment book. Try again."));
     } finally {
       servicesBusy = false;
-      if (root.isConnected) $("skipMatches").innerHTML = matchesHtml();
+      if (root.isConnected) { $("skipMatches").innerHTML = matchesHtml(); refreshCat(); }
     }
   }
 
@@ -354,15 +474,13 @@ export async function mountRecallSettings(container, { staff = null } = {}) {
           </div>
           <div class="rs-table-wrap">
             <table class="rs-cats">
-              <thead><tr><th>Recall</th><th>Treatment</th><th>Every</th><th>Called in texts</th></tr></thead>
-              <tbody>${set.categories.map((c) => `<tr data-cat="${esc(c.key)}">
-                <td><input type="checkbox" data-f="on"${c.on ? " checked" : ""} aria-label="Recall ${esc(c.key)}" /></td>
-                <td class="rs-cat-name">${esc(c.key)}</td>
-                <td><select class="fb-select" data-f="months" aria-label="Every">${opts(Array.from({ length: 24 }, (_, i) => i + 1), c.months,
-                  (m) => `${m} month${m === 1 ? "" : "s"}`)}</select></td>
-                <td><input class="fe-input" data-f="smsName" maxlength="60" value="${esc(c.smsName)}" aria-label="Called in texts" /></td>
-              </tr>`).join("")}</tbody>
+              <thead><tr><th>Recall</th><th>Treatment</th><th>Every</th><th>Called in texts</th><th>Counts visits for</th></tr></thead>
+              <tbody>${set.categories.map(catRowHtml).join("")}</tbody>
             </table>
+          </div>
+          <div class="rc-row rs-addcat">
+            <input class="fe-input" data-role="newCat" maxlength="60" placeholder="New treatment, e.g. Lip filler" aria-label="New treatment" />
+            <button type="button" class="lh-btn" data-act="add-cat">+ Add a treatment</button>
           </div>
           <div class="rs-opts">
             <label class="rs-opt"><span>Not recalled if their last visit was more than</span>
@@ -487,6 +605,7 @@ export async function mountRecallSettings(container, { staff = null } = {}) {
     setState();
     drawSmsState();
     drawPreview();
+    mountOpenPicker();
     if (dirty) queueSave();
   }
 
@@ -565,7 +684,8 @@ export async function mountRecallSettings(container, { staff = null } = {}) {
       if (row && e.target.dataset.f === "tlabel") row.querySelector('[data-role="tpill"]').textContent = e.target.value.trim() || "New tag";
       return;
     }
-    if (e.target.dataset.role === "smsTestTo") return;   // not a setting
+    if (e.target.dataset.role === "smsTestTo" || e.target.dataset.role === "newCat") return;   // not settings
+    if (e.target.matches && e.target.matches("[data-sp-q]")) return;                           // the service search box
     dirty = true;
     setState();
     queueSave();
@@ -578,13 +698,15 @@ export async function mountRecallSettings(container, { staff = null } = {}) {
       if (row && e.target.dataset.f === "tcolor") row.querySelector('[data-role="tpill"]').className = `pt-tag is-${e.target.value}`;
       return;
     }
-    if (e.target.dataset.role === "smsTestTo") return;
+    if (e.target.dataset.role === "smsTestTo" || e.target.dataset.role === "newCat") return;
     dirty = true;
+    if (e.target.dataset.usecat !== undefined) refreshCat();
     setState();
     queueSave();
   });
   root.addEventListener("keydown", (e) => {
     if (e.key === "Enter" && e.target.dataset.role === "skipNew") { e.preventDefault(); addSkip(); }
+    if (e.key === "Enter" && e.target.dataset.role === "newCat") { e.preventDefault(); addCat(); }
   });
   const collectTags = () => [...root.querySelectorAll("[data-tagrow]")].map((r) => ({
     id: r.dataset.tagrow,
@@ -631,6 +753,17 @@ export async function mountRecallSettings(container, { staff = null } = {}) {
     const stg = e.target.closest('[data-act="save-tags"]');
     if (stg) { saveTags(stg); return; }
     if (e.target.closest('[data-act="add-skip"]')) { addSkip(); return; }
+    if (e.target.closest('[data-act="add-cat"]')) { addCat(); return; }
+    const ec = e.target.closest("[data-editcat]");
+    if (ec) {
+      set = { ...set, ...collect(true) };
+      openCat = openCat === ec.dataset.editcat ? "" : ec.dataset.editcat;
+      draw();
+      if (openCat && !services) loadServices();
+      return;
+    }
+    const dc = e.target.closest("[data-delcat]");
+    if (dc) { removeCat(dc.dataset.delcat); return; }
     if (e.target.closest('[data-act="load-svcs"]')) { loadServices(); return; }
     const tk = e.target.closest("[data-tok]");
     if (tk) { insertTok(tk.dataset.tok); return; }
