@@ -17,6 +17,7 @@ import { showToast } from "./utils.js";
 import { can } from "./perms.js";
 import { deliveryStatus } from "./receive-po.js";
 import { settleRescan } from "./scanner-dedupe.js";
+import { receivedAtFrom } from "./scanner-rx-auto.js";
 
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 const pad2 = (n) => String(n).padStart(2, "0");
@@ -104,13 +105,8 @@ export function mountDocketResult(el, { photo, photoUrl, result, products, staff
     if (top && (top.numberMatch || (top.supplierMatch && sameSupplier.length === 1))) s.poId = top.po.id;
     const read = matchStaff(s.review.receivedByText, people);
     if (read) s.recvUid = read.id;
-    // The date written on the docket, only if it's sensible (not in the future, not months ago)
-    if (/^\d{4}-\d{2}-\d{2}$/.test(s.review.receivedDate || "")) {
-      const t = /^\d{2}:\d{2}$/.test(s.review.receivedTime || "") ? s.review.receivedTime : localDT(new Date()).slice(11);
-      const v = `${s.review.receivedDate}T${t}`;
-      const days = (Date.now() - new Date(v)) / 864e5;
-      if (days > -1 && days < 60) s.recvAt = v;
-    }
+    // The handwritten "Received" date, never the printed docket date. Not written: when it was scanned.
+    s.recvAt = localDT(receivedAtFrom(s.review, result));
     // A saved docket: what was chosen when it was scanned
     if (existing) {
       if (existing.poId && s.ranked.some((r) => r.po.id === existing.poId)) s.poId = existing.poId;
@@ -584,9 +580,12 @@ export function mountDocketResult(el, { photo, photoUrl, result, products, staff
     const plans = transfer ? transferPlans() : null;
     const sub = transfer ? "Stock moved from JT storage to the Shelf"
       : [supplier || "Supplier not read", r.docketNumber && `Docket ${r.docketNumber}`].filter(Boolean).join(" · ");
-    const facts = [["Supplier", r.supplier], ["Docket number", r.docketNumber], ["Dated", niceDate(r.docketDate)],
-      ["Their reference", r.poNumber], ["Signed by", r.receivedByText && `“${r.receivedByText}”`]]
-      .filter(([k, v]) => v || ["Supplier", "Docket number", "Dated"].includes(k));
+    // Both dates shown, so staff can see which one the received time came from
+    const recvWritten = r.receivedDate && (r.receivedDate !== r.docketDate || (result && result.receivedDateHandwritten === true))
+      ? niceDate(r.receivedDate) : "";
+    const facts = [["Supplier", r.supplier], ["Docket number", r.docketNumber], ["Printed date", niceDate(r.docketDate)],
+      ["Received (written)", recvWritten], ["Their reference", r.poNumber], ["Signed by", r.receivedByText && `“${r.receivedByText}”`]]
+      .filter(([k, v]) => v || ["Supplier", "Docket number", "Printed date", "Received (written)"].includes(k));
 
     let n = 0;
     const steps = [];

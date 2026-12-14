@@ -19,6 +19,24 @@ const addDays = (key, n) => {
   return new Date(Date.UTC(y, m - 1, d + n)).toISOString().slice(0, 10);
 };
 
+const pad2 = (n) => String(n).padStart(2, "0");
+const localKey = (d) => `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`;
+// When a delivery was received: the date written by hand on the docket ("Received 14/12/26"), never the printed
+// docket or invoice date (that's when the supplier sent it). The reader can return the printed date in both places,
+// so a received date the same as the printed one only counts when the reader says it was handwritten.
+// No handwritten date, or not a sensible one (in the future, or over 60 days ago): when it was scanned.
+export function receivedAtFrom(review, result = null, scannedAt = new Date()) {
+  const d = String((review && review.receivedDate) || "");
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(d)) return scannedAt;
+  const written = !!(result && result.receivedDateHandwritten === true);
+  if (!written && d === String((review && review.docketDate) || "")) return scannedAt;
+  const t = /^\d{2}:\d{2}$/.test((review && review.receivedTime) || "") ? review.receivedTime
+    : d === localKey(scannedAt) ? `${pad2(scannedAt.getHours())}:${pad2(scannedAt.getMinutes())}` : "12:00";
+  const at = new Date(`${d}T${t}`);
+  const days = (scannedAt - at) / 864e5;
+  return !isNaN(at) && days > -1 && days < 60 ? at : scannedAt;
+}
+
 // Who checks scans: looked up once per page load
 let reviewerP = null;
 export function scanReviewer() {
@@ -187,12 +205,7 @@ export async function autoDocket({ photo, result, products, staff, jobId = "" })
   const byName = who ? who.name : (staff && staff.name) || "";
   let id = done ? done.id : "";
   if (!id) {
-    let at = new Date();
-    if (/^\d{4}-\d{2}-\d{2}$/.test(review.receivedDate || "")) {
-      const d = new Date(`${review.receivedDate}T${/^\d{2}:\d{2}$/.test(review.receivedTime || "") ? review.receivedTime : "12:00"}`);
-      const days = (Date.now() - d) / 864e5;
-      if (!isNaN(d) && days > -1 && days < 60) at = d;
-    }
+    const at = receivedAtFrom(review, result);   // the handwritten "Received" date, never the printed one
     const byId = new Map(products.map((p) => [p.id, p]));
     const onPo = new Set(po ? (po.lines || []).map((l) => l.productId).filter(Boolean) : []);
     const lines = review.lines.map((l) => {

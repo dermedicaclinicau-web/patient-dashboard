@@ -76,6 +76,18 @@ function sameRx(a, b) {
   return small.every((p) => big.includes(p));   // a clearer copy can read more items, never different ones
 }
 
+// Products and quantities read on a docket: two copies of one docket agree on every product both read
+const qtyMap = (s) => {
+  const m = new Map();
+  (s.lines || []).forEach((l) => { if (!l.skip && l.productId) m.set(l.productId, (m.get(l.productId) || 0) + (Number(l.qty) || 0)); });
+  return m;
+};
+function sameQtys(a, b) {
+  const ma = qtyMap(a), mb = qtyMap(b);
+  if (!ma.size || !mb.size) return true;   // no products matched on one of them: the number decides
+  const common = [...ma.keys()].filter((k) => mb.has(k));
+  return common.length > 0 && common.every((k) => ma.get(k) === mb.get(k));
+}
 const dkLines = (s) => (s.lines || []).filter((l) => !l.skip && (l.productId || l.text))
   .map((l) => `${l.productId || normName(l.text)}:${Number(l.qty) || 0}`).sort().join("|");
 function sameDocket(a, b) {
@@ -83,7 +95,10 @@ function sameDocket(a, b) {
   if (x && y) {
     if (x !== y) return false;
     const sa = normName(a.supplierName).split(" ")[0], sb = normName(b.supplierName).split(" ")[0];
-    return !sa || !sb || sa === sb;
+    if (sa && sb && sa !== sb) return false;
+    const da = day(a.docketDate), db = day(b.docketDate);
+    if (da && db && da !== db) return false;
+    return sameQtys(a, b);   // e.g. two CX notes with the same customer number but 3 and 6 of each: two deliveries
   }
   if (x || y) return false;
   const la = dkLines(a);   // a form with no number: only a re-photograph of the very same form
