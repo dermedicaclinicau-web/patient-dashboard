@@ -99,6 +99,8 @@ const REFUNDS_V = 11;
 const RX_V = 12;
 // Raise this each time scan-inbox.js changes, so browsers don't keep using an old copy
 const SCANINBOX_V = 2;
+// Raise this each time staff-manager.js changes, so browsers don't keep using an old copy
+const STAFF_V = 2;
 let currentStaff = null;
 initFormPicker(els.content, { getStaff: () => currentStaff });
 initTopbar();
@@ -393,7 +395,7 @@ const PAGES = {
     (m, el, param) => m.mountPrescriptions(el, { param, staff: currentStaff })),
   inventory: lazyPage("./inventory.js", "Inventory", (m, el, param) => m.mountInventory(el, { param, staff: currentStaff })),
   reports: lazyPage("./reports.js", "Reporting", (m, el, param) => m.mountReports(el, { param, staff: currentStaff })),
-  staff: lazyPage("./staff-manager.js", "Staff", (m, el) => m.mountStaffManager(el, { staff: currentStaff })),
+  staff: lazyPage(`./staff-manager.js?v=${STAFF_V}`, "Staff", (m, el) => m.mountStaffManager(el, { staff: currentStaff })),
   recall: (el, param) => {
     const sub = String(param || "").split("/")[0];
     if (sub === "messages") return lazyPage("./recall-messages.js", "Texts & emails",

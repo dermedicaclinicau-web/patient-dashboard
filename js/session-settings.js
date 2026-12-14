@@ -1,7 +1,8 @@
 // session-settings.js — System configuration → Log-out times (Admins only, #/settings/session).
 // Saved in session_settings/main. idle-logout.js reads it on every open portal, so changes apply straight away.
 import { db, auth } from "./firebase-config.js";
-import { doc, getDoc, setDoc, collection, getDocs, serverTimestamp } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
+import { doc, getDoc, setDoc, updateDoc, deleteField, FieldPath, collection, getDocs, serverTimestamp }
+  from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
 import { escapeHtml as esc, showToast } from "./utils.js";
 
 const IDLE = [0, 5, 10, 15, 20, 30, 45, 60, 90, 120];   // must match firestore.rules
@@ -85,15 +86,33 @@ export async function mountSessionSettings(el, { staff } = {}) {
       if (h !== "") o.maxHours = Number(h);
       if (Object.keys(o).length) map[tr.dataset.ssP] = o;
     });
+    // Only the rows changed on this page are saved, so a change made in Staff → Edit in the meantime stays
+    const changed = [];
+    el.querySelectorAll("[data-ss-p]").forEach((tr) => {
+      const u = tr.dataset.ssP, now = map[u] || null, was = P[u] || {};
+      const same = (now ? now.idleMinutes ?? null : null) === (IDLE.includes(was.idleMinutes) ? was.idleMinutes : null)
+        && (now ? now.maxHours ?? null : null) === (HOURS.includes(was.maxHours) ? was.maxHours : null);
+      if (!same) changed.push([u, now]);
+    });
+    const base = {
+      idleMinutes: Number(el.querySelector("[data-ss-idle]").value),
+      maxHours: Number(el.querySelector("[data-ss-hours]").value),
+      updatedAt: serverTimestamp(),
+      updatedBy: auth.currentUser?.uid || "", updatedByName: String(staff?.name || ""),
+    };
     btn.disabled = true;
     btn.textContent = "Saving…";
     try {
-      await setDoc(doc(db, "session_settings", "main"), {
-        idleMinutes: Number(el.querySelector("[data-ss-idle]").value),
-        maxHours: Number(el.querySelector("[data-ss-hours]").value),
-        people: map, updatedAt: serverTimestamp(),
-        updatedBy: auth.currentUser?.uid || "", updatedByName: String(staff?.name || ""),
-      });
+      const ref = doc(db, "session_settings", "main");
+      if (!(await getDoc(ref)).exists()) {
+        await setDoc(ref, { ...base, people: map });
+      } else {
+        const args = [];
+        Object.entries(base).forEach(([k, v]) => args.push(k, v));
+        changed.forEach(([u, v]) => args.push(new FieldPath("people", u), v || deleteField()));
+        await updateDoc(ref, ...args);
+      }
+      changed.forEach(([u, v]) => { if (v) P[u] = v; else delete P[u]; });   // a second Save compares with what's saved now
       msg.textContent = "Saved just now.";
       showToast("Log-out times saved");
     } catch (err) {
