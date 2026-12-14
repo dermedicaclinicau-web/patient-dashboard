@@ -436,6 +436,7 @@ const PAGE_PERM = {
   "image-bank": "forms.build", "aftercare-bank": "forms.build", "specialist-bank": "menu.forms", "ssp-products": "ssp.config",
   tasks: "menu.tasks", prescriptions: "rx.write", inventory: "menu.inventory", reports: "menu.reports", staff: "admin", settings: "admin",
   scanner: "menu.scanner", paper: "paper.enter", seo: "menu.seo", prospects: "menu.prospects",
+  consult: "consult.record", refunds: "refunds.manage",
 };
 
 // Email flow builders who aren't Admins can open System configuration, but only its Email flows
@@ -443,6 +444,8 @@ const pageAllowed = (p, param = "") => {
   if (p === "recall") return can("recall.work") || can("recall.manage");
   if (p === "scan-inbox") return can("scans.view") || can("scans.file") || can("scans.book") || can("scans.all");
   if (p === "seo") return can("menu.seo") || can("social.plan") || can("social.approve");
+  // The Patient Photos shortcut: anyone who can see clinical records (editing still needs Build forms)
+  if (p === "image-bank" && String(param).split("/")[0] === "patient-photos") return can("forms.build") || can("clinical.view");
   if (p === "settings" && String(param).split("/")[0] === "recall") return can("recall.manage");
   if (p === "settings" && can("flows.build") && (!param || String(param).split("/")[0] === "flows")) return true;
   if (p === "settings" && can("sod.manage") && (!param || String(param).split("/")[0] === "sod")) return true;
@@ -484,7 +487,11 @@ function menuTab(page, navKey, param) {
 }
 
 function applyNav() {
-  els.navItems.forEach((a) => { a.hidden = !pageAllowed(a.dataset.page); });
+  els.navItems.forEach((a) => {
+    // A shortcut into part of a page (data-nav) is checked against that part
+    const param = a.dataset.nav === "patient-photos" ? "patient-photos" : "";
+    a.hidden = !pageAllowed(a.dataset.page, param);
+  });
 }
 
 function router() {
@@ -602,7 +609,7 @@ watchAuth((staff) => {
       refreshStartOfDayButton(staff);
       initChat(staff);   // picks up a change to Admin access
       // A refreshed login token (access changed): keep the current page unless it's no longer allowed
-      if (!pageAllowed(currentPage())) router();
+      if (!pageAllowed(currentPage(), currentParam())) router();
       return;
     }
     showView("dashboard");

@@ -25,6 +25,21 @@ const SOURCES = [
   ["recall", "Patients on Recall", "People due for their next treatment"],
   ["prospects", "Prospects", "People who've enquired, from the Prospect Dashboard"],
 ];
+// A follow-up to an email campaign (Make a list from this): who opened, didn't open, clicked…
+const LIST_KINDS = ["opened", "notOpened", "clicked", "notClicked", "link"];
+const cleanList = (l) => {
+  const x = l || {};
+  return { campaignId: String(x.campaignId || "").slice(0, 80), kind: LIST_KINDS.includes(x.kind) ? x.kind : "opened",
+    link: Math.max(0, Math.floor(Number(x.link) || 0)), name: String(x.name || "").slice(0, 120), label: String(x.label || "").slice(0, 80) };
+};
+export function smsListText(l) {
+  const n = `“${l.name || "an email campaign"}”`;
+  if (l.kind === "link") return `Clicked “${l.label || "a link"}” in ${n}`;
+  return ({ opened: `Opened ${n}`, notOpened: `Didn't open ${n}`, clicked: `Clicked a link in ${n}`,
+    notClicked: `Didn't click a link in ${n}` })[l.kind] || `From ${n}`;
+}
+// The sources this draft can use: a follow-up also keeps its email campaign as the first choice
+const srcOptions = (a) => (a.list.campaignId ? [["list", "From an email campaign", smsListText(a.list)], ...SOURCES] : SOURCES);
 const YEARS = [[0, "Any time"], [1, "In the last year"], [2, "In the last 2 years"], [3, "In the last 3 years"], [5, "In the last 5 years"]];
 const PROS_STAGES = [["new", "New enquiry"], ["contacted", "Contacted"], ["consult_booked", "Consultation booked"],
   ["consulted", "Consulted"], ["tx_booked", "Treatment booked"], ["treated", "Treated"], ["active", "Active patient"]];
@@ -55,21 +70,25 @@ const FILLS_BY = {
   patients: [FILL.first, FILL.last, FILL.next, FILL.phone],
   recall: [FILL.first, FILL.treatment, FILL.months, FILL.due, FILL.seen, FILL.phone],
   prospects: [FILL.first, FILL.interest, FILL.phone],
+  list: [FILL.first, FILL.last, FILL.next, FILL.phone],
 };
 const KNOWN_BY = {
   patients: ["first name", "full name", "last visit", "next appointment", "clinic phone"],
   recall: ["first name", "full name", "treatment", "main treatment", "months", "due date", "last visit", "last seen with", "clinic phone"],
   prospects: ["first name", "full name", "interest", "clinic phone"],
+  list: ["first name", "full name", "last visit", "next appointment", "clinic phone"],
 };
 const PLACEHOLDER = {
   patients: "Hi {First name}, it's Dermedica. It's been a while since we've seen you. Reply YES and we'll call you to book.",
   recall: "Hi {First name}, it's Dermedica. You're due for your {Treatment}. Reply YES and we'll call you to book.",
   prospects: "Hi {First name}, it's Dermedica following up on your enquiry about {Interest}. Reply YES and we'll give you a call.",
+  list: "Hi {First name}, it's Dermedica. Our specials finish soon. Reply YES and we'll call you to book.",
 };
 const REPLY_NOTE = {
   patients: "Replies show in the text conversation on their patient page, and whoever schedules the campaign is emailed.",
   recall: "Replies go onto their recall card for the recall team, and YES replies are flagged “Wants to book”.",
   prospects: "Replies go on the prospect's Timeline, they're flagged as waiting, and the person they're given to is emailed.",
+  list: "Replies show in the text conversation on their patient page, and whoever schedules the campaign is emailed.",
 };
 const ALWAYS = {
   patients: "Always left out: anyone on the do-not-contact list, with no mobile, or who replied STOP or opted out in Textmagic, " +
@@ -78,6 +97,8 @@ const ALWAYS = {
     "in Textmagic. People who share a mobile get one text between them, to whoever is most overdue.",
   prospects: "Always left out: Lost prospects, anyone on the do-not-contact list, with no mobile, or who replied STOP or opted out " +
     "in Textmagic. People who share a mobile get one text between them, to whoever enquired most recently.",
+  list: "Only patients the email campaign went to. Always left out: anyone on the do-not-contact list, with no mobile, or who replied " +
+    "STOP or opted out in Textmagic, and merged duplicates. People who share a mobile get one text between them.",
 };
 // Why people weren't included, in the order Apps Script checks them
 const OUT = [["hold", "on hold"], ["dnc", "on the do-not-contact list"], ["noMobile", "no mobile"], ["optedOut", "opted out of texts"],
@@ -155,7 +176,10 @@ const sampleVals = (phone) => ({
 /* ---------- The campaign ---------- */
 export function cleanAud(a) {
   a = a || {};
-  const source = SOURCES.some(([k]) => k === a.source) ? a.source : "recall";   // drafts made before sources were added
+  const list = cleanList(a.list);
+  // A follow-up to an email campaign, or one of the usual sources (drafts made before sources were added: Recall)
+  const source = a.source === "list" ? (list.campaignId ? "list" : "patients")
+    : SOURCES.some(([k]) => k === a.source) ? a.source : "recall";
   const d = a.due || {};
   const q = a.quiet || {};
   const pt = a.patients || {};
@@ -164,6 +188,7 @@ export function cleanAud(a) {
   const years = Number(pt.years);
   return {
     source,
+    list,
     cats: [...new Set((Array.isArray(a.cats) ? a.cats : []).map(String))].slice(0, 20),
     // Several can be ticked; none ticked = any. Older drafts kept one of each.
     dues: [...new Set(Array.isArray(a.dues) ? a.dues.map(String) : d.mode && d.mode !== "any" ? [String(d.mode)] : [])]
@@ -246,6 +271,13 @@ async function saveSms(c, staff) {
 
 export function smsAudText(a) {
   const quiet = a.quiet.on ? `not texted in ${a.quiet.n} ${a.quiet.n === 1 ? a.quiet.unit.replace(/s$/, "") : a.quiet.unit}` : "";
+  if (a.source === "list") {
+    const bits = [smsListText(a.list)];
+    if (a.patients.rules.rules.length) bits.push(describeGroup(a.patients.rules));
+    if (a.skipAppt) bits.push("no appointment booked");
+    if (quiet) bits.push(quiet);
+    return `Email follow-up · ${bits.join(" · ")}`;
+  }
   if (a.source === "patients") {
     const y = a.patients.years;
     const bits = [y ? `visited in the last ${y === 1 ? "year" : `${y} years`}` : "everyone"];
@@ -324,12 +356,13 @@ export function mountSmsDraft(page, c, staff) {
 
     <section class="tb-card mc-step">
       ${stepHead("to", "To")}
-      <div class="mc-opts sc-srcs">${SOURCES.map(([k, l, h]) => `<label class="mc-opt">
+      <div class="mc-opts sc-srcs">${srcOptions(a0).map(([k, l, h]) => `<label class="mc-opt">
         <input type="radio" name="sc-src" value="${k}"${a0.source === k ? " checked" : ""} />
         <span><strong>${esc(l)}</strong><small>${esc(h)}</small></span></label>`).join("")}</div>
 
-      <div class="sc-panel" data-src="patients"${a0.source === "patients" ? "" : " hidden"}>
-        <label class="sc-f"><span class="sc-f-l">Last visit</span>
+      <div class="sc-panel" data-src="patients"${["patients", "list"].includes(a0.source) ? "" : " hidden"}>
+        <p class="fe-note" data-role="pt-list" hidden></p>
+        <label class="sc-f" data-role="pt-years"><span class="sc-f-l">Last visit</span>
           <select class="fb-select" data-a="patients.years" aria-label="Last visit">${opt(YEARS, a0.patients.years)}</select></label>
         <div class="sc-f"><span class="sc-f-l">Only patients who match these filters (optional)</span>
           <div class="mc-rules" data-role="rules"><p class="muted">Loading…</p></div></div>
@@ -424,7 +457,16 @@ export function mountSmsDraft(page, c, staff) {
   /* ---------- Who it goes to ---------- */
   function drawSource() {
     const s = src();
-    root.querySelectorAll(".sc-panel").forEach((p) => { p.hidden = p.dataset.src !== s; });
+    // A follow-up uses the Patients panel without "Last visit": its people come from the email campaign
+    const panel = s === "list" ? "patients" : s;
+    root.querySelectorAll(".sc-panel").forEach((p) => { p.hidden = p.dataset.src !== panel; });
+    $("pt-years").hidden = s === "list";
+    const ln = $("pt-list");
+    ln.hidden = s !== "list";
+    if (s === "list") {
+      ln.innerHTML = `<strong>${esc(smsListText(c.audience.list))}</strong>. Worked out again when it starts sending, ` +
+        "from that email campaign's latest results.";
+    }
     $("pt-appt").checked = c.audience.skipAppt;
     $("fills").innerHTML = `<small class="muted">Insert:</small>${FILLS_BY[s].map(([t, h]) =>
       `<button type="button" class="ch-chip" data-fill="${esc(t)}" title="${esc(h)}">${esc(t)}</button>`).join("")}`;
@@ -528,7 +570,8 @@ export function mountSmsDraft(page, c, staff) {
   loadProductNames().catch(() => []).then((names) => {
     if (!root.isConnected) return;
     mountRuleBuilder($("rules"), c.audience.patients.rules, {
-      names, only: RULE_FIELDS, empty: "No filters: everyone who visited in that time.",
+      names, only: RULE_FIELDS,
+      empty: src() === "list" ? "No filters: everyone on the list." : "No filters: everyone who visited in that time.",
       onChange: () => audChanged(false),
     });
   });
@@ -546,7 +589,7 @@ export function mountSmsDraft(page, c, staff) {
       const s = lastCount.stats || {};
       const rest = outText(s, leftOutOf());
       const parts = textParts();
-      const what = { patients: "patients match", recall: "on Recall match", prospects: "prospects match" }[src()];
+      const what = { patients: "patients match", recall: "on Recall match", prospects: "prospects match", list: "on the list" }[src()];
       out.innerHTML = `<strong>${n0(s.matched)} ${what}</strong>${rest ? ` · ${esc(rest)}` : ""} →
         <strong class="sc-will">${n0(sendCount())} will get it</strong>
         <button type="button" class="lh-btn is-quiet" data-act="who">${showWho ? "Hide the list" : "See who"}</button>
@@ -604,7 +647,8 @@ export function mountSmsDraft(page, c, staff) {
   function audProblem() {
     const a = c.audience;
     if (a.source === "recall" && a.dues.includes("dates") && !a.due.from && !a.due.to) return "Choose the due dates.";
-    if (a.source === "patients") { const p = groupProblem(a.patients.rules, false); if (p) return p; }
+    if (a.source === "list" && !a.list.campaignId) return "This follow-up has lost its email campaign. Make it again from that campaign.";
+    if (a.source === "patients" || a.source === "list") { const p = groupProblem(a.patients.rules, false); if (p) return p; }
     if (a.source === "prospects" && !a.prospects.stages.length) return "Choose at least one stage.";
     return "";
   }
@@ -619,6 +663,11 @@ export function mountSmsDraft(page, c, staff) {
     try {
       const res = await callApi({ action: "marketing", op: "smsCount", audience: cleanAud(c.audience) });
       if (res.problem) { out.innerHTML = `<span class="du-warn">${esc(res.problem)}</span>`; return; }
+      // An older Apps Script would count other people: a follow-up only counts once the server says it read the list
+      if (src() === "list" && res.source !== "list") {
+        out.innerHTML = '<span class="du-warn">The server hasn\'t been updated for SMS follow-ups yet. In Apps Script, deploy a new version.</span>';
+        return;
+      }
       if (res.source && res.source !== src()) return;   // the source was changed while it counted
       lastCount = res;
       if (res.sample) sample = res.sample;
@@ -681,6 +730,8 @@ export function mountSmsDraft(page, c, staff) {
     if (opts && !opts.canSend) out.push('You can\'t send texts. Ask an admin to tick "Text patients from their page" for you in Staff.');
     const bad = audProblem();
     if (bad) out.push(`To: ${bad.replace(/\.$/, "")}.`);
+    // A follow-up is only sent once a count shows the server read the email campaign's list
+    else if (src() === "list" && !(lastCount && lastCount.source === "list")) out.push("To: press Count patients to check the list before it's sent.");
     if (t.length < 10) out.push("Message: write the message.");
     else if (!/dermedica/i.test(t)) out.push("Message: say it's from Dermedica. Every marketing text has to say who sent it.");
     const tags = unknownTags(t, src());
@@ -716,6 +767,7 @@ export function mountSmsDraft(page, c, staff) {
     if (!(await save())) { showToast("The latest changes couldn't be saved. Try again."); return; }
     const howMany = lastCount ? `about ${n0(sendCount())} people${lastCount.partial ? " or more" : ""}` : "everyone who matches when it's time";
     const replies = { patients: "Replies show on their patient page and you're emailed.", recall: "Replies go to the recall team.",
+      list: "Replies show on their patient page and you're emailed.",
       prospects: "Replies go on the prospect's Timeline and the team is emailed." }[src()];
     const ok = await confirmDialog({
       title: later() ? `Schedule "${c.name}"?` : `Send "${c.name}" now?`,
@@ -1001,6 +1053,7 @@ const BOOKED_HELP = {
   recall: "Booked counts bookings within 60 days, from the appointment book or booked by phone in Recall.",
   patients: "Booked counts a new appointment within 60 days of the text.",
   prospects: "Booked counts prospects moved to a booked stage within 60 days of the text.",
+  list: "Booked counts a new appointment within 60 days of the text.",
 };
 
 const statBox = (label, val, help = "") => `<div class="mc-stat"><small>${esc(label)}</small><strong>${val}</strong>${help ? `<em>${esc(help)}</em>` : ""}</div>`;

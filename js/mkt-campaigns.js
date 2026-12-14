@@ -998,7 +998,7 @@ function reportHtml(c) {
           <td class="mk-act"><button type="button" class="lh-btn" data-mklist="link" data-link="${i}">Make a list</button></td>
         </tr>`).join("")}</tbody></table></div>` : ""}
     ${c.track ? `<h4 class="mc-h">Make a list from this</h4>
-      <p class="fe-note">Starts a new campaign for these patients. Its list is worked out when it sends, so anyone who opens or clicks before then is included.</p>
+      <p class="fe-note">Starts a new email or SMS campaign for these patients. Its list is worked out when it sends, so anyone who opens or clicks before then is included.</p>
       <div class="mc-acts">${lists.map(([k, l]) => `<button type="button" class="lh-btn" data-mklist="${k}">${esc(l)}</button>`).join("")}</div>` : ""}`;
 }
 /* ---------- Who opened, clicked… (read when asked, from the campaign's results) ---------- */
@@ -1075,6 +1075,41 @@ function whoCsv(c, rows) {
   a.download = `${c.name.replace(/[\\/:*?"<>|]+/g, "-")} - results.csv`;
   a.click();
   setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+}
+
+/* ---------- Make a list from this: follow up by email or SMS ---------- */
+// Roughly who's on each list now (Apps Script works it out again when the follow-up sends)
+const FOLLOW_TEST = {
+  opened: (x) => !!x.open, notOpened: (x) => !x.open && !x.failed,
+  clicked: (x) => x.clicks.length > 0, notClicked: (x) => !x.clicks.length && !x.failed,
+};
+// → "email", "sms", or "" if cancelled
+function chooseFollowUp(list, rows) {
+  const test = list.kind === "link" ? (x) => x.clicks.includes(list.link) : FOLLOW_TEST[list.kind];
+  const n = Array.isArray(rows) && test ? rows.filter(test).length : null;
+  return new Promise((resolve) => {
+    let pick = "";
+    const dlg = openDialog(`
+      <form class="lh-form" novalidate>
+        <div class="lh-dialog-head"><h3>Follow up</h3>
+          <p><strong>${esc(listText(list))}</strong>${n === null ? "" : ` · about ${n0(n)} patient${n === 1 ? "" : "s"} so far`}.
+            The list is worked out again when it sends, from the latest results.</p></div>
+        <div class="mc-opts">
+          <label class="mc-opt"><input type="radio" name="ch" value="email" checked />
+            <span><strong>Email</strong><small>${list.kind === "notOpened" ? "The same email again, or choose another" : "Choose an email from Email templates"}</small></span></label>
+          <label class="mc-opt"><input type="radio" name="ch" value="sms" />
+            <span><strong>SMS</strong><small>A text through Textmagic, to those with a mobile who haven't opted out of texts</small></span></label>
+        </div>
+        <div class="lh-actions">
+          <button type="button" class="lh-btn is-quiet" data-act="cancel">Cancel</button>
+          <button type="submit" class="lh-btn is-primary">Make the campaign</button>
+        </div>
+      </form>`);
+    const form = dlg.querySelector("form");
+    dlg.querySelector('[data-act="cancel"]').addEventListener("click", () => dlg.close());
+    form.addEventListener("submit", (e) => { e.preventDefault(); pick = form.elements.ch.value; dlg.close(); });
+    dlg.addEventListener("close", () => resolve(pick));
+  });
 }
 
 function mountView(page, c0, staff) {
@@ -1215,20 +1250,26 @@ function mountView(page, c0, staff) {
     } catch (err) { showToast(errText(err, "Couldn't do that. Try again.")); }
   };
 
+  // "Make a list from this": a follow-up for the same people, by email or by SMS
   async function makeList(btn) {
     const kind = btn.dataset.mklist;
     const link = Number(btn.dataset.link) || 0;
     const label = kind === "link" ? ((c.links[link] || {}).text || "a link") : "";
+    const list = { campaignId: c.id, kind, link, name: c.name, label };
+    const channel = await chooseFollowUp(list, who.rows);
+    if (!channel) return;
+    const name = `${c.name}: ${kind === "link" ? `clicked ${label}` : LIST_SHORT[kind]}${channel === "sms" ? " (SMS)" : ""}`.slice(0, 120);
     const resend = kind === "notOpened"; // usually the same email again
     btn.disabled = true;
     try {
-      const nid = await createCampaign({
-        name: `${c.name}: ${kind === "link" ? `clicked ${label}` : LIST_SHORT[kind]}`.slice(0, 120),
-        templateId: resend ? c.templateId : "", templateName: resend ? c.templateName : "", subject: resend ? c.subject : "",
-        fromName: c.fromName, replyTo: c.replyTo, dailyCap: c.dailyCap, track: true,
-        audience: { mode: "list", rules: blankGroup(), list: { campaignId: c.id, kind, link, name: c.name, label } },
-      }, staff);
-      showToast("New campaign made from the list");
+      const nid = channel === "sms"
+        ? await createSmsCampaign({ name, audience: { source: "list", list } }, staff)
+        : await createCampaign({
+          name, templateId: resend ? c.templateId : "", templateName: resend ? c.templateName : "", subject: resend ? c.subject : "",
+          fromName: c.fromName, replyTo: c.replyTo, dailyCap: c.dailyCap, track: true,
+          audience: { mode: "list", rules: blankGroup(), list },
+        }, staff);
+      showToast(channel === "sms" ? "New SMS campaign made from the list" : "New campaign made from the list");
       location.hash = `${LIST_HREF}/${encodeURIComponent(nid)}`;
     } catch (err) {
       showToast(errText(err, "Couldn't make the list."));
