@@ -18276,3 +18276,13 @@ a.ws-pop-o { text-decoration: none; }
   body.ccc-open .ch-bubble,
   body.ccc-open .ch-pop { display: none !important; }
 }
+
+/* Update plan from notes (soap-panel.js) */
+.pfn-dlg { width: min(640px, calc(100vw - 32px)); }
+.pfn-dlg .pfn-list { list-style: none; margin: 0 0 12px; padding: 0; display: grid; gap: 10px; max-height: 55vh; overflow: auto; }
+.pfn-dlg .pfn-list li { display: grid; gap: 8px; padding: 10px 12px; border: 1px solid #e5e7eb; border-radius: 12px; }
+.pfn-dlg .pfn-row { display: flex; gap: 10px; align-items: flex-start; cursor: pointer; }
+.pfn-dlg .pfn-row input { margin-top: 3px; }
+.pfn-dlg .pfn-row small { display: block; color: #475569; }
+.pfn-dlg .pfn-row q { display: block; margin-top: 4px; font-size: 13px; font-style: italic; color: #64748b; }
+.pfn-dlg select { width: 100%; }

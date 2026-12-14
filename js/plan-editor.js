@@ -88,6 +88,7 @@ const I = {
   calendar: svg('<rect x="3" y="4" width="18" height="18" rx="2"/><line x1="16" y1="2" x2="16" y2="6"/><line x1="8" y1="2" x2="8" y2="6"/><line x1="3" y1="10" x2="21" y2="10"/>'),
   refresh: svg('<polyline points="23 4 23 10 17 10"/><polyline points="1 20 1 14 7 14"/><path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"/>'),
   filePlus: svg('<path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="12" y1="18" x2="12" y2="12"/><line x1="9" y1="15" x2="15" y2="15"/>'),
+  spark: svg('<path d="M12 3l1.9 5.8L20 10l-6.1 1.2L12 17l-1.9-5.8L4 10l6.1-1.2z"/>'),
 };
 
 const str = (v) => String(v == null ? "" : v).trim();
@@ -503,6 +504,50 @@ export function applyStartMonth(plan, ci, si) {
   return had ? `${label} is back where the conversation had it in the suggested timeline.` : "";
 }
 
+/* ===================== Adding a treatment (Update plan from notes) ===================== */
+// s = { category, treatment, area, frequency, quote, comment }. It goes into the concern with that category,
+// or a new concern when there isn't one. → { ci, si } added · { dup: true } already there · null: no room (6 concerns)
+export function addTreatment(plan, s) {
+  const name = str(s && s.treatment).replace(/\s*\n+\s*/g, " ").slice(0, 150);
+  if (!plan || !name) return null;
+  const area = str(s.area).replace(/\s*\n+\s*/g, " ").slice(0, 200);
+  const cat = canonicalCategory(s.category) || str(s.category);
+  let ci = cat ? plan.concerns.findIndex((c) => catKey(c.concern_category) === catKey(cat)) : -1;
+  if (ci >= 0) {
+    const c = plan.concerns[ci];
+    const eff = rowAreas(c).map((a) => a || str(c.area));
+    const dup = treatmentLines(c).some((t, k) => lineCore(t).toLowerCase() === lineCore(name).toLowerCase()
+      && (!area || !eff[k] || sameArea(eff[k], area)));
+    if (dup) return { ci, dup: true };
+  } else {
+    if (plan.concerns.length >= 6) return null;
+    const used = new Set(plan.concerns.map((c) => c.key).filter(Boolean));
+    plan.concerns.push({
+      key: "abcdef".split("").find((l) => !used.has(l)) || "",
+      description: "", concern_category: cat, area, treatment: "", frequency_interval: "", quote: "", comments: "",
+      pattern: "unknown", sessions: 0, interval_weeks: 0, interval_unit: "",
+    });
+    ci = plan.concerns.length - 1;
+  }
+  if (plan.intent !== "new_plan") plan.intent = "new_plan";   // the same as + Add concern
+  const c = plan.concerns[ci];
+  const si = treatmentLines(c).length;
+  setRowValue(c, "row_treatment", si, name);
+  if (area) setRowValue(c, "row_area", si, area);
+  // A frequency the schedule can read becomes the schedule; anything else is kept as the comment
+  const f = str(s.frequency);
+  const p = f ? parseFreq(f) : null;
+  const note = [p ? "" : f, str(s.comment)].filter(Boolean).join(" · ").slice(0, 200);
+  if (p || note) {
+    setSchedule(c, si, {
+      ...(p ? { pattern: p.pattern, sessions: p.sessions, interval_weeks: p.intervalWeeks, interval_unit: p.intervalUnit } : { pattern: "unknown" }),
+      note,
+    });
+  }
+  if (str(s.quote)) setRowValue(c, "row_quote", si, str(s.quote));
+  return { ci, si };
+}
+
 /* ===================== Structured sidecar (same encoding as the recorder) ===================== */
 
 const SIDECAR_RE = /<!--STRUCTURED_SIDECAR:([^-]+)-->/;
@@ -836,6 +881,7 @@ export function planCardHtml(plan, priorCats) {
       ${body}
       ${reviewing ? "" : timelineHtml(plan.timeline)}
       <div class="pe-actions">
+        <button type="button" class="pe-btn" data-sp="plan-from-notes" title="Find treatments in the clinical notes that aren't in this plan">${I.spark}Update plan from notes</button>
         <button type="button" class="pe-btn" data-sp="email-from-plan">${I.refresh}Update email from plan</button>
         <button type="button" class="pe-btn solid" data-sp="to-master">${I.filePlus}Add to master plan</button>
       </div>
