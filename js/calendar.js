@@ -18,7 +18,7 @@ import { openApptEdit, changeClass, changeTagsHtml } from "./appt-edit.js";
 import { photosOnDate, canSeePhotos } from "./patient-photos-api.js";
 import { openPhotoSet } from "./patient-photos.js";
 import { categorize, CATEGORIES } from "./records.js";
-
+import { attachCalendarDrag } from "./calendar-drag.js";
 // Column order, left to right. Each entry matches any staff name that CONTAINS it as whole words
 // (capitals, dots and spaces don't matter): "Teh" matches "Dr Joanna Teh" and "Dr. Teh".
 // Staff not listed come next, A–Z. "Unassigned" is always last.
@@ -561,7 +561,15 @@ export function mountCalendar(container, param) {
     });
     board.addEventListener("mouseleave", hideGhost);
   }
-
+  // Drag a booking to move it, or its bottom edge to change how long it is
+  attachCalendarDrag(board, {
+    getGrid: () => grid,
+    getDay: () => dateKey,
+    getRows: () => shown,
+    canMove: () => can("calendar.book"),
+    rerender: () => { const d = cache.get(dateKey); if (d) renderBoard(d, "keep"); },
+    reload: () => { bookingChanged(dateKey); load(true); },
+  });
   load();
 }
 
@@ -737,7 +745,7 @@ function gridHtml(names, byStaff, g, showCx) {
     const blocks = groupBlocks(list);
     layoutLanes(blocks, minVis);
     const add = book && !/^unassigned$/i.test(name);
-    return `<div class="gx-col"${add ? ` data-staff="${escapeHtml(name)}"` : ""}>${blocks.map((b) => blockHtml(b, g)).join("")}</div>`;
+    return `<div class="gx-col" data-col="${escapeHtml(name)}"${add ? ` data-staff="${escapeHtml(name)}"` : ""}>${blocks.map((b) => blockHtml(b, g)).join("")}</div>`;
   }).join("");
 
   return `<div class="gx" style="--cols:${names.length};--hr:${g.hr}px;--gh:${body.toFixed(1)}px">
@@ -767,8 +775,13 @@ function statusOf(rows) {
 
 function nameHtml(a) {
   const name = escapeHtml(a.patientName || "Unknown patient");
-  return a.patientId ? `<a class="gx-name" ${patientHref(a.patientId)}>${name}</a>` : `<span class="gx-name">${name}</span>`;
+  return a.patientId
+    ? `<a class="gx-name" ${patientHref(a.patientId)} draggable="false">${name}</a>`
+    : `<span class="gx-name">${name}</span>`;
 }
+
+// The bar along the bottom edge: drag it to change how long the booking is
+const RESIZE = '<i class="gx-rs" data-rs aria-hidden="true"></i>';
 
 function blockHtml(b, g) {
   const rows = b.rows;
@@ -776,9 +789,10 @@ function blockHtml(b, g) {
   if (a.manual) return manualBlock(b, g);
 
   const st = statusOf(rows);
+  const drag = can("calendar.book") && !st.off && !st.done;   // cancelled and completed bookings stay put
   const tiny = ((b.e - b.s) / 60) * g.hr < 34;
-  const cls = ["gx-appt", `gxc-${catOf(rows)}`, st.off && "is-cancelled", st.pencil && "is-pencil", st.done && "is-done", tiny && "is-tiny"]
-    .filter(Boolean).join(" ");
+  const cls = ["gx-appt", `gxc-${catOf(rows)}`, st.off && "is-cancelled", st.pencil && "is-pencil", st.done && "is-done",
+    tiny && "is-tiny", drag && "can-drag"].filter(Boolean).join(" ");
   const last = rows[rows.length - 1];
   const when = rows.length > 1 ? `${a.time || ""} – ${endTime(last)}` : (a.time || "");
   const svc = rows.map((r) => (r.services || []).join(", ") || "Appointment").join(" + ");
@@ -793,7 +807,7 @@ function blockHtml(b, g) {
     .filter(Boolean).join(" · ")).join("\n");
 
   return `<div class="${cls}${changeClass(rows)}" data-i="${a._i}" data-rows="${rows.map((r) => r._i).join(",")}"
-    style="${posStyle(b, g)}" title="${escapeHtml(title)}">
+    data-s="${b.s}" data-e="${b.e}" style="${posStyle(b, g)}" title="${escapeHtml(title)}">
     <div class="gx-l1"><span class="gx-t">${escapeHtml(when)}</span>${nameHtml(a)}</div>
     <div class="gx-svc">${escapeHtml(svc)}</div>
     ${res ? `<div class="gx-res">${escapeHtml(res)}</div>` : ""}
@@ -801,17 +815,20 @@ function blockHtml(b, g) {
     <span class="appt-badges"></span>
     ${extras ? `<div class="gx-extras">${extras}</div>` : ""}
     ${editBtnHtml(rows)}
+    ${drag ? RESIZE : ""}
   </div>`;
 }
 
 // A booking added in the portal: dashed, tagged, with Edit and Remove
 function manualBlock(b, g) {
   const a = b.rows[0];
+  const drag = can("calendar.book");
   const tiny = ((b.e - b.s) / 60) * g.hr < 34;
   const svc = (a.services || []).join(", ");
   const id = escapeHtml(a.manualId);
-  const cls = ["gx-appt", "is-manual", `gxc-${catOf([a])}`, a.notInTimely && "is-missing", tiny && "is-tiny"].filter(Boolean).join(" ");
-  return `<div class="${cls}" data-i="${a._i}" style="${posStyle(b, g)}"
+  const cls = ["gx-appt", "is-manual", `gxc-${catOf([a])}`, a.notInTimely && "is-missing", tiny && "is-tiny", drag && "can-drag"]
+    .filter(Boolean).join(" ");
+  return `<div class="${cls}" data-i="${a._i}" data-s="${b.s}" data-e="${b.e}" style="${posStyle(b, g)}"
     title="${escapeHtml([a.timeRange || a.time, svc, a.note].filter(Boolean).join(" · "))}">
     <div class="gx-l1"><span class="gx-t">${escapeHtml(a.time || "")}</span>${nameHtml(a)}</div>
     ${svc ? `<div class="gx-svc">${escapeHtml(svc)}</div>` : ""}
@@ -819,9 +836,10 @@ function manualBlock(b, g) {
     <span class="appt-badges"></span>
     <div class="gx-extras"><span class="gx-pill is-portal">${a.notInTimely ? "Not in Timely yet" : "Added in portal"}${
       a.createdBy ? ` · ${escapeHtml(a.createdBy)}` : ""}</span></div>
-    ${can("calendar.book") ? `<div class="gx-macts">
+    ${drag ? `<div class="gx-macts">
       <button type="button" data-action="mappt-edit" data-id="${id}">Edit</button>
       <button type="button" data-action="mappt-remove" data-id="${id}">Remove</button></div>` : ""}
+    ${drag ? RESIZE : ""}
   </div>`;
 }
 

@@ -34,6 +34,7 @@ export function openApptEdit({ dateKey, rows, columns = [], onSaved } = {}) {
   const nowStaff = String(list[0].staff || origStaff);
   const curCancel = pc && !pc.conflict ? pc.cancel || "" : "";
   const curNote = pc ? pc.note || "" : "";
+  const hasLens = !!(pc && !pc.conflict && pc.lens && Object.keys(pc.lens).length);
   const name = list[0].patientName || "this patient";
   const staffOpts = [...new Set([...columns, origStaff, nowStaff].map((s) => String(s || "").trim()).filter(Boolean))];
   const radio = (value, label) => `<label class="fe-seg-btn"><input type="radio" name="status" value="${value}"${
@@ -130,7 +131,7 @@ export function openApptEdit({ dateKey, rows, columns = [], onSaved } = {}) {
     const note = form.elements.note.value.trim();
     if (toMin === null) { err.textContent = "Choose the start time."; return; }
     // Back to exactly what the Day Sheet says: nothing to keep
-    if (toMin === fromMins[0] && toStaff === origStaff && !cancel && !note) {
+    if (toMin === fromMins[0] && toStaff === origStaff && !cancel && !note && !hasLens) {
       if (changeId) undo(saveBtn); else dlg.close();
       return;
     }
@@ -166,6 +167,7 @@ export function changeTagsHtml(rows) {
   const tags = [
     c.cancel && `<span class="ae-tag is-bad">${c.cancel === "no-show" ? "No-show" : "Cancelled"} in portal</span>`,
     moved.length && `<span class="ae-tag" title="${escapeHtml(`Changed in the portal${who}`)}">Moved from ${escapeHtml(moved.join(" · "))}</span>`,
+    c.lens && Object.keys(c.lens).length && `<span class="ae-tag" title="${escapeHtml(`Length changed in the portal${who}`)}">Length changed</span>`,
     c.pending && '<span class="ae-tag is-warn" title="The Day Sheet was uploaded after this change and still has the old booking">Not changed in Timely yet</span>',
   ].filter(Boolean).join("");
   return (tags ? `<div class="ae-tags">${tags}</div>` : "") + (c.note ? `<span class="appt-note">${escapeHtml(c.note)}</span>` : "");

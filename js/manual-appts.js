@@ -104,6 +104,15 @@ export async function saveApptChange(input, id = "") {
     updatedAt: serverTimestamp(), updatedBy: me.name, updatedByUid: me.uid,
   };
   if (!data.staff || !data.patientName) throw new Error("This booking couldn't be read.");
+  // A new length for any of the bookings: { "<original start minute>": minutes }. Left alone when not given.
+  if (input.lens && typeof input.lens === "object") {
+    const lens = {};
+    Object.entries(input.lens).forEach(([k, v]) => {
+      const key = Number(k), len = Math.round(Number(v));
+      if (fromMins.includes(key) && len >= 5 && len <= 480) lens[String(key)] = len;
+    });
+    data.lens = lens;
+  }
   if (id) { await updateDoc(doc(db, COL, id), data); return id; }
   const ref = await addDoc(collection(db, COL), { ...data, createdAt: serverTimestamp(), createdBy: me.name, createdByUid: me.uid });
   return ref.id;
@@ -143,6 +152,7 @@ function applyChanges(rows, changes, upAt) {
     const meta = {
       id: ch.id, fromTime: ch.fromTime || "", toTime: ch.toTime || "", fromStaff: ch.staff || "", toStaff: ch.toStaff || ch.staff || "",
       fromMins: mins, cancel: ch.cancel || "", note: ch.note || "", by: ch.updatedBy || ch.createdBy || "",
+      lens: ch.lens && typeof ch.lens === "object" ? ch.lens : {},
     };
 
     // Still where it was: show it moved
@@ -152,7 +162,8 @@ function applyChanges(rows, changes, upAt) {
       hits.forEach((r) => {
         const orig = { staff: r.staff, sortMinutes: r.sortMinutes, time: r.time, timeRange: r.timeRange, status: r.status };
         const needsTimely = by !== 0 || !sameStaff(meta.fromStaff, meta.toStaff)
-          || (!!meta.cancel && !CANCELLED.test(String(orig.status || "")));
+          || (!!meta.cancel && !CANCELLED.test(String(orig.status || "")))
+          || Object.keys(meta.lens).length > 0;
         r.orig = orig;
         if (by) {
           r.sortMinutes = Number(r.sortMinutes) + by;
@@ -161,6 +172,8 @@ function applyChanges(rows, changes, upAt) {
         }
         r.staff = meta.toStaff || r.staff;
         if (meta.cancel) r.status = meta.cancel === "no-show" ? "No show" : "Cancelled";
+        const len = Number(meta.lens[String(Number(orig.sortMinutes))]);
+        if (len > 0) r.timeRange = `${minToClock(Number(r.sortMinutes))} - ${minToClock(Math.min(1439, Number(r.sortMinutes) + len))}`;
         // A Day Sheet uploaded since the change, still with the old booking
         r.portalChange = { ...meta, pending: needsTimely && !!upAt && !!seen && upAt > seen + 60000 };
       });
