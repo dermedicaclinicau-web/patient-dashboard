@@ -390,9 +390,9 @@ export async function mountRecallSettings(container, { staff = null } = {}) {
 
         <section class="tb-card">
           <h4 class="mc-h">Spend tiers</h4>
-          <p class="fe-note">Each patient's spend is added up from the Day Sheet price of every appointment they came to in the
-            last 12 months, leaving out cancellations, no-shows and future bookings, then everyone is ranked. It's the listed price,
-            so discounts, products and packages aren't exact. The tiers update with the daily check.</p>
+          <p class="fe-note">${esc(spendStatus && spendStatus.source === "invoices"
+            ? "Each patient's spend is what they paid on invoices (inc GST) in the last 12 months, including products and packages. Everyone is then ranked. The tiers update with the daily check."
+            : "Each patient's spend is added up from the Day Sheet price of every appointment they came to in the last 12 months, leaving out cancellations and no-shows. Everyone is then ranked. Load the invoice history in Daily uploads to use what they actually paid.")}</p>
           <div class="rs-opts">
             <label class="rs-opt"><span>Platinum: the top</span>
               <select class="fb-select" data-role="spPlat">${opts([5, 10, 15, 20], set.spend.platinum, (n) => `${n}%`)}</select></label>

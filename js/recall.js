@@ -415,7 +415,8 @@ export function mountRecall(container, { staff = null } = {}) {
     const name = TIERS[c.spendTier] || "";
     if (showMoney) {
       return `${name}: ${money(c.spend12)} in the last 12 months · ${money(c.spendAll)} all time · ` +
-        `${plural(c.spendVisits12, "visit")} in 12 months. From Day Sheet prices.`;
+        `${plural(c.spendVisits12, "visit")} in 12 months. ${spendInfo && spendInfo.source === "invoices"
+          ? "From invoices (what they paid, inc GST)." : "From Day Sheet prices."}`;
     }
     const from = spendInfo && spendInfo.from && spendInfo.from[c.spendTier];
     return `${name}: one of the clinic's top patients by spend in the last 12 months${from ? ` (${money(from)} or more)` : ""}.`;
