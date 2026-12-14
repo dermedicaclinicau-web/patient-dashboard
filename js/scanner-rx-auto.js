@@ -5,10 +5,11 @@
 // The scan is saved first and the task after it, so a failed save that's tried again never makes a second task.
 import { db, auth } from "./firebase-config.js";
 import { doc, getDoc, setDoc, collection, serverTimestamp } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
-import { reviewRx, findRxPatient, rxScanExists, saveRxScan, staffList,
-  startReview, reviewBilling, findBooking, earlierScans, saveBillingScan,
+import { reviewRx, findRxPatient, saveRxScan, staffList, getScan,
+  startReview, reviewBilling, findBooking, saveBillingScan,
   reviewDocket, rankPos, listOpenPos, matchStaff, saveDocketScan, markDocketTransferred, findDocketByJob,
   claimDocketMove, releaseDocketMove } from "./scanner-api.js";
+import { settleRescan, closeReplacedTask } from "./scanner-dedupe.js";
 import { rxProductList } from "./rx-products.js";
 import { dayKey, listAllLots, findJtLot, transferFromJt, listReleases } from "./inventory-api.js";
 import { callApi } from "./appointments.js";
@@ -58,6 +59,10 @@ async function makeTask(ref, { reviewer, patientId = "", patientName = "", text,
 }
 const taskOrNothing = (p) => p.catch((err) => console.warn("Check task not made:", err));
 
+// A second photo of the same script, sheet or docket: kept as one scan (scanner-dedupe.js). Never stops the save.
+const rescan = (kind, id, staff) => settleRescan(kind, id, { staff })
+  .catch((err) => { console.warn("Rescan check skipped:", err); return null; });
+
 /* ---------- Prescriptions ---------- */
 // → { saved: true, id, patient, review }  or  { saved: false, id, reasons, reviewer, guess, review }
 export async function autoRx({ photo, result, staff }) {
@@ -80,23 +85,33 @@ export async function autoRx({ photo, result, staff }) {
   if (!review.date) reasons.push("Date not read");
   else if (review.date > today) reasons.push("Date is in the future");
   else if (review.date < addDays(today, -365)) reasons.push("Date is more than a year ago");
-  if (dup) reasons.push(`Script ${review.scriptNumber} was already saved for ${dup.patientName || "a patient"}`);
+
 
   const rxItems = items.map((it) => ({ ...it, custom: false }));
   if (!reasons.length) {
     const saved = await saveRxScan({ photo, result, review, patient: pm.match, date: review.date, items: rxItems, auto: true }, staff);
-    return { saved: true, id: saved.id, patient: pm.match, review };
+    const r = await rescan("rx", saved.id, staff);
+    closeReplacedTask(r);
+    if (!r) return { saved: true, id: saved.id, patient: pm.match, review };
+    return { saved: r.clean, id: r.into, patient: pm.match, review, rescan: r.kept, reasons: r.clean ? [] : r.reasons };
   }
   const reviewer = await reviewerLater;
   const guess = pm.match || (pm.candidates || [])[0] || null;
   const taskRef = newTaskRef();
   const saved = await saveRxScan({ photo, result, review, patient: null, date: review.date, items: rxItems,
     check: { reasons, guess, taskId: taskRef.id, reviewer } }, staff);
-  await taskOrNothing(makeTask(taskRef, { reviewer, staff,
-    patientId: pm.match ? String(pm.match.id || "") : "",   // only when the patient is probably right
-    patientName: pm.match ? pm.match.name : review.patientName,
-    text: checkText("prescription", review.patientName, reasons) }));
-  return { saved: false, id: saved.id, reasons, reviewer, guess, review };
+  const r = await rescan("rx", saved.id, staff);
+  closeReplacedTask(r);
+  // Kept on an earlier scan: a task is only made when that scan still needs checking and has no task yet
+  if (!r || r.taskId === taskRef.id) {
+    await taskOrNothing(makeTask(taskRef, { reviewer, staff,
+      patientId: pm.match ? String(pm.match.id || "") : "",   // only when the patient is probably right
+      patientName: pm.match ? pm.match.name : review.patientName,
+      text: checkText("prescription", review.patientName, reasons) }));
+  }
+  if (r && r.clean) return { saved: true, id: r.into, patient: pm.match, review, rescan: r.kept };
+  return { saved: false, id: r ? r.into : saved.id, reasons: r && r.reasons.length ? r.reasons : reasons,
+    reviewer, guess, review, rescan: r ? r.kept : "" };
 }
 
 /* ---------- Billing sheets ---------- */
@@ -114,8 +129,7 @@ export async function autoBilling({ photo, result, products, staff }) {
   const a = booking && booking.match;
   const patient = a ? { id: String(a.patientId || ""), name: a.patientName || "", time: a.time || "", staff: a.staff || "" } : null;
   const name = (patient && patient.name) || review.patientName;
-  const given = review.lines.filter((l) => l.product && l.take > 0);
-  const dup = given.length && name ? await earlierScans(name, given.map((l) => l.productId)).catch(() => []) : [];
+
 
   const reasons = [];
   if (!review.lines.length) reasons.push("No products were read");
@@ -123,18 +137,28 @@ export async function autoBilling({ photo, result, products, staff }) {
   const flags = [...new Set(review.lines.flatMap((l) => l.flags.map(([, m]) => `${l.product ? l.product.name : "A product"}: ${m}`)))];
   reasons.push(...flags.slice(0, 4));
   if (flags.length > 4) reasons.push(`and ${flags.length - 4} more`);
-  if (dup.length) reasons.push("This patient's sheet was already scanned today");
+
 
   if (!reasons.length) {
     const saved = await saveBillingScan({ photo, result, review, patient, auto: true }, staff);
-    return { saved: true, id: saved.id, name, review };
+    const r = await rescan("billing", saved.id, staff);
+    closeReplacedTask(r);
+    if (!r) return { saved: true, id: saved.id, name, review };
+    return { saved: r.clean, id: r.into, name: r.name || name, review, rescan: r.kept, reasons: r.clean ? [] : r.reasons };
   }
   const reviewer = await reviewerLater;
   const taskRef = newTaskRef();
   const saved = await saveBillingScan({ photo, result, review, patient, check: { reasons, taskId: taskRef.id, reviewer } }, staff);
-  await taskOrNothing(makeTask(taskRef, { reviewer, staff, patientName: name,
-    text: checkText("billing sheet", name, reasons) }));
-  return { saved: false, id: saved.id, name, reasons, reviewer, review };
+  const r = await rescan("billing", saved.id, staff);
+  closeReplacedTask(r);
+  // Kept on an earlier scan: a task is only made when that scan still needs checking and has no task yet
+  if (!r || r.taskId === taskRef.id) {
+    await taskOrNothing(makeTask(taskRef, { reviewer, staff, patientName: name,
+      text: checkText("billing sheet", name, reasons) }));
+  }
+  if (r && r.clean) return { saved: true, id: r.into, name: r.name || name, review, rescan: r.kept };
+  return { saved: false, id: r ? r.into : saved.id, name: (r && r.name) || name,
+    reasons: r && r.reasons.length ? r.reasons : reasons, reviewer, review, rescan: r ? r.kept : "" };
 }
 
 /* ---------- Delivery dockets (the Scan app): saved by themselves ---------- */
@@ -147,10 +171,13 @@ export async function autoBilling({ photo, result, products, staff }) {
 export async function autoDocket({ photo, result, products, staff, jobId = "" }) {
   const review = reviewDocket(result, products);
   const transfer = review.transferType === "transfer";
-  const done = jobId ? await findDocketByJob(jobId).catch(() => null) : null;
+  let done = jobId ? await findDocketByJob(jobId).catch(() => null) : null;
+  // Put aside as a rescan on the first try: carry on with the docket it was kept on
+  if (done && done.mergedInto) done = (await getScan(done.mergedInto).catch(() => null)) || done;
   if (done && done.status === "transferred") {
     return { id: done.id, po: null, review, moved: { moved: done.moved || [], releases: [] } };
   }
+  if (done && done.status === "received") return { id: done.id, po: null, review };
   const [pos, people] = await Promise.all([transfer ? [] : listOpenPos().catch(() => []), staffList().catch(() => [])]);
   const ranked = rankPos(review, pos);
   const top = ranked[0];
@@ -185,6 +212,13 @@ export async function autoDocket({ photo, result, products, staff, jobId = "" })
       receivedByUid: who ? who.id : String((staff && (staff.uid || staff.id)) || (auth.currentUser && auth.currentUser.uid) || ""),
     }, staff);
     id = saved.id;
+    // The same docket scanned before: kept as one, so an internal transfer is never moved twice
+    const r = await rescan("docket", id, staff);
+    if (r) {
+      id = r.into;
+      if (r.status === "transferred") return { id, po: null, review, moved: { moved: r.moved || [], releases: [] }, rescan: r.kept };
+      if (r.status === "received") return { id, po: null, review, rescan: r.kept };
+    }
   }
   if (!transfer) return { id, po, review };
   const t = await autoTransfer(id, review, products, staff, byName).catch((err) => {

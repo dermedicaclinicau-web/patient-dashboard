@@ -1,5 +1,6 @@
 // Scanner → Prescription: check what was read, pick the patient and products, then save to the patient.
-import { reviewRx, findRxPatient, searchPatientsQuick, rxScanExists, saveRxScan } from "./scanner-api.js";
+import { reviewRx, findRxPatient, searchPatientsQuick, saveRxScan } from "./scanner-api.js";
+import { settleRescan, closeReplacedTask } from "./scanner-dedupe.js";
 import { rxProductList, addRxProducts } from "./rx-products.js";
 import { dayKey } from "./inventory-api.js";
 import { confirmDialog } from "./dialog.js";
@@ -173,24 +174,20 @@ export function mountRxResult(el, { photo, photoUrl, result, staff, onAgain }) {
       return out;
     });
 
-    const dup = await rxScanExists(review.scriptNumber).catch(() => null);
-    if (dup) {
-      const ok = await confirmDialog({
-        title: "Already saved?",
-        message: `Script ${review.scriptNumber} was already saved for ${dup.patientName || "a patient"}${dup.recordDate ? ` (${dup.recordDate})` : ""}${
-          dup.by ? `, by ${dup.by}` : ""}. Save it again?`,
-        confirmLabel: "Save again", tone: "warning",
-      });
-      if (!ok) return;
-    }
+
     st.busy = true;
     btn.disabled = true;
     btn.textContent = "Saving…";
     try {
-      await saveRxScan({ photo, result, review, patient: st.patient, date: st.date, items, note: st.note }, staff);
+      const saved = await saveRxScan({ photo, result, review, patient: st.patient, date: st.date, items, note: st.note }, staff);
+      // The same script saved before: this checked copy replaces it. Nobody is asked.
+      const r = await settleRescan("rx", saved.id, { manual: true, staff })
+        .catch((err) => { console.warn("Rescan check skipped:", err); return null; });
+      closeReplacedTask(r);
       const toAdd = filled.filter((it) => it.custom && it.addList !== false).map((it) => it.customName.trim());
       const added = toAdd.length ? await addRxProducts(toAdd, staff).catch((err) => { console.warn("Not added to the list:", err); return []; }) : [];
-      showToast(`Saved to ${st.patient.name}'s Product Prescriptions${added.length ? ` · ${added.join(", ")} added to the list` : ""}`);
+      showToast(`${r ? `Updated the prescription already saved for ${st.patient.name}` : `Saved to ${st.patient.name}'s Product Prescriptions`}${
+        added.length ? ` · ${added.join(", ")} added to the list` : ""}`);
       onAgain();
     } catch (ex) {
       console.error("Save prescription failed:", ex);

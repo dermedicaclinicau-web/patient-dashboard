@@ -16,6 +16,7 @@ import { confirmDialog } from "./dialog.js";
 import { showToast } from "./utils.js";
 import { can } from "./perms.js";
 import { deliveryStatus } from "./receive-po.js";
+import { settleRescan } from "./scanner-dedupe.js";
 
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 const pad2 = (n) => String(n).padStart(2, "0");
@@ -678,6 +679,7 @@ export function mountDocketResult(el, { photo, photoUrl, result, products, staff
 
   // Saved once: trying again after a problem uses the same scan (and so the same transfer id)
   async function saveScanOnce(po) {
+    if (s.doneMsg) throw new Error(s.doneMsg);   // a rescan of a docket that's already been received or moved
     if (existing) {   // already saved: updated with the order and details chosen now
       const w = who();
       await updateDocketScan(existing.id, { review: s.review, lines: scanLines(po), po,
@@ -688,9 +690,18 @@ export function mountDocketResult(el, { photo, photoUrl, result, products, staff
     const w = who();
     const saved = await saveDocketScan({ photo, result, review: s.review, lines: scanLines(po), po,
       receivedBy: w ? w.name : (staff && staff.name) || "", receivedByUid: s.recvUid, receivedAt: recvDate(), note: s.note }, staff);
-    s.scanId = saved.id;
-    s.saved = saved;
-    return saved;
+    // The same docket scanned before: kept as one docket. This checked copy replaces what was read,
+    // unless it was already received or moved.
+    const r = await settleRescan("docket", saved.id, { manual: true, staff })
+      .catch((err) => { console.warn("Rescan check skipped:", err); return null; });
+    s.scanId = r ? r.into : saved.id;
+    s.saved = r ? { ...saved, id: r.into, ...(r.photo ? { photoUrl: r.photo.url || "", photoPath: r.photo.path || "" } : {}) } : saved;
+    if (r && (r.status === "received" || r.status === "transferred")) {
+      s.doneMsg = r.status === "received" ? "This docket was already received. Nothing more to do."
+        : "This docket was already moved to the Shelf. Nothing more to do.";
+      throw new Error(s.doneMsg);
+    }
+    return s.saved;
   }
 
   async function save(receive, btn) {

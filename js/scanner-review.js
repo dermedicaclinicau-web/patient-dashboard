@@ -25,6 +25,8 @@ const lineText = (l) => `${parseInt(l.take, 10) || 0} × ${l.productName || "Not
 const itemKey = (it) => [it.product, it.strengths, it.quantity, it.directions, it.repeats].map((x) => String(x || "").trim()).join("|");
 const itemText = (it) => [it.product, it.strengths, it.quantity && `qty ${it.quantity}`].filter(Boolean).join(" ");
 const KIND_NAME = { billing: "Billing sheet", rx: "Prescription", docket: "Delivery docket" };
+const KIND_WORD = { billing: "billing sheet", rx: "prescription", docket: "docket" };
+const ms = (v) => (v && typeof v.toDate === "function" ? v.toDate().getTime() : Date.parse(v) || 0);
 // Was the date read from the sheet? (No: the scanner used the scan date, or older scans saved none)
 const dateOnSheet = (scan) => {
   try { return /^\d{4}-\d{2}-\d{2}$/.test(String((JSON.parse(scan.raw || "null") || {}).date || "")); }
@@ -120,15 +122,29 @@ export async function openScanReview({ id, products = [], onChanged = () => {} }
   }
 
   function histHtml() {
-    const list = Array.isArray(scan.edits) ? scan.edits : [];
-    return list.length ? `<details class="scan-rev-hist"><summary>Changes (${list.length})</summary><ul>${list.slice().reverse().map((e) =>
-      `<li><strong>${e.deleted ? "Deleted" : "Changed"}</strong> ${esc(when(e.at))}${e.by ? ` by ${esc(e.by)}` : ""}
-        <small>${esc(e.reason || "")}</small>${(e.changes || []).map((c) => `<small class="muted">${esc(c)}</small>`).join("")}</li>`).join("")}</ul></details>` : "";
+    const word = KIND_WORD[scan.kind] || "scan";
+    const edits = (Array.isArray(scan.edits) ? scan.edits : []).map((e) => ({ at: ms(e.at), html:
+      `<strong>${e.deleted ? "Deleted" : "Changed"}</strong> ${esc(when(e.at))}${e.by ? ` by ${esc(e.by)}` : ""}
+        <small>${esc(e.reason || "")}</small>${(e.changes || []).map((c) => `<small class="muted">${esc(c)}</small>`).join("")}` }));
+    const merges = (Array.isArray(scan.merges) ? scan.merges : []).map((e) => {
+      const url = e.photo && e.photo.url;
+      return { at: ms(e.at), html: `<strong>Rescanned</strong> ${esc(when(e.at))}${e.by ? ` by ${esc(e.by)}` : ""}
+        <small>${e.kept === "new"
+          ? `Another photo of the same ${word} read better, so it replaced what was read before.`
+          : `Another photo of the same ${word} was scanned. This one read as well or better, so it was kept.`}</small>
+        ${url ? `<small><a href="${esc(url)}" target="_blank" rel="noopener">${e.kept === "new" ? "See the earlier photo" : "See the other photo"}</a></small>` : ""}` };
+    });
+    const list = [...edits, ...merges].sort((a, b) => b.at - a.at);
+    return list.length ? `<details class="scan-rev-hist"><summary>Changes (${list.length})</summary><ul>${
+      list.map((x) => `<li>${x.html}</li>`).join("")}</ul></details>` : "";
   }
 
   function viewBody() {
-    const del = scan.status === "deleted"
-      ? `<p class="scan-err">Deleted${scan.deletedBy ? ` by ${esc(scan.deletedBy)}` : ""}: ${esc(scan.deleteReason || "")}</p>` : "";
+    const del = scan.status !== "deleted" ? ""
+      : scan.mergedInto
+        ? `<p class="scan-err">Another photo of the same ${esc(KIND_WORD[scan.kind] || "scan")}. It's kept with the first scan.
+            <button type="button" class="scan-pat-btn" data-act="open-kept">Open it</button></p>`
+        : `<p class="scan-err">Deleted${scan.deletedBy ? ` by ${esc(scan.deletedBy)}` : ""}: ${esc(scan.deleteReason || "")}</p>`;
     const body = scan.kind === "billing" ? billingView() : scan.kind === "rx" ? rxView() : docketView();
     return del + body + histHtml();
   }
@@ -446,6 +462,7 @@ export async function openScanReview({ id, products = [], onChanged = () => {} }
     const act = b.dataset.act;
     const row = b.closest("[data-i]");
     if (act === "close") dlg.close();
+    else if (act === "open-kept") { const kept = scan.mergedInto; dlg.close(); openScanReview({ id: kept, products, onChanged }); }
     else if (act === "edit") startEdit();
     else if (act === "view") { Object.assign(st, { mode: "view", err: "", pick: false }); draw(); }
     else if (act === "delete") { st.d = { reason: "" }; Object.assign(st, { mode: "delete", err: "" }); draw(); }
