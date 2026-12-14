@@ -1087,8 +1087,13 @@ export function mountRecall(container, { staff = null } = {}) {
     // 1. A text reply is waiting
     if (c.replyOpen && c.reply) {
       const yes = c.reply.kind === "yes";
-      return canCall ? ring(`${f} replied ${yes ? "YES" : "to a text"} ${agoText(c.reply.at)}${yes ? ": they want to book" : ""}. Give them a call.`, "good")
-        : { via: "text", text: `${f} replied ${agoText(c.reply.at)}. Text them back.`, tone: "good" };
+      const said = `${f} replied ${yes ? "YES" : "to a text"} ${agoText(c.reply.at)}${yes ? ": they want to book" : ""}.`;
+      // Prefers messages (or can't be called): answer by text
+      if (canText && (!canCall || p.via === "text" || p.via === "email")) {
+        return { via: "text", text: `${said} ${canCall ? "Their tag says they prefer messages, so text them back." : "Text them back."}`, tone: "good" };
+      }
+      if (canCall) return ring(`${said} Give them a call.`, "good");
+      return { via: null, text: `${said} Reply by email or chat.`, tone: "good" };
     }
     // 2. They replied by email or chat lately
     if (last && last.in && last.ch !== "phone" && age(last) <= 14) {
@@ -2150,7 +2155,7 @@ export function mountRecall(container, { staff = null } = {}) {
     }
     if (dlg.isConnected) draw();
   }
-  
+
   /* ---------- Opted out of texts: Textmagic's list and STOP replies ---------- */
   function ooRow(r) {
     const mob = mobileText(r.phone);
