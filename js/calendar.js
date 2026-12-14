@@ -17,6 +17,7 @@ import { openBillingSheets } from "./billing-sheets.js";
 import { openApptEdit, changeClass, changeTagsHtml } from "./appt-edit.js";
 import { photosOnDate, canSeePhotos } from "./patient-photos-api.js";
 import { openPhotoSet } from "./patient-photos.js";
+import { categorize, CATEGORIES } from "./records.js";
 
 // Column order, left to right. Each entry matches any staff name that CONTAINS it as whole words
 // (capitals, dots and spaces don't matter): "Teh" matches "Dr Joanna Teh" and "Dr. Teh".
@@ -29,6 +30,20 @@ const COLUMN_COLOURS = [
   ["#d9f4ef", "#9fded3"], ["#d9f5dc", "#a3e0aa"], ["#fde4d9", "#f3b79d"], ["#dde8fb", "#a9c3f0"],
 ];
 
+// The time grid: 7 am to 9 pm (stretched if a booking falls outside), and the row heights
+const DAY_START = 7 * 60;
+const DAY_END = 21 * 60;
+const ZOOM_PX = { s: 64, m: 96, l: 140 };            // pixels per hour
+const ZOOM_NAME = { s: "Compact", m: "Normal", l: "Roomy" };
+const MIN_PX = 22;                                    // the shortest a booking is drawn
+const CARD = ".gx-appt[data-i]";
+const CANCELLED = /cancel|no.?show|\bdna\b|did not attend/i;
+const REVIEW_SVC = /\breview|consult|follow.?up|check.?up/i;
+const CAT_KEYS = ["wr", "filler", "cc", "mn", "firm", "peel", "body"];
+
+const pref = (k, d) => { try { return localStorage.getItem(k) ?? d; } catch { return d; } };
+const setPref = (k, v) => { try { localStorage.setItem(k, v); } catch { /* private mode */ } };
+
 const ICON_CAL = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="18" rx="2"/><line x1="16" y1="2" x2="16" y2="6"/><line x1="8" y1="2" x2="8" y2="6"/><line x1="3" y1="10" x2="21" y2="10"/></svg>`;
 const ICON_REFRESH = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="23 4 23 10 17 10"/><polyline points="1 20 1 14 7 14"/><path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"/></svg>`;
 const ICON_EDIT = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 20h9"/><path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z"/></svg>`;
@@ -40,6 +55,10 @@ export function mountCalendar(container, param) {
   const soonCache = new Map();  // dateKey -> Map(patient ID -> their visits), for the "! Too soon" badges
   const photoCache = new Map(); // dateKey -> that day's patient photos, for the "Photos" badges
   let seq = 0;
+  let zoom = ZOOM_PX[pref("cal.zoom", "m")] ? pref("cal.zoom", "m") : "m";
+  let showCancelled = pref("cal.cancelled", "0") === "1";
+  let grid = null;          // { start, end, hr } of the grid on screen
+  let renderedDay = "";
 
   container.innerHTML = `
     <section class="page wide">
@@ -69,7 +88,8 @@ export function mountCalendar(container, param) {
         </div>
       </div>
 
-      <div class="cal-board"></div>
+      <div class="cal-viewbar"></div>
+      <div class="cal-board is-grid"></div>
     </section>`;
 
   const q = (sel) => container.querySelector(sel);
@@ -80,8 +100,9 @@ export function mountCalendar(container, param) {
   const datePicker = q(".date-picker");
   const todayBtn = q("[data-nav='today']");
   const refreshBtn = q(".cal-refresh");
+  const viewbar = q(".cal-viewbar");
   const board = q(".cal-board");
-  let shown = [];   // the day's appointments on the board (to find a booking to edit)
+  let shown = [];   // the day's appointments (to find a booking to edit)
 
   function renderHeader() {
     const d = parseDateKey(dateKey);
@@ -100,11 +121,12 @@ export function mountCalendar(container, param) {
 
     if (!force && cache.has(dateKey)) {
       refreshBtn.disabled = false;
-      renderBoard(cache.get(dateKey));
+      renderBoard(cache.get(dateKey), "day");
       return;
     }
 
-    board.innerHTML = skeletonBoard();
+    const sameDay = force && renderedDay === dateKey && grid;
+    if (!sameDay) { board.innerHTML = skeletonBoard(); viewbar.innerHTML = ""; }
     updated.textContent = "Loading…";
     refreshBtn.disabled = true;
 
@@ -112,45 +134,104 @@ export function mountCalendar(container, param) {
       const data = await fetchDayAppointments(dateKey);
       if (mySeq !== seq) return; // user already moved to another day
       cache.set(dateKey, data);
-      renderBoard(data);
+      renderBoard(data, sameDay ? "keep" : "day");
     } catch (err) {
       if (mySeq !== seq) return;
       console.error("Calendar load failed:", err);
       updated.textContent = "";
+      viewbar.innerHTML = "";
+      grid = null;
       board.innerHTML = errorState(err);
     } finally {
       if (mySeq === seq) refreshBtn.disabled = false;
     }
   }
 
-  function renderBoard(data) {
+  // how: "day" = a new day (scroll to now, or the first booking), "keep" = same place, "anchor" = same time of day
+  function renderBoard(data, how = "day") {
     updated.textContent = data.lastUpdated
       ? `Data last uploaded: ${formatUpdated(new Date(data.lastUpdated))}`
       : "";
 
     const appts = data.appointments || [];
     shown = appts;
+    const prevTop = board.scrollTop;
+    const prevLeft = board.scrollLeft;
+    const anchor = grid && how === "anchor" ? grid.start + (prevTop / grid.hr) * 60 : null;
+
     if (!appts.length) {
+      grid = null;
+      renderedDay = dateKey;
+      viewbar.innerHTML = "";
       board.innerHTML = `<div class="state"><strong>No appointments</strong>Nothing is scheduled for this day.</div>`;
       return;
     }
 
-    appts.forEach((a, i) => { a._i = i; }); // lets badges find their card later
+    appts.forEach((a, i) => { a._i = i; timeOf(a); }); // _i lets badges find their card later
+    const live = appts.filter((a) => showCancelled || !a._off);
+    const span = live.length ? live : appts;
+    const start = Math.max(0, Math.min(DAY_START, Math.floor(Math.min(...span.map((a) => a._s)) / 60) * 60));
+    const end = Math.min(24 * 60, Math.max(DAY_END, Math.ceil(Math.max(...span.map((a) => a._e)) / 60) * 60));
+    grid = { start, end, hr: ZOOM_PX[zoom] };
+
     const byStaff = new Map();
     for (const a of appts) {
       if (!byStaff.has(a.staff)) byStaff.set(a.staff, []);
       byStaff.get(a.staff).push(a);
     }
+    board.innerHTML = gridHtml(sortStaff([...byStaff.keys()]), byStaff, grid, showCancelled);
+    renderViewbar(appts, live);
 
-    board.innerHTML = `<div class="cal-columns">${
-      sortStaff([...byStaff.keys()]).map((name) => staffColumn(name, byStaff.get(name))).join("")
-    }</div>`;
+    if (how === "keep" && renderedDay === dateKey) {
+      board.scrollTop = prevTop;
+      board.scrollLeft = prevLeft;
+    } else if (anchor != null) {
+      board.scrollTop = Math.max(0, ((anchor - start) / 60) * grid.hr);
+      board.scrollLeft = prevLeft;
+    } else {
+      const n = new Date();
+      const first = live.length ? Math.min(...live.map((a) => a._s)) : start;
+      const target = dateKey === toDateKey() ? n.getHours() * 60 + n.getMinutes() - 60 : first - 30;
+      board.scrollTop = Math.max(0, ((Math.max(start, target) - start) / 60) * grid.hr);
+      board.scrollLeft = 0;
+    }
+    renderedDay = dateKey;
 
     paintEod();
+    paintNow();
     loadBadges(appts);
   }
 
-  // The red End of Day button under the logged-in clinician's column (today only)
+  // Above the grid: the colour key, Show cancelled, and the row height
+  function renderViewbar(appts, live) {
+    const cats = new Set(live.filter((a) => !a._off).map((a) => catOf([a])));
+    const order = [...CAT_KEYS, "review", "other"].filter((k) => cats.has(k));
+    const nCx = appts.filter((a) => a._off).length;
+    const pencil = live.some((a) => /pencil/i.test(String(a.status || "")));
+    viewbar.innerHTML = `
+      <div class="cal-legend">${order.map((k) => `<span class="gxc-${k}"><i></i>${escapeHtml(catTitle(k))}</span>`).join("")}${
+        pencil ? '<span class="is-pencil"><i></i>Pencilled in</span>' : ""}</div>
+      ${nCx ? `<label class="cal-cxl"><input type="checkbox" data-view="cx"${showCancelled ? " checked" : ""} /> Show cancelled <em>${nCx}</em></label>` : ""}
+      <div class="cal-zoom" role="group" aria-label="Row height">${Object.keys(ZOOM_PX).map((z) =>
+        `<button type="button" data-zoom="${z}" aria-pressed="${z === zoom}">${ZOOM_NAME[z]}</button>`).join("")}</div>`;
+  }
+  viewbar.addEventListener("change", (e) => {
+    if (e.target.dataset.view !== "cx") return;
+    showCancelled = e.target.checked;
+    setPref("cal.cancelled", showCancelled ? "1" : "0");
+    const d = cache.get(dateKey);
+    if (d) renderBoard(d, "anchor");
+  });
+  viewbar.addEventListener("click", (e) => {
+    const z = e.target.closest("[data-zoom]");
+    if (!z || z.dataset.zoom === zoom) return;
+    zoom = z.dataset.zoom;
+    setPref("cal.zoom", zoom);
+    const d = cache.get(dateKey);
+    if (d) renderBoard(d, "anchor");
+  });
+
+  // The red End of Day button in the logged-in clinician's column header (today only)
   function paintEod() {
     if (!board.isConnected) return;
     const slots = [...board.querySelectorAll(".cal-eod-slot")];
@@ -167,6 +248,24 @@ export function mountCalendar(container, param) {
     paintEod();
   };
   window.addEventListener("eod:status", onEodStatus);
+
+  // The red "now" line, and the time already gone lightly shaded (today only, moved every minute)
+  function paintNow() {
+    board.querySelectorAll(".gx-now, .gx-past, .gx-now-t").forEach((n) => n.remove());
+    if (!grid || dateKey !== toDateKey()) return;
+    const d = new Date();
+    const m = d.getHours() * 60 + d.getMinutes();
+    if (m < grid.start || m > grid.end) return;
+    const top = (((m - grid.start) / 60) * grid.hr).toFixed(1);
+    board.querySelectorAll(".gx-col").forEach((col) =>
+      col.insertAdjacentHTML("afterbegin", `<i class="gx-past" style="height:${top}px"></i><i class="gx-now" style="top:${top}px"></i>`));
+    const times = board.querySelector(".gx-times");
+    if (times) times.insertAdjacentHTML("beforeend", `<b class="gx-now-t" style="top:${top}px">${escapeHtml(clockLabel(m, true))}</b>`);
+  }
+  const nowTimer = setInterval(() => {
+    if (!board.isConnected) { clearInterval(nowTimer); return; }
+    paintNow();
+  }, 60000);
 
   // Notes saved as Draft or Reviewed in their own tab: this day's badges are read again
   let notesBc = null;
@@ -187,7 +286,8 @@ export function mountCalendar(container, param) {
     badgeCache.delete(dateKey);
     loadBadges(shown);
   };
-    // Badges load after the schedule is shown, so they never slow it down
+
+  // Badges load after the schedule is shown, so they never slow it down
   async function loadBadges(appts) {
     const key = dateKey;
     const mySeq = seq;
@@ -199,7 +299,7 @@ export function mountCalendar(container, param) {
       }
       if (mySeq !== seq || !board.isConnected) return; // user moved to another day
 
-      board.querySelectorAll(".appt[data-i]").forEach((card) => {
+      board.querySelectorAll(CARD).forEach((card) => {
         const a = appts[Number(card.dataset.i)];
         const slot = card.querySelector(".appt-badges");
         if (!a || !slot) return;
@@ -218,9 +318,9 @@ export function mountCalendar(container, param) {
 
   // Each card's live bookings: who and which services (cancelled and no-show left out)
   function cardsOf(appts) {
-    return [...board.querySelectorAll(".appt[data-i]")].map((card) => {
+    return [...board.querySelectorAll(CARD)].map((card) => {
       const rows = String(card.dataset.rows || card.dataset.i).split(",").map(Number).map((i) => appts[i]).filter(Boolean)
-        .filter((a) => !/cancel|no.?show|\bdna\b|did not attend/i.test(String(a.status || "")));
+        .filter((a) => !CANCELLED.test(String(a.status || "")));
       return {
         card,
         pid: rows.length ? String(rows[0].patientId || "").trim() : "",
@@ -277,7 +377,7 @@ export function mountCalendar(container, param) {
     if (mySeq !== seq || !board.isConnected) return;
     board.querySelectorAll(".cb-photo").forEach((n) => n.remove());   // a photo deleted or moved: its badge goes too
     if (!list.length) return;
-    board.querySelectorAll(".appt[data-i]").forEach((card) => {
+    board.querySelectorAll(CARD).forEach((card) => {
       const slot = card.querySelector(".appt-badges");
       if (!slot) return;
       const a = appts[Number(card.dataset.i)];
@@ -336,6 +436,7 @@ export function mountCalendar(container, param) {
     const res = await openBookingDialog({
       dateKey,
       defaultStaff: defaults.staff || "",
+      defaultTime: defaults.time || "",   // "HH:MM", from a click on an empty slot
       staffNames: known((a) => [a.staff]).filter((s) => !/^unassigned$/i.test(s)),
       services: known((a) => a.services || []),
       existing,
@@ -343,11 +444,10 @@ export function mountCalendar(container, param) {
     if (!res) return;
     bookingChanged(res.dateKey);
     if (existing && existing.dateKey !== res.dateKey) bookingChanged(existing.dateKey);
+    load(true);
     if (res.dateKey === dateKey) {
-      load(true);
       showToast(existing ? "Booking updated" : "Booking added. Remember to book it in Timely too.");
     } else {
-      load(true);
       showToast(`Booking saved for ${formatShortDate(parseDateKey(res.dateKey))}.`);
     }
   }
@@ -372,48 +472,95 @@ export function mountCalendar(container, param) {
   const addBtn = q("[data-addbook]");
   if (addBtn) addBtn.addEventListener("click", () => openBooking());
 
+  /* ---------- Clicking on the grid ---------- */
+  // Which 15-minute slot a point in a column is
+  const slotAt = (col, clientY) => {
+    const r = col.getBoundingClientRect();
+    const m = grid.start + Math.floor((((clientY - r.top) / grid.hr) * 60) / 15) * 15;
+    return Math.max(grid.start, Math.min(grid.end - 15, m));
+  };
+  const hhmm = (m) => `${String(Math.floor(m / 60)).padStart(2, "0")}:${String(m % 60).padStart(2, "0")}`;
+  const touchOnly = window.matchMedia ? window.matchMedia("(hover: none)").matches : false;
+
   board.addEventListener("click", (e) => {
     const btn = e.target.closest("[data-action]");
-    if (!btn) return;
-    if (btn.dataset.action === "retry") load(true);
-    if (btn.dataset.action === "relogin") logout();
-    if (btn.dataset.action === "eod") openEndOfDay();
-    if (btn.dataset.action === "mappt-add") openBooking({ staff: btn.dataset.staff || "" });
-    if (btn.dataset.action === "photos") {
-      e.preventDefault();   // the card is a link to the patient: only open the photos
-      e.stopPropagation();
-      const list = photosOf(dateKey, btn.dataset.pid);
-      if (list.length) {
-        openPhotoSet(list, {
-          title: `${list[0].patientName} · photos`,
-          onChange: () => { photoCache.delete(dateKey); paintPhotos(shown, dateKey, seq); },
+    if (btn) {
+      const act = btn.dataset.action;
+      if (act === "retry") { load(true); return; }
+      if (act === "relogin") { logout(); return; }
+      if (act === "eod") { openEndOfDay(); return; }
+      if (act === "mappt-add") { openBooking({ staff: btn.dataset.staff || "" }); return; }
+      if (act === "photos") {
+        e.preventDefault();
+        e.stopPropagation();
+        const list = photosOf(dateKey, btn.dataset.pid);
+        if (list.length) {
+          openPhotoSet(list, {
+            title: `${list[0].patientName} · photos`,
+            onChange: () => { photoCache.delete(dateKey); paintPhotos(shown, dateKey, seq); },
+          });
+        }
+        return;
+      }
+      // A Day Sheet booking (or a whole visit): change the time, who it's with, cancelled / no-show
+      if (act === "appt-edit") {
+        e.preventDefault();
+        e.stopPropagation();
+        const rows = String(btn.dataset.rows || "").split(",").map(Number).map((i) => shown[i]).filter(Boolean);
+        if (!rows.length) return;
+        const columns = sortStaff([...new Set([...shown.map((a) => a.staff), ...known((a) => [a.staff])])]
+          .filter((s) => s && !/^unassigned$/i.test(s)));
+        openApptEdit({
+          dateKey, rows, columns,
+          onSaved: () => { bookingChanged(dateKey); load(true); },
         });
+        return;
+      }
+      if (act === "mappt-edit" || act === "mappt-remove") {
+        e.preventDefault();
+        const a = shown.find((x) => x.manualId === btn.dataset.id);
+        if (!a) return;
+        if (act === "mappt-edit") openBooking({}, a);
+        else removeBooking(a);
       }
       return;
     }
 
-    // A Day Sheet booking (or a whole visit): change the time, who it's with, cancelled / no-show
-    if (btn.dataset.action === "appt-edit") {
-      e.preventDefault();   // the card is a link to the patient: only open the window
-      e.stopPropagation();
-      const rows = String(btn.dataset.rows || "").split(",").map(Number).map((i) => shown[i]).filter(Boolean);
-      if (!rows.length) return;
-      const columns = sortStaff([...new Set([...shown.map((a) => a.staff), ...known((a) => [a.staff])])]
-        .filter((s) => s && !/^unassigned$/i.test(s)));
-      openApptEdit({
-        dateKey, rows, columns,
-        onSaved: () => { bookingChanged(dateKey); load(true); },
-      });
+    // A booking: opens the patient (on an iPad, the first tap shows all its details)
+    const blk = e.target.closest(".gx-appt");
+    if (blk) {
+      if (e.target.closest("a, button, input, select, textarea, label")) return;
+      if (touchOnly && !blk.classList.contains("is-open")) {
+        board.querySelectorAll(".gx-appt.is-open").forEach((n) => n.classList.remove("is-open"));
+        blk.classList.add("is-open");
+        return;
+      }
+      const link = blk.querySelector("a.gx-name");
+      if (link) window.open(link.href, "_blank", "noopener");
       return;
     }
-    if (btn.dataset.action === "mappt-edit" || btn.dataset.action === "mappt-remove") {
-      e.preventDefault();
-      const a = shown.find((x) => x.manualId === btn.dataset.id);
-      if (!a) return;
-      if (btn.dataset.action === "mappt-edit") openBooking({}, a);
-      else removeBooking(a);
-    }
+
+    // An empty slot: Add booking for that person
+    const col = e.target.closest(".gx-col[data-staff]");
+    if (col && grid) openBooking({ staff: col.dataset.staff, time: hhmm(slotAt(col, e.clientY)) });
   });
+
+  // The dashed "+ 10:15 am" box that follows the mouse over empty slots
+  let ghost = null;
+  const hideGhost = () => { if (ghost) ghost.classList.remove("is-on"); };
+  if (can("calendar.book") && !touchOnly) {
+    board.addEventListener("mousemove", (e) => {
+      const col = grid && e.target.closest(".gx-col[data-staff]");
+      if (!col || e.target.closest(".gx-appt")) { hideGhost(); return; }
+      const m = slotAt(col, e.clientY);
+      if (!ghost) { ghost = document.createElement("div"); ghost.className = "gx-ghost"; ghost.setAttribute("aria-hidden", "true"); }
+      if (ghost.parentNode !== col) col.appendChild(ghost);
+      ghost.style.top = `${(((m - grid.start) / 60) * grid.hr).toFixed(1)}px`;
+      ghost.textContent = `+ ${clockLabel(m, true)}`;
+      ghost.classList.add("is-on");
+    });
+    board.addEventListener("mouseleave", hideGhost);
+  }
 
   load();
 }
@@ -442,42 +589,75 @@ function coloursFor(name) {
   return COLUMN_COLOURS[i % COLUMN_COLOURS.length];
 }
 
-function staffColumn(name, appts) {
-  const [bg, line] = coloursFor(name);
-  appts.sort((a, b) => a.sortMinutes - b.sortMinutes || a.patientName.localeCompare(b.patientName));
-  return `
-    <div class="cal-col" style="--col-bg:${bg};--col-line:${line}">
-      <div class="cal-col-head">${escapeHtml(name)}${can("calendar.book") && !/^unassigned$/i.test(name)
-        ? `<button type="button" class="cal-col-add" data-action="mappt-add" data-staff="${escapeHtml(name)}"
-            aria-label="Add a booking with ${escapeHtml(name)}" title="Add a booking with ${escapeHtml(name)}">+</button>` : ""}</div>
-      <div class="cal-col-body">${groupVisits(appts).map((g) => (g.length > 1 ? visitCard(g) : apptCard(g[0]))).join("")}<div class="cal-eod-slot" data-eod-col="${escapeHtml(name)}"></div></div>
-    </div>`;
-}
-
-// Cancelled / no-show = greyed out; completed / arrived = green
-function statusClass(s) {
-  const v = String(s || "").toLowerCase();
-  if (/cancel|no.?show|\bdna\b|did not attend/.test(v)) return "is-cancelled";
-  if (/complete|arrived|checked|attended|paid/.test(v)) return "is-done";
-  return "";
-}
-
 // The patient's page, in a new tab (so the calendar stays open)
 function patientHref(id) {
-  return `href="#/patient/${encodeURIComponent(id)}" target="_blank"`;
+  return `href="#/patient/${encodeURIComponent(id)}" target="_blank" rel="noopener"`;
 }
 
 function parseBalance(b) {
   const n = Number(String(b || "").replace(/[^0-9.-]/g, ""));
   return isFinite(n) ? n : 0;
 }
-/* ---------- One card per visit ---------- */
 
-// A later booking for the same patient in the same column joins their visit
-// if it starts within this many minutes of their previous booking
-const VISIT_GAP_MIN = 90;
+/* ---------- Times ---------- */
 
-// Who a booking is for. Portal bookings ("") always get their own card, for Edit and Remove.
+// "9:30 am" / "21:30" → minutes since midnight
+function clockMin(t) {
+  const m = /(\d{1,2})[:.](\d{2})\s*([ap])?/i.exec(String(t || ""));
+  if (!m) return null;
+  let h = Number(m[1]) % 24;
+  if (m[3]) {
+    const pm = /p/i.test(m[3]);
+    if (h === 12) h = pm ? 12 : 0;
+    else if (pm) h += 12;
+  }
+  return h * 60 + Number(m[2]);
+}
+// 570 → "9:30 am" (or "9:30" for the half-hour labels)
+function clockLabel(m, ampm) {
+  const h = Math.floor(m / 60) % 24;
+  return `${h % 12 || 12}:${String(m % 60).padStart(2, "0")}${ampm ? (h < 12 ? " am" : " pm") : ""}`;
+}
+// "1:00 pm - 1:15 pm" → "1:15 pm" (falls back to the start time)
+function endTime(a) {
+  const m = String(a.timeRange || "").match(/[-–]\s*([0-9].*)$/);
+  return m ? m[1].trim() : (a.time || "");
+}
+// Start and end of a booking in minutes, and whether it's cancelled. A booking with no end is 15 minutes.
+function timeOf(a) {
+  const sm = Number(a.sortMinutes);
+  let s = Number.isFinite(sm) && sm >= 0 && sm < 24 * 60 ? sm : clockMin(a.time);
+  if (s == null) s = DAY_START;
+  let e = clockMin(endTime(a));
+  if (e != null && e < s && e + 720 > s) e += 720;   // "1:00 - 2:00" with no am/pm
+  if (e == null || e <= s) e = s + 15;
+  a._s = s;
+  a._e = Math.min(e, 24 * 60);
+  a._off = CANCELLED.test(String(a.status || ""));
+}
+
+/* ---------- Treatment colours ---------- */
+
+function catOf(rows) {
+  for (const a of rows) {
+    for (const s of a.services || []) {
+      const t = String(s || "").trim();
+      if (!t) continue;
+      if (REVIEW_SVC.test(t)) return "review";
+      const k = categorize(t);
+      return CAT_KEYS.includes(k) ? k : "other";
+    }
+  }
+  return "other";
+}
+function catTitle(k) {
+  const c = CATEGORIES.find((x) => x.key === k);
+  return c ? c.title : k === "review" ? "Reviews & consults" : "Other";
+}
+
+/* ---------- Laying out a column ---------- */
+
+// Who a booking is for. Portal bookings ("") always get their own block, for Edit and Remove.
 function visitKey(a) {
   if (a.manual) return "";
   const id = String(a.patientId || "").trim();
@@ -486,22 +666,87 @@ function visitKey(a) {
   return n && n !== "unknown patient" ? "n:" + n : "";
 }
 
-// appts are already in time order. Returns [[a], [a, a, a], …] in order of each visit's first booking.
-function groupVisits(appts) {
+// Back-to-back bookings for the same patient become one block, so a visit reads as one.
+// A gap between them keeps them apart, so the gap still shows. Cancelled bookings stay on their own.
+function groupBlocks(list) {
   const out = [];
-  const open = new Map();   // patient → their latest visit
-  for (const a of appts) {
-    const k = visitKey(a);
-    const g = k ? open.get(k) : null;
-    if (g && a.sortMinutes - g[g.length - 1].sortMinutes <= VISIT_GAP_MIN) { g.push(a); continue; }
-    const visit = [a];
-    out.push(visit);
-    if (k) open.set(k, visit);
+  const open = new Map();
+  for (const a of list) {
+    const k = a._off ? "" : visitKey(a);
+    const b = k ? open.get(k) : null;
+    if (b && a._s <= b.e) { b.rows.push(a); b.e = Math.max(b.e, a._e); continue; }
+    const nb = { rows: [a], s: a._s, e: a._e };
+    out.push(nb);
+    if (k) open.set(k, nb);
   }
   return out;
 }
 
-// The pencil on a Day Sheet card. Every booking on the card goes with it, so a visit moves together.
+// Overlapping blocks sit side by side: each gets a lane, and knows how many lanes its group has
+function layoutLanes(blocks, minVis) {
+  blocks.sort((x, y) => x.s - y.s || y.e - x.e);
+  let cluster = [];
+  let laneEnds = [];
+  let cEnd = -1;
+  const close = () => { cluster.forEach((b) => { b.lanes = laneEnds.length; }); cluster = []; laneEnds = []; };
+  for (const b of blocks) {
+    const ve = Math.max(b.e, b.s + minVis);   // as tall as it's drawn
+    if (cluster.length && b.s >= cEnd) close();
+    let lane = laneEnds.findIndex((end) => end <= b.s);
+    if (lane === -1) { lane = laneEnds.length; laneEnds.push(ve); } else laneEnds[lane] = ve;
+    b.lane = lane;
+    cluster.push(b);
+    cEnd = Math.max(cEnd, ve);
+  }
+  close();
+}
+
+function posStyle(b, g) {
+  const top = ((b.s - g.start) / 60) * g.hr;
+  const h = Math.max(((b.e - b.s) / 60) * g.hr, MIN_PX) - 2;
+  const n = b.lanes || 1;
+  return `top:${top.toFixed(1)}px;--bh:${h.toFixed(1)}px;height:var(--bh);` +
+    `left:calc(${b.lane} * (100% - 6px) / ${n} + 3px);width:calc((100% - 6px) / ${n} - 2px)`;
+}
+
+function gridHtml(names, byStaff, g, showCx) {
+  const body = ((g.end - g.start) / 60) * g.hr;
+  const minVis = Math.ceil((MIN_PX / g.hr) * 60);
+  const book = can("calendar.book");
+
+  const heads = names.map((name) => {
+    const [bg, line] = coloursFor(name);
+    const n = byStaff.get(name).filter((a) => !a._off).length;
+    const add = book && !/^unassigned$/i.test(name);
+    return `<div class="gx-colhead" style="--col-bg:${bg};--col-line:${line}">
+      <strong>${escapeHtml(name)}</strong><small>${n ? `${n} booking${n === 1 ? "" : "s"}` : "No bookings"}</small>
+      ${add ? `<button type="button" class="cal-col-add" data-action="mappt-add" data-staff="${escapeHtml(name)}"
+        aria-label="Add a booking with ${escapeHtml(name)}" title="Add a booking with ${escapeHtml(name)}">+</button>` : ""}
+      <div class="cal-eod-slot" data-eod-col="${escapeHtml(name)}"></div>
+    </div>`;
+  }).join("");
+
+  let labels = "";
+  for (let m = g.start; m < g.end; m += 30) {
+    labels += `<span class="gx-tl${m % 60 ? " is-half" : ""}" style="top:${(((m - g.start) / 60) * g.hr).toFixed(1)}px">${clockLabel(m, !(m % 60))}</span>`;
+  }
+
+  const cols = names.map((name) => {
+    const list = byStaff.get(name).filter((a) => showCx || !a._off)
+      .sort((x, y) => x._s - y._s || String(x.patientName || "").localeCompare(String(y.patientName || "")));
+    const blocks = groupBlocks(list);
+    layoutLanes(blocks, minVis);
+    const add = book && !/^unassigned$/i.test(name);
+    return `<div class="gx-col"${add ? ` data-staff="${escapeHtml(name)}"` : ""}>${blocks.map((b) => blockHtml(b, g)).join("")}</div>`;
+  }).join("");
+
+  return `<div class="gx" style="--cols:${names.length};--hr:${g.hr}px;--gh:${body.toFixed(1)}px">
+    <div class="gx-corner"></div>${heads}<div class="gx-times">${labels}</div>${cols}</div>`;
+}
+
+/* ---------- One block on the grid ---------- */
+
+// The pencil on a Day Sheet booking. Every booking in the block goes with it, so a visit moves together.
 function editBtnHtml(rows) {
   if (!can("calendar.book")) return "";
   const ids = rows.map((a) => a._i).filter(Number.isInteger);
@@ -510,58 +755,77 @@ function editBtnHtml(rows) {
     aria-label="Change this booking" title="Change booking">${ICON_EDIT}</button>`;
 }
 
-// "1:00 pm - 1:15 pm" → "1:15 pm" (falls back to the start time)
-function endTime(a) {
-  const m = String(a.timeRange || "").match(/[-–]\s*([0-9].*)$/);
-  return m ? m[1].trim() : (a.time || "");
+function statusOf(rows) {
+  const sts = [...new Set(rows.map((a) => String(a.status || "").trim()).filter(Boolean))];
+  return {
+    off: rows.every((a) => a._off),
+    pencil: rows.some((a) => /pencil/i.test(String(a.status || ""))),
+    done: rows.every((a) => /complete|arrived|checked|attended|paid/i.test(String(a.status || ""))),
+    label: sts.filter((s) => !/^confirmed$/i.test(s)).join(" / "),   // Confirmed is the usual, so it isn't shown
+  };
 }
 
-// Several bookings in a row: one card, each treatment with its own time
-// Several bookings in a row: one card, the treatments listed as bullets
-function visitCard(group) {
-  const first = group[0];
-  const last = group[group.length - 1];
-  const lineCls = group.map((a) => statusClass(a.status));
-  const cls = lineCls.every((c) => c === "is-cancelled") ? "is-cancelled"
-    : lineCls.every((c) => c === "is-done") ? "is-done" : "";
+function nameHtml(a) {
+  const name = escapeHtml(a.patientName || "Unknown patient");
+  return a.patientId ? `<a class="gx-name" ${patientHref(a.patientId)}>${name}</a>` : `<span class="gx-name">${name}</span>`;
+}
 
-  const statuses = [...new Set(group.map((a) => String(a.status || "").trim()).filter(Boolean))];
-  const perLine = statuses.length > 1;   // different statuses: show each one beside its treatment
+function blockHtml(b, g) {
+  const rows = b.rows;
+  const a = rows[0];
+  if (a.manual) return manualBlock(b, g);
 
-  const lines = group.map((a, i) => {
-    const svc = (a.services || []).join(", ") || "Appointment";
-    const off = lineCls[i] === "is-cancelled";
-    const st = perLine && a.status
-      ? ` <em class="appt-sstat ${lineCls[i]}">${escapeHtml(a.status)}</em>` : "";
-    return `<span class="appt-service${off ? " is-off" : ""}"><span>${escapeHtml(svc)}</span>${st}</span>`;
-  }).join("");
-
-  const balance = Math.max(0, ...group.map((a) => parseBalance(a.balance)));   // the balance repeats on each booking
+  const st = statusOf(rows);
+  const tiny = ((b.e - b.s) / 60) * g.hr < 34;
+  const cls = ["gx-appt", `gxc-${catOf(rows)}`, st.off && "is-cancelled", st.pencil && "is-pencil", st.done && "is-done", tiny && "is-tiny"]
+    .filter(Boolean).join(" ");
+  const last = rows[rows.length - 1];
+  const when = rows.length > 1 ? `${a.time || ""} – ${endTime(last)}` : (a.time || "");
+  const svc = rows.map((r) => (r.services || []).join(", ") || "Appointment").join(" + ");
+  const res = [...new Set(rows.map((r) => String(r.resources || "").trim()).filter(Boolean))].join(" · ");
+  const owing = Math.max(0, ...rows.map((r) => parseBalance(r.balance)));
   const extras = [
-    !perLine && statuses.length ? `<span class="appt-status ${cls}">${escapeHtml(statuses[0])}</span>` : "",
-    balance > 0 ? `<span class="appt-balance">$${balance.toFixed(2)} owing</span>` : "",
+    st.label ? `<span class="gx-pill${st.off ? " is-off" : st.done ? " is-done" : ""}">${escapeHtml(st.label)}</span>` : "",
+    owing > 0 ? `<span class="gx-pill is-owe">$${owing.toFixed(2)} owing</span>` : "",
+    rows.length > 1 ? `<span class="gx-pill">${rows.length} bookings</span>` : "",
   ].join("");
+  const title = rows.map((r) => [r.timeRange || r.time, (r.services || []).join(", "), r.resources, r.status]
+    .filter(Boolean).join(" · ")).join("\n");
 
-  const inner = `
-    <span class="appt-time">${escapeHtml(first.time || "—")} – ${escapeHtml(endTime(last))}<span class="appt-count">${group.length} bookings</span></span>
-    <span class="appt-name">${escapeHtml(first.patientName || "Unknown patient")}</span>
-    ${changeTagsHtml(group)}
+  return `<div class="${cls}${changeClass(rows)}" data-i="${a._i}" data-rows="${rows.map((r) => r._i).join(",")}"
+    style="${posStyle(b, g)}" title="${escapeHtml(title)}">
+    <div class="gx-l1"><span class="gx-t">${escapeHtml(when)}</span>${nameHtml(a)}</div>
+    <div class="gx-svc">${escapeHtml(svc)}</div>
+    ${res ? `<div class="gx-res">${escapeHtml(res)}</div>` : ""}
+    ${changeTagsHtml(rows)}
     <span class="appt-badges"></span>
-    <span class="appt-services">${lines}</span>
-    ${extras ? `<span class="appt-extras">${extras}</span>` : ""}
-    ${editBtnHtml(group)}`;
-
-  // Hovering over the card shows each booking's time
-  const title = escapeHtml(group.map((a) =>
-    [a.timeRange || a.time, (a.services || []).join(", "), a.resources].filter(Boolean).join(" · ")).join("\n"));
-  const classes = `appt is-visit ${cls}${changeClass(group)}`.trim();
-  const idx = Number.isInteger(first._i)
-    ? ` data-i="${first._i}" data-rows="${group.map((a) => a._i).filter(Number.isInteger).join(",")}"` : "";
-
-  return first.patientId
-    ? `<a class="${classes}"${idx} ${patientHref(first.patientId)} title="${title}">${inner}</a>`
-    : `<div class="${classes}"${idx} title="${title}">${inner}</div>`;
+    ${extras ? `<div class="gx-extras">${extras}</div>` : ""}
+    ${editBtnHtml(rows)}
+  </div>`;
 }
+
+// A booking added in the portal: dashed, tagged, with Edit and Remove
+function manualBlock(b, g) {
+  const a = b.rows[0];
+  const tiny = ((b.e - b.s) / 60) * g.hr < 34;
+  const svc = (a.services || []).join(", ");
+  const id = escapeHtml(a.manualId);
+  const cls = ["gx-appt", "is-manual", `gxc-${catOf([a])}`, a.notInTimely && "is-missing", tiny && "is-tiny"].filter(Boolean).join(" ");
+  return `<div class="${cls}" data-i="${a._i}" style="${posStyle(b, g)}"
+    title="${escapeHtml([a.timeRange || a.time, svc, a.note].filter(Boolean).join(" · "))}">
+    <div class="gx-l1"><span class="gx-t">${escapeHtml(a.time || "")}</span>${nameHtml(a)}</div>
+    ${svc ? `<div class="gx-svc">${escapeHtml(svc)}</div>` : ""}
+    ${a.note ? `<div class="gx-note">${escapeHtml(a.note)}</div>` : ""}
+    <span class="appt-badges"></span>
+    <div class="gx-extras"><span class="gx-pill is-portal">${a.notInTimely ? "Not in Timely yet" : "Added in portal"}${
+      a.createdBy ? ` · ${escapeHtml(a.createdBy)}` : ""}</span></div>
+    ${can("calendar.book") ? `<div class="gx-macts">
+      <button type="button" data-action="mappt-edit" data-id="${id}">Edit</button>
+      <button type="button" data-action="mappt-remove" data-id="${id}">Remove</button></div>` : ""}
+  </div>`;
+}
+
+/* ---------- Badges ---------- */
 
 // [label, class, what it is (shown on hover)]
 const BADGES = {
@@ -601,56 +865,6 @@ function tooSoonHtml(res) {
   const tip = [res.stop ? "Too soon for this treatment." : "Check with the clinician.", ...lines,
     "From Settings → Categories and rules, and their visits as of the last PCN update."].join("\n");
   return `<span class="cb cb-soon${res.stop ? "" : " is-check"}" title="${escapeHtml(tip)}">! ${res.stop ? "Too soon" : "Check"}</span>`;
-}
-
-// A booking added in the portal: tagged, with Edit and Remove
-function manualCard(a) {
-  const services = (a.services || []).map((s) => `<span class="appt-service">${escapeHtml(s)}</span>`).join("");
-  const name = escapeHtml(a.patientName || "Unknown patient");
-  const idx = Number.isInteger(a._i) ? ` data-i="${a._i}"` : "";
-  const id = escapeHtml(a.manualId);
-  return `<div class="appt is-manual${a.notInTimely ? " is-missing" : ""}"${idx} title="${escapeHtml([a.timeRange, a.note].filter(Boolean).join(" · "))}">
-    <span class="appt-time">${escapeHtml(a.time || "—")}</span>
-    ${a.patientId ? `<a class="appt-name" ${patientHref(a.patientId)}>${name}</a>` : `<span class="appt-name">${name}</span>`}
-    <span class="appt-badges"></span>
-    ${services ? `<span class="appt-services">${services}</span>` : ""}
-    ${a.note ? `<span class="appt-note">${escapeHtml(a.note)}</span>` : ""}
-    <span class="appt-manual-tag">${a.notInTimely ? "Not in Timely yet" : "Added in portal"}${a.createdBy ? ` · ${escapeHtml(a.createdBy)}` : ""}</span>
-    ${can("calendar.book") ? `<span class="appt-manual-acts">
-      <button type="button" data-action="mappt-edit" data-id="${id}">Edit</button>
-      <button type="button" data-action="mappt-remove" data-id="${id}">Remove</button></span>` : ""}
-  </div>`;
-}
-
-function apptCard(a) {
-  if (a.manual) return manualCard(a);
-  const services = (a.services || [])
-    .map((s) => `<span class="appt-service">${escapeHtml(s)}</span>`)
-    .join("");
-
-  const cls = statusClass(a.status);
-  const balance = parseBalance(a.balance);
-  const extras = [
-    a.status ? `<span class="appt-status ${cls}">${escapeHtml(a.status)}</span>` : "",
-    balance > 0 ? `<span class="appt-balance">$${balance.toFixed(2)} owing</span>` : "",
-  ].join("");
-
-  const inner = `
-    <span class="appt-time">${escapeHtml(a.time || "—")}</span>
-    <span class="appt-name">${escapeHtml(a.patientName || "Unknown patient")}</span>
-    ${changeTagsHtml([a])}
-    <span class="appt-badges"></span>
-    ${services ? `<span class="appt-services">${services}</span>` : ""}
-    ${extras ? `<span class="appt-extras">${extras}</span>` : ""}
-    ${editBtnHtml([a])}`;
-
-  const title = escapeHtml([a.timeRange || a.time, a.resources].filter(Boolean).join(" · "));
-  const classes = `appt ${cls}${changeClass([a])}`.trim();
-  const idx = Number.isInteger(a._i) ? ` data-i="${a._i}"` : "";
-
-  return a.patientId
-    ? `<a class="${classes}"${idx} ${patientHref(a.patientId)} title="${title}">${inner}</a>`
-    : `<div class="${classes}"${idx} title="${title}">${inner}</div>`;
 }
 
 /* ---------- End of Day button ---------- */
