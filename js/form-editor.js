@@ -39,6 +39,7 @@ import { tagPickerHtml, collectTagNodes, applyTagNodes, SAMPLE_TAGS, formFieldTa
 import { mountRichTextField } from "./rich-field.js";
 import { onlineBlockers, ONLINE_NO_CATS } from "./form-live.js";
 import { listStaffDetails } from "./staff-details.js";
+import { callApi } from "./appointments.js";
 
 const UI = {
   up: '<polyline points="18 15 12 9 6 15"/>',
@@ -817,6 +818,39 @@ export async function mountFormEditor(container, { templateId, staff }) {
     .catch((err) => { console.warn("Staff not loaded:", err); staffList = []; });
   let onlineSaving = Promise.resolve();
 
+  // The form offered after someone unsubscribes from marketing emails (one for the clinic, kept in Apps Script)
+  let unsub = { id: "", can: false, saving: false };
+  callApi({ action: "marketing", op: "unsubForm" })
+    .then((r) => { unsub = { id: String((r && r.formId) || ""), can: true, saving: false }; if (root.isConnected && sel === FORM) renderInspector(); })
+    .catch(() => { unsub = { id: "", can: false, saving: false }; });   // no Marketing access: the tick isn't shown
+
+  function unsubHtml() {
+    if (!unsub.can) return "";
+    const mine = unsub.id === templateId;
+    return `<label class="fe-check"><input type="checkbox" data-unsub${mine ? " checked" : ""}${unsub.saving ? " disabled" : ""} />
+        Offer it to patients who unsubscribe from marketing emails</label>
+      <small class="fe-note">They're unsubscribed first, then offered this form. Filling it in is optional. Only one form is offered${
+        unsub.id && !mine ? ", so ticking this replaces the one chosen now" : ""}.</small>`;
+  }
+
+  async function saveUnsub(on) {
+    const was = unsub.id;
+    unsub = { ...unsub, saving: true, id: on ? templateId : "" };
+    renderInspector();
+    try {
+      const r = await callApi({ action: "marketing", op: "unsubFormSet", formId: on ? templateId : "" });
+      if (r && r.problem) throw new Error(r.problem);
+      showToast(on ? "Patients who unsubscribe are now offered this form." : "No form is offered after unsubscribing now.");
+    } catch (err) {
+      console.error("Unsubscribe form not saved:", err);
+      unsub.id = was;
+      showToast(err && err.message && !err.code ? err.message : "Not saved. Try again.");
+    } finally {
+      unsub.saving = false;
+      if (root.isConnected && sel === FORM) renderInspector();
+    }
+  }
+
   function onlineHtml() {
     const head = '<span class="fe-insp-label">Patients fill it in online</span>';
     if (ONLINE_NO_CATS.includes(tpl.category)) {
@@ -849,6 +883,7 @@ export async function mountFormEditor(container, { templateId, staff }) {
           ids.has(s.id) ? " checked" : ""} /> ${esc(s.name)}</label>`).join("") : '<small class="fe-note">No staff found.</small>') : '<small class="fe-note">Loading staff…</small>'}</div>
         <small class="fe-note">Nobody ticked: the Admins are told.</small>
         <label class="fe-check"><input type="checkbox" data-online="todo"${o.todo !== false ? " checked" : ""} /> Add a to-do to their task list</label>
+        ${unsubHtml()}
         ${afterHtml}
         ${status !== "live" ? '<small class="fe-note">Publish the form so patients can open it.</small>' : ""}` : ""}
       <small class="fe-note">Their name, email and other details are filled in for them (never their Medicare details). It's saved to their record as
@@ -2235,6 +2270,7 @@ export async function mountFormEditor(container, { templateId, staff }) {
 
   insp.addEventListener("input", (e) => {
     if (e.target.closest(".re")) return;
+    if (e.target.dataset.unsub !== undefined) { saveUnsub(e.target.checked); return; }
     if (e.target.dataset.onlineAfter !== undefined) { saveAfter(e.target); return; }
     if (e.target.dataset.online !== undefined || e.target.dataset.onlineStaff !== undefined) { saveOnline(e.target); return; }
     const el = e.target;

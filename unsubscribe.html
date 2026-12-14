@@ -21,6 +21,11 @@
     button.quiet { background: none; color: var(--teal); text-decoration: underline; min-width: 0; height: auto; padding: 8px; }
     button[disabled] { opacity: .6; cursor: default; }
     .small { margin-top: 18px; font-size: 13px; }
+    .reason { margin: 18px 0 6px; padding: 16px; border-radius: 12px; background: #f0fdfa; }
+    .reason p { margin: 0 0 12px; color: var(--ink); }
+    a.go { display: inline-block; padding: 12px 22px; border-radius: 10px; background: var(--teal); color: #fff;
+      font-weight: 600; text-decoration: none; }
+    .thanks { margin: 18px 0 6px; color: var(--teal); font-weight: 600; }
     [hidden] { display: none !important; }
   </style>
 </head>
@@ -40,6 +45,11 @@
       <h1>You've been unsubscribed</h1>
       <p>We won't send news or offers to <strong data-role="email"></strong> any more.
         You'll still get emails about your appointments and treatments.</p>
+      <div class="reason" data-role="reason-box" hidden>
+        <p>Would you tell us why? It's optional and takes about a minute.</p>
+        <a class="go" data-role="reason-link" href="#">Tell us why</a>
+      </div>
+      <p class="thanks" data-role="reason-done" hidden>Thanks for telling us why.</p>
       <button type="button" class="quiet" data-act="resubscribe">Unsubscribed by mistake? Resubscribe</button>
     </div>
 
@@ -79,6 +89,10 @@
         return;
       }
       document.querySelectorAll('[data-role="email"]').forEach((el) => { el.textContent = r.email; });
+      const box = document.querySelector('[data-role="reason-box"]');
+      box.hidden = !(r.form && !r.formDone);
+      if (r.form) document.querySelector('[data-role="reason-link"]').href = r.form;
+      document.querySelector('[data-role="reason-done"]').hidden = !r.formDone;
       show(r.bounced ? "bounced" : r.subscribed ? "on" : "off");
     }
 
