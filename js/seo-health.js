@@ -4,6 +4,7 @@
 import { db, auth } from "./firebase-config.js";
 import { contentHtml, contentClick, recheckPages, altBody, fixApi, fixErr, askConfirm, injectCss as fxCss } from "./seo-content.js";
 import { peekLeads, leadsByPage } from "./seo-leads.js?v=3";
+import { loadConflicts, conflictsHtml, conflictsClick, conflictsBadge } from "./seo-conflicts.js";
 import {
   doc, getDoc, setDoc, collection, query, where, getDocs, serverTimestamp,
 } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
@@ -256,6 +257,8 @@ export async function loadHealth() {
     getDocs(collection(db, "seo_issues"))
       .then((snap) => snap.docs.forEach((d) => { out.status[d.id] = d.data(); }))
       .catch((e) => console.warn("SEO issue statuses not read:", e)),
+    loadConflicts().then((x) => { out.conflicts = x; })   // Site health → Conflicts (SeoConflicts.gs)
+      .catch((e) => console.warn("SEO conflicts not read:", e)),
     getDoc(doc(db, "seo_settings", "healthskip")).then((x) => {   // Pages not to check
       let l = [];
       try { l = JSON.parse((x.exists() && x.data().json) || "[]"); } catch { l = []; }
@@ -1406,16 +1409,18 @@ export function viewHealth(wrap, c, ui) {
         ${tab("speed", "Speed", avg != null && avg < 50 ? n("slow", "red") : "")}
         ${tab("engage", "Visitors", n(hb, "amber"))}
         ${tab("index", "In Google", n(notIn, "red"))}
+        ${(() => { const b = conflictsBadge(H); return tab("conflicts", "Conflicts", n(b.n, b.high ? "red" : "amber")); })()}
       </div>
       <p class="seo-sh-note">${[st.linksChecked != null ? `${st.linksChecked} of ${st.linksFound} internal links checked` : "",
         c.isAdmin ? `Star pages (☆) in the <a href="#/seo/pages">Pages tab</a> to check them` : "",
         (H.skip || []).length || canSkip ? `<button type="button" class="seo-sh-link" data-h-skips>${(H.skip || []).length
           ? `🚫 ${plural(H.skip.length, "page")} not checked` : "Pages not to check"}</button>` : ""].filter(Boolean).join(" · ")}</p>
-      ${ui.hview === "content" ? contentHtml(c, ui) : ui.hview === "speed" ? speedHtml() : ui.hview === "engage" ? engageHtml()
+      ${ui.hview === "conflicts" ? conflictsHtml(c, ui) : ui.hview === "content" ? contentHtml(c, ui) : ui.hview === "speed" ? speedHtml() : ui.hview === "engage" ? engageHtml()
         : ui.hview === "index" ? indexHtml() : issuesHtml(all, fx)}`;
   }
   wrap.onclick = async (e) => {
     if (await hxClick(e)) return;   // one-click fixes and Fix with the Advisor (first: some sit inside a row that opens the page panel)
+    if (await conflictsClick(e, c, ui, draw)) return;   // Conflicts: its own buttons (data-cf-…)
     // Pages not to check: open the card, add a page, take one off
     const skB = e.target.closest("[data-h-skip],[data-h-skips],[data-h-skipadd],[data-h-skipone],[data-h-unskip]");
     if (skB && wrap.contains(skB)) {

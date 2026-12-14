@@ -1888,6 +1888,11 @@ match /inv_count_drafts/{id} {
       allow delete: if false;
     }
 
+    match /seo_conflicts/{id} {
+      allow read: if can('menu.seo');
+      allow write: if false;
+    }
+
     // Each day's list. Made once a day by the SEO team; tasks can be added during the day, never taken off.
     match /seo_task_days/{day} {
       allow read: if can('menu.seo');
