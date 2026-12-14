@@ -828,7 +828,7 @@ export async function mountFormEditor(container, { templateId, staff }) {
     if (!unsub.can) return "";
     const mine = unsub.id === templateId;
     return `<label class="fe-check"><input type="checkbox" data-unsub${mine ? " checked" : ""}${unsub.saving ? " disabled" : ""} />
-        Offer it to patients who unsubscribe from marketing emails</label>
+        Offer it to patients who opt out of marketing emails or texts</label>
       <small class="fe-note">They're unsubscribed first, then offered this form. Filling it in is optional. Only one form is offered${
         unsub.id && !mine ? ", so ticking this replaces the one chosen now" : ""}.</small>`;
   }

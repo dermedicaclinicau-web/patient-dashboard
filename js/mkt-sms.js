@@ -15,6 +15,9 @@ const COL = "mkt_campaigns";
 const LIST_HREF = "#/tasks/marketing/campaigns";
 const BACK = `<a class="back-link" href="${LIST_HREF}">← Campaigns</a>`;
 const STOP_LINE = "Reply STOP to opt out.";
+// {Opt out link}: each text gets its own link (Code.gs → smsOptUrl_). This example is the same length, so the count is right.
+const OPT_RE = /\{\s*opt out link\s*\}/i;
+const OPT_SAMPLE = "https://dermedicaclinicau-web.github.io/patient-dashboard/unsubscribe.html?c=Ab3dE6gH9";
 const MAX_TEXT = 560;
 const PACE_MINS = [[10, "10 minutes"], [20, "20 minutes"], [30, "30 minutes"], [60, "1 hour"]];
 const PACE_DEFAULT = { n: 25, mins: 30 };
@@ -65,19 +68,22 @@ const FILL = {
   next: ["{Next appointment}", "Their next booked appointment, if they have one"],
   interest: ["{Interest}", "What they enquired about"],
   phone: ["{Clinic phone}", "The clinic's number (Recall settings → Texts)"],
+  optout: ["{Opt out link}", "A link they tap to stop texts, then tell us why. About 86 characters."],
 };
 const FILLS_BY = {
-  patients: [FILL.first, FILL.last, FILL.next, FILL.phone],
-  recall: [FILL.first, FILL.treatment, FILL.months, FILL.due, FILL.seen, FILL.phone],
-  prospects: [FILL.first, FILL.interest, FILL.phone],
-  list: [FILL.first, FILL.last, FILL.next, FILL.phone],
+  patients: [FILL.first, FILL.last, FILL.next, FILL.phone, FILL.optout],
+  recall: [FILL.first, FILL.treatment, FILL.months, FILL.due, FILL.seen, FILL.phone, FILL.optout],
+  prospects: [FILL.first, FILL.interest, FILL.phone, FILL.optout],
+  list: [FILL.first, FILL.last, FILL.next, FILL.phone, FILL.optout],
 };
 const KNOWN_BY = {
-  patients: ["first name", "full name", "last visit", "next appointment", "clinic phone"],
-  recall: ["first name", "full name", "treatment", "main treatment", "months", "due date", "last visit", "last seen with", "clinic phone"],
-  prospects: ["first name", "full name", "interest", "clinic phone"],
-  list: ["first name", "full name", "last visit", "next appointment", "clinic phone"],
+  patients: ["first name", "full name", "last visit", "next appointment", "clinic phone", "opt out link"],
+  recall: ["first name", "full name", "treatment", "main treatment", "months", "due date", "last visit", "last seen with",
+    "clinic phone", "opt out link"],
+  prospects: ["first name", "full name", "interest", "clinic phone", "opt out link"],
+  list: ["first name", "full name", "last visit", "next appointment", "clinic phone", "opt out link"],
 };
+
 const PLACEHOLDER = {
   patients: "Hi {First name}, it's Dermedica. It's been a while since we've seen you. Reply YES and we'll call you to book.",
   recall: "Hi {First name}, it's Dermedica. You're due for your {Treatment}. Reply YES and we'll call you to book.",
@@ -394,6 +400,7 @@ export function mountSmsDraft(page, c, staff) {
           <div class="mb-tags" data-role="fills"></div>
           <small class="fe-note" data-role="len"></small>
           <p class="fe-note">“${STOP_LINE}” is added to the end of every text. <span data-role="replyNote"></span></p>
+          <p class="fe-note" data-role="optNote" hidden></p>
           <div class="sc-test">
             <input class="fe-input" data-role="testTo" inputmode="tel" placeholder="Your mobile" value="${esc(testTo)}" aria-label="Send a test to" />
             <button type="button" class="lh-btn" data-act="test">Send a test</button>
@@ -580,7 +587,8 @@ export function mountSmsDraft(page, c, staff) {
   const people = () => (lastCount && Array.isArray(lastCount.people) ? lastCount.people : null);
   const leftOutOf = () => { const p = people(); if (!p) return 0; const s = exSet(); return p.filter((x) => s.has(x.m)).length; };
   const sendCount = () => (lastCount ? Math.max(0, Number(lastCount.count || 0) - leftOutOf()) : 0);
-  const vals = () => sample || sampleVals(opts && opts.phone);
+  // The server's sample has no opt-out link (each text gets its own), so an example of the same length is used
+  const vals = () => ({ ...(sample || sampleVals(opts && opts.phone)), "opt out link": OPT_SAMPLE });
   const textParts = () => smsLength(withStop(fill(c.text, vals()))).parts;
 
   function drawCount() {
@@ -697,6 +705,14 @@ export function mountSmsDraft(page, c, staff) {
       (L.uni ? ` · <span class="du-warn">${esc(L.odd.slice(0, 5).join(" "))} ${L.odd.length === 1 ? "isn't" : "aren't"} a standard text
         character, so each text holds 70 characters, not 160. Straight quotes ' " are fine.</span>` : "") +
       (bad.length ? ` · <span class="du-warn">{${esc(bad.join("}, {"))}} can't be filled in for this list</span>` : "");
+    const optNote = $("optNote");
+    optNote.hidden = !OPT_RE.test(c.text);
+    if (!optNote.hidden) {
+      optNote.textContent = "{Opt out link} opens a page where they can stop texts straight away. After that it offers the " +
+        "form ticked in Form Builder (“Offer it to patients who unsubscribe”), if there is one. The link is about 86 characters, " +
+        "so most texts take 2 parts." +
+        (src() === "prospects" ? " Prospects who aren't patients yet can still opt out, but aren't offered the form." : "");
+    }
   }
 
   async function sendTest() {

@@ -18434,3 +18434,5 @@ dialog.lh-dialog.st-edit-dlg[open] { display: flex; flex-direction: column; }
   .stx-foot .lh-btn { flex: 1; }
 }
 @media (prefers-reduced-motion: reduce) { .stx-sw-ui, .stx-sw-ui::after, .stx-nav button { transition: none; } }
+
+.sc-bubble { overflow-wrap: anywhere; }

@@ -4,7 +4,7 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <meta name="robots" content="noindex" />
-  <title>Email preferences · Dermedica</title>
+  <title>Your preferences · Dermedica</title>
   <style>
     :root { --teal: #0f766e; --ink: #1e293b; --muted: #64748b; }
     * { box-sizing: border-box; }
@@ -26,31 +26,33 @@
     a.go { display: inline-block; padding: 12px 22px; border-radius: 10px; background: var(--teal); color: #fff;
       font-weight: 600; text-decoration: none; }
     .thanks { margin: 18px 0 6px; color: var(--teal); font-weight: 600; }
+    .test { margin: 0 0 14px; padding: 8px 12px; border-radius: 8px; background: #fffbeb; color: #92400e; font-size: 13px; }
     [hidden] { display: none !important; }
   </style>
 </head>
 <body>
   <main class="card" aria-live="polite">
     <p class="brand">DERMEDICA</p>
+    <p class="test" data-role="test" hidden>This is a test link. Nothing is saved.</p>
     <div data-v="loading"><p>Loading…</p></div>
 
     <div data-v="on" hidden>
-      <h1>Unsubscribe from marketing emails?</h1>
-      <p>You're receiving Dermedica news and offers at <strong data-role="email"></strong>.</p>
-      <button type="button" data-act="unsubscribe">Unsubscribe</button>
-      <p class="small">You'll still get emails about your appointments and treatments.</p>
+      <h1 data-w="onTitle"></h1>
+      <p><span data-w="onText"></span> <strong data-role="email"></strong>.</p>
+      <button type="button" data-act="unsubscribe" data-w="onBtn"></button>
+      <p class="small" data-w="onSmall"></p>
     </div>
 
     <div data-v="off" hidden>
-      <h1>You've been unsubscribed</h1>
-      <p>We won't send news or offers to <strong data-role="email"></strong> any more.
-        You'll still get emails about your appointments and treatments.</p>
+      <h1 data-w="offTitle"></h1>
+      <p><span data-w="offText"></span> <strong data-role="email"></strong> <span data-w="offText2"></span></p>
       <div class="reason" data-role="reason-box" hidden>
         <p>Would you tell us why? It's optional and takes about a minute.</p>
         <a class="go" data-role="reason-link" href="#">Tell us why</a>
       </div>
       <p class="thanks" data-role="reason-done" hidden>Thanks for telling us why.</p>
-      <button type="button" class="quiet" data-act="resubscribe">Unsubscribed by mistake? Resubscribe</button>
+      <p class="small" data-role="locked" hidden>To get texts from us again, call the clinic.</p>
+      <button type="button" class="quiet" data-act="resubscribe" data-w="again"></button>
     </div>
 
     <div data-v="bounced" hidden>
@@ -60,39 +62,82 @@
 
     <div data-v="bad" hidden>
       <h1>This link isn't working</h1>
-      <p data-role="why">It may have been copied incompletely. Use the Unsubscribe link at the bottom of the email again,
-        or reply to the email and we'll take you off the list.</p>
+      <p data-role="why"></p>
     </div>
   </main>
 
   <script>
     const API = "https://script.google.com/macros/s/AKfycbzb4J7itwDNblPVtBbbZoxdcd2DOqmiZTMXeI7lnRIKuCV92YjJ6hHgS74wz3G9uqOuSA/exec";
-    const token = new URLSearchParams(location.search).get("t") || "";
+    const q = new URLSearchParams(location.search);
+    const token = q.get("t") || "";   // an email's Unsubscribe link
+    const code = q.get("c") || "";    // a text's opt-out link
+
+    const WORDS = {
+      email: {
+        title: "Email preferences · Dermedica",
+        onTitle: "Unsubscribe from marketing emails?",
+        onText: "You're receiving Dermedica news and offers at",
+        onBtn: "Unsubscribe",
+        onSmall: "You'll still get emails about your appointments and treatments.",
+        offTitle: "You've been unsubscribed",
+        offText: "We won't send news or offers to",
+        offText2: "any more. You'll still get emails about your appointments and treatments.",
+        again: "Unsubscribed by mistake? Resubscribe",
+        bad: "It may have been copied incompletely. Use the Unsubscribe link at the bottom of the email again, or reply to the email and we'll take you off the list.",
+        server: "Something went wrong on our side. Please try again, or reply to the email and we'll take you off the list.",
+      },
+      sms: {
+        title: "Text preferences · Dermedica",
+        onTitle: "Stop marketing texts from Dermedica?",
+        onText: "You're getting Dermedica news and offers by text at",
+        onBtn: "Stop texts",
+        onSmall: "We'll also stop sending you news and offers by email. You'll still hear from us about your appointments.",
+        offTitle: "You won't get marketing texts any more",
+        offText: "We won't text news or offers to",
+        offText2: "any more. You'll still hear from us about your appointments.",
+        again: "Opted out by mistake? Start texts again",
+        bad: "It may have been copied incompletely. Reply STOP to the text instead and we'll stop texting you.",
+        server: "Something went wrong on our side. Please try again, or reply STOP to the text.",
+      },
+    };
+    let channel = code ? "sms" : "email";
+
     const views = document.querySelectorAll("[data-v]");
     const show = (v) => views.forEach((el) => { el.hidden = el.dataset.v !== v; });
+    const say = () => {
+      const w = WORDS[channel];
+      document.querySelectorAll("[data-w]").forEach((el) => { el.textContent = w[el.dataset.w] || ""; });
+      document.querySelector('[data-role="why"]').textContent = w.bad;
+      document.title = w.title;
+    };
+    say();
 
     async function call(op) {
       const res = await fetch(API, {
         method: "POST",
         headers: { "Content-Type": "text/plain;charset=utf-8" },   // no preflight: Apps Script accepts this
-        body: JSON.stringify({ action: "marketingPublic", op, t: token }),
+        body: JSON.stringify({ action: "marketingPublic", op, t: token, c: code }),
       });
       return res.json();
     }
 
     function render(r) {
       if (!r || r.problem) {
-        if (r && r.problem === "BUSY") document.querySelector('[data-role="why"]').textContent = "Please try again in a little while.";
-        if (r && r.problem === "SERVER") document.querySelector('[data-role="why"]').textContent =
-          "Something went wrong on our side. Please try again, or reply to the email and we'll take you off the list.";
+        const why = document.querySelector('[data-role="why"]');
+        if (r && r.problem === "BUSY") why.textContent = "Please try again in a little while.";
+        if (r && r.problem === "SERVER") why.textContent = WORDS[channel].server;
         show("bad");
         return;
       }
+      if (r.channel === "sms" && channel !== "sms") { channel = "sms"; say(); }
+      document.querySelector('[data-role="test"]').hidden = !r.test;
       document.querySelectorAll('[data-role="email"]').forEach((el) => { el.textContent = r.email; });
-      const box = document.querySelector('[data-role="reason-box"]');
-      box.hidden = !(r.form && !r.formDone);
+      document.querySelector('[data-role="reason-box"]').hidden = !(r.form && !r.formDone);
       if (r.form) document.querySelector('[data-role="reason-link"]').href = r.form;
       document.querySelector('[data-role="reason-done"]').hidden = !r.formDone;
+      const locked = r.locked === true;   // opted out by STOP or in Textmagic: only the clinic can undo it
+      document.querySelector('[data-role="locked"]').hidden = !locked;
+      document.querySelector('[data-act="resubscribe"]').hidden = locked;
       show(r.bounced ? "bounced" : r.subscribed ? "on" : "off");
     }
 
@@ -105,7 +150,7 @@
       finally { b.disabled = false; }
     });
 
-    if (!token) show("bad");
+    if (!token && !code) show("bad");
     else call("status").then(render).catch(() => render({ problem: "SERVER" }));
   </script>
 </body>
