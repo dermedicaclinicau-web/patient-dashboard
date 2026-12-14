@@ -22,6 +22,7 @@ const TABS = [
   ["pricing", "Services and pricing"],
   ["sod", "Start of Day"],
   ["eod", "End of Day"],
+  ["session", "Log-out times"],
   ["flows", "Email flows"],
   ["system-emails", "System emails"],
 ];
@@ -107,6 +108,15 @@ export function mountSettings(container, { param = "", staff = null } = {}) {
   else if (tab === "sod") mountSodSettings(body, { staff });
   else if (tab === "eod") mountEndOfDaySettings(body, { staff });
   else if (tab === "tabs") mountTabSettings(body, { staff });
+  else if (tab === "session") {
+    // Loaded only when opened, so a problem here never stops the other tabs
+    import("./session-settings.js")
+      .then((m) => { if (body.isConnected) m.mountSessionSettings(body, { staff, embedded: true }); })
+      .catch((err) => {
+        console.error("Log-out times failed to load:", err);
+        if (body.isConnected) body.innerHTML = '<div class="state error"><strong>Log-out times couldn\'t load</strong>Refresh and try again.</div>';
+      });
+  }
   else mountRecordingSettings(body, { staff, embedded: true });
 }
 

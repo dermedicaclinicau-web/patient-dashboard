@@ -11,17 +11,18 @@ const DEF_IDLE = 30, DEF_HOURS = 12;                     // the same as idle-log
 const idleText = (m) => (m === 0 ? "Never" : m < 60 ? `${m} minutes` : m === 60 ? "1 hour" : `${m / 60} hours`);
 const hoursText = (h) => `${h} hour${h === 1 ? "" : "s"}`;
 
-export async function mountSessionSettings(el, { staff } = {}) {
+export async function mountSessionSettings(el, { staff, embedded = false } = {}) {
   injectCss();
-  el.innerHTML = '<section class="page"><div class="skeleton sm"></div></section>';
+  const box = (html) => (embedded ? html : `<section class="page">${html}</section>`);   // inside System configuration: no page of its own
+  el.innerHTML = box('<div class="skeleton sm"></div>');
   let d = {};
   try {
     const s = await getDoc(doc(db, "session_settings", "main"));
     d = s.exists() ? s.data() : {};
   } catch (err) {
     console.error("Log-out times not read:", err);
-    el.innerHTML = `<section class="page"><div class="state error"><strong>Couldn't load the log-out times</strong>
-      ${/permission/i.test(String(err && err.message)) ? "You don't have permission to see these." : "Refresh and try again."}</div></section>`;
+    el.innerHTML = box(`<div class="state error"><strong>Couldn't load the log-out times</strong>
+      ${/permission/i.test(String(err && err.message)) ? "You don't have permission to see these." : "Refresh and try again."}</div>`);
     return;
   }
   let people = [], staffErr = "";
@@ -50,8 +51,8 @@ export async function mountSessionSettings(el, { staff } = {}) {
       <td><select class="ss-sel" data-ss-ph aria-label="Most hours: ${esc(p.name)}"><option value="">Same as everyone</option>${opt(HOURS, ph, hoursText)}</select></td></tr>`;
   };
 
-  el.innerHTML = `<section class="page ss">
-    <div class="page-head"><h2>Log-out times</h2></div>
+  el.innerHTML = `<${embedded ? 'div class="ss"' : 'section class="page ss"'}>
+    ${embedded ? "" : '<div class="page-head"><h2>Log-out times</h2></div>'}
     <p class="ss-lead">The portal logs out by itself to keep patient information private on shared computers and iPads.
       Changes apply on every open computer within a few seconds.</p>
     <div class="ss-card"><h3>Everyone</h3>
@@ -72,7 +73,7 @@ export async function mountSessionSettings(el, { staff } = {}) {
     <div class="ss-bar"><button type="button" class="ss-save" data-ss-save>Save</button>
       <span class="ss-note" data-ss-msg>${saved ? `Last saved by ${esc(d.updatedByName || "an Admin")} · ${esc(saved.toLocaleString("en-AU",
         { day: "numeric", month: "short", hour: "numeric", minute: "2-digit" }))}` : "Not saved yet: everyone has 30 minutes and 12 hours."}</span></div>
-  </section>`;
+  </${embedded ? "div" : "section"}>`;
 
   el.querySelector("[data-ss-save]").addEventListener("click", async () => {
     const btn = el.querySelector("[data-ss-save]"), msg = el.querySelector("[data-ss-msg]");

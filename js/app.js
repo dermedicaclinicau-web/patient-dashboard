@@ -417,8 +417,6 @@ const PAGES = {
     }
     if (top === "sod" && sub === "announcements") return lazyPage("./sod-announcements.js", "Announcements",
       (m, e) => m.mountSodAnnouncements(e, { staff: currentStaff }))(el, param);
-    if (top === "session") return lazyPage("./session-settings.js", "Log-out times",
-      (m, e) => m.mountSessionSettings(e, { staff: currentStaff }))(el, param);
     if (top === "flows") return lazyPage("./email-flows.js", "Email flows",
       (m, e, p) => m.mountEmailFlows(e, { param: p, staff: currentStaff }))(el, param);
     if (top === "system-emails") return lazyPage("./system-emails.js", "System emails",
