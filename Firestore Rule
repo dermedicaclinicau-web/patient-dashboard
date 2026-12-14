@@ -38,7 +38,7 @@ service cloud.firestore {
         && request.resource.data.updatedBy == request.auth.uid;
     }
 
-    
+
     match /rx_settings/{docId} {
   allow read: if request.auth != null
     && (isAdmin() || 'rx.write' in request.auth.token.get('perms', []));
@@ -85,28 +85,26 @@ service cloud.firestore {
     }
 
     match /mkt_templates/{id} {
-      allow read: if isStaff();
-      allow create: if isStaff() && validSpecialist(request.resource.data)  
-    allow read: if can('marketing.manage');
-    allow create: if can('marketing.manage')
-      && request.resource.data.name is string && request.resource.data.name.size() > 0 && request.resource.data.name.size() <= 120
-      && request.resource.data.html is string && request.resource.data.html.size() < 400000
-      && request.resource.data.design is map
-      && request.resource.data.get('timely', {}) is map && request.resource.data.get('timely', {}).size() <= 50
-      && request.resource.data.get('offers', []) is list && request.resource.data.get('offers', []).size() <= 50
-      && request.resource.data.get('offersPending', 0) is int
-      && request.resource.data.createdByUid == request.auth.uid;
-    allow update: if can('marketing.manage')
-      && request.resource.data.name is string && request.resource.data.name.size() > 0 && request.resource.data.name.size() <= 120
-      && request.resource.data.html is string && request.resource.data.html.size() < 400000
-      && request.resource.data.design is map
-      && request.resource.data.get('timely', {}) is map && request.resource.data.get('timely', {}).size() <= 50
-      && request.resource.data.get('offers', []) is list && request.resource.data.get('offers', []).size() <= 50
-      && request.resource.data.get('offersPending', 0) is int
-      && request.resource.data.createdByUid == resource.data.createdByUid
-      && request.resource.data.updatedByUid == request.auth.uid;
-    allow delete: if false;
-  }
+      allow read: if can('marketing.manage');
+      allow create: if can('marketing.manage')
+        && request.resource.data.name is string && request.resource.data.name.size() > 0 && request.resource.data.name.size() <= 120
+        && request.resource.data.html is string && request.resource.data.html.size() < 400000
+        && request.resource.data.design is map
+        && request.resource.data.get('timely', {}) is map && request.resource.data.get('timely', {}).size() <= 50
+        && request.resource.data.get('offers', []) is list && request.resource.data.get('offers', []).size() <= 50
+        && request.resource.data.get('offersPending', 0) is int
+        && request.resource.data.createdByUid == request.auth.uid;
+      allow update: if can('marketing.manage')
+        && request.resource.data.name is string && request.resource.data.name.size() > 0 && request.resource.data.name.size() <= 120
+        && request.resource.data.html is string && request.resource.data.html.size() < 400000
+        && request.resource.data.design is map
+        && request.resource.data.get('timely', {}) is map && request.resource.data.get('timely', {}).size() <= 50
+        && request.resource.data.get('offers', []) is list && request.resource.data.get('offers', []).size() <= 50
+        && request.resource.data.get('offersPending', 0) is int
+        && request.resource.data.createdByUid == resource.data.createdByUid
+        && request.resource.data.updatedByUid == request.auth.uid;
+      allow delete: if false;
+    }
 
   match /mkt_bank_images/{id} {
     allow read: if can('marketing.manage');
@@ -1823,12 +1821,13 @@ match /inv_count_drafts/{id} {
       allow read: if can('menu.seo');
       allow create, update: if can('seo.work')
         && request.resource.data.keys().hasOnly(['key','label','path','status','note','by','byName','at'])
-        && request.resource.data.status in ['open','ignored']
+        && (request.resource.data.status in ['open','ignored']
+          // Conflicts → Mark done. Only conflict ids; other issues are marked fixed by Apps Script after a one-click fix.
+          || (request.resource.data.status == 'fixed' && id.matches('x_[a-f0-9]{20}')))
         && request.resource.data.by == request.auth.uid
         && request.resource.data.note is string && request.resource.data.note.size() <= 1000;
       allow delete: if can('seo.manage');
     }
-
     match /seo_opps/{id} {
       allow read: if can('menu.seo');
       allow create, update: if can('seo.work')
