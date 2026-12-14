@@ -819,13 +819,28 @@ export async function mountFormEditor(container, { templateId, staff }) {
   let onlineSaving = Promise.resolve();
 
   // The form offered after someone unsubscribes from marketing emails (one for the clinic, kept in Apps Script)
-  let unsub = { id: "", can: false, saving: false };
+  let unsub = { id: "", can: false, saving: false, why: "" };
   callApi({ action: "marketing", op: "unsubForm" })
-    .then((r) => { unsub = { id: String((r && r.formId) || ""), can: true, saving: false }; if (root.isConnected && sel === FORM) renderInspector(); })
-    .catch(() => { unsub = { id: "", can: false, saving: false }; });   // no Marketing access: the tick isn't shown
+    .then((r) => {
+      if (r && (r.problem || r.ok === false)) throw new Error(r.problem || r.error || "");
+      unsub = { id: String((r && r.formId) || ""), can: true, saving: false, why: "" };
+    })
+    .catch((err) => {
+      const msg = String((err && err.message) || "");
+      console.warn("Opt-out form setting not loaded:", err);
+      // No Marketing access: the tick isn't shown. Anything else: say why, so it can be fixed.
+      unsub = { id: "", can: false, saving: false,
+        why: /forbidden|access/i.test(msg) ? "" : msg || "no answer from Apps Script" };
+    })
+    .finally(() => { if (root.isConnected && sel === FORM) renderInspector(); });
 
   function unsubHtml() {
-    if (!unsub.can) return "";
+    if (!unsub.can) {
+      return unsub.why
+        ? `<small class="fe-note fe-bad">The opt-out form setting couldn't load (${esc(unsub.why)}).
+            Deploy Code.gs as a new version, then reload this page.</small>`
+        : "";
+    }
     const mine = unsub.id === templateId;
     return `<label class="fe-check"><input type="checkbox" data-unsub${mine ? " checked" : ""}${unsub.saving ? " disabled" : ""} />
         Offer it to patients who opt out of marketing emails or texts</label>
