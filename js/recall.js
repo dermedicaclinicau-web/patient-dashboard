@@ -13,7 +13,12 @@ import { callApi } from "./appointments.js";
 import { confirmDialog } from "./dialog.js";
 import { showToast } from "./utils.js";
 import { normRecallSettings } from "./recall-settings.js";
-import { installRecallEmail, openRecallEmail } from "./recall-email.js"; installRecallEmail();
+import { installRecallEmail, openRecallEmail, valuesFor } from "./recall-email.js"; installRecallEmail();
+import { loadRecallEmailTemplates } from "./recall-emails.js";
+import { getLetterhead } from "./form-templates.js";
+import { fillTemplate, fillTemplateHtml, emailShell, clinicDetails } from "./task-tokens.js";
+import { hydrateRichImages } from "./rich-html.js";
+import { fillDateTokens } from "./date-tokens.js";
 import { loadTagLib, tagChipsHtml, openTagPicker } from "./patient-tags.js";
 import { can as canPerm } from "./perms.js";
 import "./sms-count.js";
@@ -370,10 +375,12 @@ export function mountRecall(container, { staff = null } = {}) {
             <span>My calls: higher spend first</span></label>
         </div>
       </details>
+      <button type="button" class="lh-btn is-quiet rc-selbtn" data-act="pick-mode" title="Tick several patients and text them together">${I.check}<span>Select</span></button>
       <span class="inv-spacer"></span>
       <input type="search" class="fe-input rc-q" data-role="q" placeholder="Find a patient by name, mobile or email" aria-label="Find a patient" />
     </div>
     <div class="rc-chips"><div class="rc-actives" data-role="active"></div><div class="rc-cats" data-role="chips"></div></div>
+    <div class="rc-bulkbar" data-role="bulkbar" hidden></div>
     <div class="rc-layout">
       <div data-role="list"></div>
       <aside class="tb-card rc-panel" data-role="panel" aria-label="Recall card" hidden></aside>
@@ -407,6 +414,8 @@ export function mountRecall(container, { staff = null } = {}) {
   let draft = blank();
   const saving = new Map();   // card id → what's being saved ("Saving: No answer")
   let autoNext = getPref("rc_autonext", true);
+  let pickMode = false;       // Select: tapping a row ticks it instead of opening it
+  const picked = new Set();   // card ids ticked for "Text them"
   let spendFirst = getPref("rc_spendfirst", false);
   let spendInfo = null;   // recall_settings/spend_status: where each tier starts
   let tagLib = [];        // the clinic's patient tags (patient-tags.js)
@@ -565,6 +574,8 @@ export function mountRecall(container, { staff = null } = {}) {
   function drawBar() { drawTabs(); drawWho(); drawLv(); drawFilters(); drawChips(); drawStart(); }
   function build() {
     stopAll();
+    picked.clear();
+    if (ui.tab === "booked") pickMode = false;
     sections = tabSections().map((s) => ({ ...s, n: PAGE, rows: [], loaded: false, more: false, error: "", open: !s.lazy, count: null, stop: null }));
     sections.filter((s) => s.open).forEach(listen);
     drawBar(); drawList(); drawPanel(true);
@@ -785,8 +796,12 @@ export function mountRecall(container, { staff = null } = {}) {
       : c.email && !c.dnc
         ? `<a class="rc-call-ic" href="mailto:${esc(c.email)}" data-card="${esc(c.id)}" aria-label="Email ${name}" title="No mobile · email them">${I.mail}</a>`
         : `<span class="rc-nomob">${c.email ? "No mobile" : "No mobile or email"}</span>`;
-    return `<div class="rc-item ${rail(c, t)}${on ? " is-on" : ""}" data-card="${esc(c.id)}" role="button" tabindex="0" aria-expanded="${on}">
-        <span class="rc-av h${hue(c.category)}" aria-hidden="true">${esc(initials(c.patientName))}</span>
+    const isPicked = picked.has(c.id);
+    const avatar = pickMode && c.status === "open"
+      ? `<span class="rc-av rc-av-pick"><input type="checkbox" class="rc-pick" data-pickc="${esc(c.id)}"${isPicked ? " checked" : ""} aria-label="Select ${name}" /></span>`
+      : `<span class="rc-av h${hue(c.category)}" aria-hidden="true">${esc(initials(c.patientName))}</span>`;
+    return `<div class="rc-item ${rail(c, t)}${on ? " is-on" : ""}${isPicked ? " is-picked" : ""}" data-card="${esc(c.id)}" role="button" tabindex="0" aria-expanded="${on}">
+        ${avatar}
         <span class="rc-main"><strong>${esc(c.patientName || "Unknown patient")}${tierPill(c)}${c.dnc
           ? ` <span class="rc-dnc" title="${esc(dncTitle(c))}">Do not contact</span>`
           : c.smsStop ? ` <span class="rc-dnc is-sms" title="${esc(smsStopText(c))}">No texts</span>` : ""}</strong><small>${meta}</small>${
@@ -876,6 +891,7 @@ export function mountRecall(container, { staff = null } = {}) {
   function drawList() {
     const t = todayKey();
     const box = $("list");
+    drawBulk();
     if (ui.q.trim().length >= 2) {
       if (searching || !found) { box.innerHTML = '<div class="skeleton" style="height:140px;border-radius:12px"></div>'; return; }
       box.innerHTML = `<div class="rc-sec"><div class="rc-sec-h"><span>Matching patients</span><em>${found.length}</em></div>${
@@ -1453,6 +1469,8 @@ export function mountRecall(container, { staff = null } = {}) {
     if (ui.tab !== "mine" || ui.q.trim().length >= 2) return;
     const ids = shownIds().filter((id) => { const c = findCard(id); return c && c.status === "open" && !isHandled(c, todayKey()); });
     if (!ids.length) { showToast("Everyone here has been contacted. Nice work!"); return; }
+    pickMode = false;
+    picked.clear();
     session = { ids, calls: 0, booked: 0, paused: false, done: false, waitMore: false };
     sessionSig = ""; sessionId = "";
     root.classList.add("is-session");
@@ -1759,7 +1777,380 @@ export function mountRecall(container, { staff = null } = {}) {
       }, b.state === "failed" ? 8000 : 4500);
     }
   }
+  /* ---------- Select several patients and text them together ---------- */
+  const BULK_MAX = 50;   // more than this: an SMS campaign with Patients on Recall (batches, reply tracking)
 
+  function setPickMode(on) {
+    pickMode = !!on && !session;
+    picked.clear();
+    if (pickMode && sel) { endCall(); sel = ""; draft = blank(); drawPanel(true); }
+    drawList();
+  }
+  function togglePick(id) {
+    const c = findCard(id);
+    if (!c || c.status !== "open") { select(id); return; }   // booked cards (e.g. in search) open as usual
+    if (picked.has(id)) picked.delete(id); else picked.add(id);
+    drawList();
+  }
+  function drawBulk() {
+    const el = $("bulkbar");
+    const btn = root.querySelector('[data-act="pick-mode"]');
+    if (btn) { btn.hidden = ui.tab === "booked" && ui.q.trim().length < 2; btn.classList.toggle("is-on", pickMode); }
+    if (!pickMode || session) { el.hidden = true; el.innerHTML = ""; return; }
+    [...picked].forEach((id) => { const c = findCard(id); if (!c || c.status !== "open") picked.delete(id); });
+    const n = picked.size;
+    const open = shownIds().filter((id) => { const c = findCard(id); return c && c.status === "open"; });
+    const rest = open.filter((id) => !picked.has(id)).length;
+    el.hidden = false;
+    el.innerHTML = `<strong>${n ? `${plural(n, "patient")} selected` : "Tap patients to select them"}</strong>
+      ${rest ? `<button type="button" class="lh-btn is-quiet" data-act="bulk-all">Select all ${open.length} on screen</button>` : ""}
+      ${n ? '<button type="button" class="lh-btn is-quiet" data-act="bulk-none">Clear</button>' : ""}
+      <span class="inv-spacer"></span>
+      <button type="button" class="lh-btn" data-act="bulk-email"${n ? "" : " disabled"}>${I.mail}<span>Email them</span></button>
+      <button type="button" class="btn-primary" data-act="bulk-text"${n ? "" : " disabled"}>${I.msg}<span>Text them</span></button>
+      <button type="button" class="lh-btn" data-act="pick-mode">Done</button>`;
+  }
+  // Why a card can't be in a group text ("" = it can)
+  function bulkWhy(c, quietDays) {
+    if (!c || c.status !== "open") return "no longer open";
+    if (c.onHold) return "on hold";
+    if (c.dnc) return "on the do-not-contact list";
+    if (c.smsStop) return "opted out of texts";
+    if (!isMobile(c.mobile)) return "no mobile";
+    if (c.replyOpen) return "replied: answer them yourself";
+    if (busyLabel(c.id)) return "still saving";
+    const at = textedAt(c);
+    if (quietDays && at && Date.now() - at < quietDays * 864e5) return `texted in the last ${plural(quietDays, "day")}`;
+    return "";
+  }
+  // Who gets it and who's left out, in screen order. One text per mobile.
+  function bulkPlan(quietDays) {
+    const order = shownIds();
+    const pos = (id) => order.indexOf(id) + 1 || 1e9;
+    const go = [], out = [], seen = new Set();
+    [...picked].sort((a, b) => pos(a) - pos(b)).forEach((id) => {
+      const c = findCard(id);
+      let why = bulkWhy(c, quietDays);
+      if (!why && seen.has(telOf(c.mobile))) why = "shares a mobile with someone above";
+      if (why) out.push({ id, name: (c && c.patientName) || "A patient", why });
+      else { seen.add(telOf(c.mobile)); go.push(id); }
+    });
+    return { go, out };
+  }
+
+  function openBulkText() {
+    if (!picked.size || session || root.querySelector("dialog.rc-bulk")) return;
+    const choices = smsChoices();
+    const qd = settings.sms.missedQuiet || 7;
+    const st = { key: choices[0][0], tpl: String(choices[0][2] || ""), quiet: true, state: "edit",
+      plan: null, done: 0, sent: 0, failed: [], stop: false };
+    const dlg = document.createElement("dialog");
+    dlg.className = "lh-dialog rc-bulk";
+    dlg.setAttribute("aria-label", "Text the selected patients");
+    root.appendChild(dlg);
+    const plan = () => bulkPlan(st.quiet ? qd : 0);
+    const head = (title, x = true) => `<div class="rc-oo-head"><h3>${esc(title)}</h3><span class="inv-spacer"></span>${
+      x ? `<button type="button" class="rc-x" data-b="close" aria-label="Close">${I.x}</button>` : ""}</div>`;
+
+    function drawPv(p) {
+      const box = dlg.querySelector('[data-b="pv"]');
+      if (!box) return;
+      const c = p.go.length ? findCard(p.go[0]) : null;
+      if (!c) { box.innerHTML = ""; return; }
+      const text = fillSms(c, st.tpl);
+      const left = text.match(/\{[^{}]*\}/g) || [];
+      const h = new Date().getHours();
+      box.innerHTML = `<small class="muted">${esc(first(c.patientName) || "The first patient")} gets:</small>
+        <div class="rc-bubble">${esc(withStop(text))}</div>
+        <small class="fe-note">${esc(smsCount(text))}</small>
+        ${left.length ? `<small class="du-warn">${esc(left.join(" "))} can't be filled in. Use {First name}, {Treatment}, {Months} or {Clinic phone}.</small>` : ""}
+        ${h < 8 || h >= 20 ? '<small class="du-warn">It\'s outside 8 am to 8 pm. These texts go straight away.</small>' : ""}`;
+    }
+
+    function draw() {
+      if (st.state === "edit") {
+        const p = plan();
+        const many = p.go.length > BULK_MAX;
+        const nm = (id) => esc((findCard(id) || {}).patientName || "A patient");
+        dlg.innerHTML = `${head(`Text ${plural(p.go.length, "patient")}`)}
+          <label class="rc-sms-pick"><span>Message</span>
+            <select class="fb-select" data-b="pick">${choices.map(([k, l]) =>
+              `<option value="${esc(k)}"${st.key === k ? " selected" : ""}>${esc(l)}</option>`).join("")}</select></label>
+          <textarea class="fe-input rc-bulk-text" data-b="tpl" rows="4" maxlength="560" aria-label="Message">${esc(st.tpl)}</textarea>
+          <small class="fe-note">The blanks are filled in for each patient. Each text goes into their History, and replies come back to their card.</small>
+          <div class="rc-bulk-pv" data-b="pv"></div>
+          <label class="fe-check"><input type="checkbox" data-b="quiet"${st.quiet ? " checked" : ""} />
+            Leave out anyone texted in the last ${plural(qd, "day")}</label>
+          ${p.go.length ? `<details class="rc-bulk-who"><summary>Getting it · ${p.go.length}</summary>
+            <ul>${p.go.map((id) => `<li>${nm(id)}</li>`).join("")}</ul></details>` : ""}
+          ${p.out.length ? `<details class="rc-bulk-who"${p.go.length ? "" : " open"}><summary>Left out · ${p.out.length}</summary>
+            <ul>${p.out.map((x) => `<li>${esc(x.name)} <small>${esc(x.why)}</small></li>`).join("")}</ul></details>` : ""}
+          ${many ? `<p class="du-warn">Up to ${BULK_MAX} at a time. For more, use an SMS campaign with Patients on Recall: it sends in batches and tracks replies.</p>` : ""}
+          <div class="rc-row"><span class="inv-spacer"></span>
+            <button type="button" class="lh-btn is-quiet" data-b="close">Cancel</button>
+            <button type="button" class="btn-primary" data-b="send"${p.go.length && !many ? "" : " disabled"}>${I.send}<span>Send ${plural(p.go.length, "text")}</span></button></div>`;
+        drawPv(p);
+        return;
+      }
+      const total = st.plan.go.length;
+      const bad = st.failed.length;
+      if (st.state === "sending") {
+        dlg.innerHTML = `${head("Sending texts…", false)}
+          <span class="rc-prog"><i style="width:${Math.round((st.done / total) * 100)}%"></i></span>
+          <p>${st.sent} of ${total} sent${bad ? ` · ${bad} not sent` : ""}. Keep this open until it's done.</p>
+          <div class="rc-row"><span class="inv-spacer"></span>
+            <button type="button" class="lh-btn" data-b="stop"${st.stop ? " disabled" : ""}>${st.stop ? "Stopping…" : "Stop"}</button></div>`;
+        return;
+      }
+      dlg.innerHTML = `${head(st.stop ? "Stopped" : "Done")}
+        <p><strong>${plural(st.sent, "text")} sent.</strong>${st.stop && st.done < total ? ` ${total - st.done} not sent because you stopped.` : ""}</p>
+        ${bad ? `<p>Not sent:</p><ul class="rc-bulk-fail">${st.failed.map((x) => `<li>${esc(x.name)} <small>${esc(x.why)}</small></li>`).join("")}</ul>` : ""}
+        <div class="rc-row"><span class="inv-spacer"></span><button type="button" class="btn-primary" data-b="close">Close</button></div>`;
+    }
+
+    async function send() {
+      if (String(st.tpl).replace(/\s+/g, " ").trim().length < 10) { showToast("Write the message first."); return; }
+      if (pend && picked.has(pend.id) && !(await commit())) return;   // a call logged just before goes first
+      const p = plan();
+      if (!p.go.length || p.go.length > BULK_MAX) { draw(); return; }
+      st.state = "sending";
+      st.plan = p;
+      draw();
+      for (const id of p.go) {
+        if (st.stop) break;
+        const c = findCard(id);
+        const name = (c && c.patientName) || "A patient";
+        const why = bulkWhy(c, st.quiet ? qd : 0);   // checked again: it may have changed since
+        if (why) { st.failed.push({ name, why }); st.done += 1; draw(); continue; }
+        saving.set(id, "Sending the text");
+        if (root.isConnected) { drawList(); if (id === sel) drawPanel(true); }
+        try {
+          const r = await callApi({ action: "recall", op: "text", id, text: fillSms(c, st.tpl) });
+          if (r && r.problem) st.failed.push({ name, why: r.problem });
+          else { st.sent += 1; picked.delete(id); }
+        } catch (err) {
+          st.failed.push({ name, why: errText(err, "Couldn't send.") });
+        } finally {
+          saving.delete(id);
+          st.done += 1;
+          if (root.isConnected) { drawList(); if (id === sel) drawPanel(true); }
+        }
+        draw();
+      }
+      st.state = "done";
+      scheduleCounts(800);
+      draw();
+    }
+
+    dlg.addEventListener("cancel", (e) => { if (st.state === "sending") e.preventDefault(); });
+    dlg.addEventListener("close", () => { dlg.remove(); if (root.isConnected) drawList(); });
+    dlg.addEventListener("input", (e) => {
+      if (e.target.dataset.b !== "tpl") return;
+      st.tpl = e.target.value;
+      drawPv(plan());
+    });
+    dlg.addEventListener("change", (e) => {
+      const b = e.target.dataset.b;
+      if (b === "pick") {
+        const ch = choices.find(([k]) => k === e.target.value);
+        if (ch) { st.key = ch[0]; st.tpl = String(ch[2] || ""); draw(); }
+      } else if (b === "quiet") { st.quiet = e.target.checked; draw(); }
+    });
+    dlg.addEventListener("click", (e) => {
+      const b = e.target.closest("[data-b]");
+      if (!b || b.tagName === "SELECT" || b.tagName === "TEXTAREA" || b.tagName === "INPUT") return;
+      if (b.dataset.b === "close") dlg.close();
+      else if (b.dataset.b === "send") send();
+      else if (b.dataset.b === "stop") { st.stop = true; draw(); }
+    });
+    draw();
+    dlg.showModal();
+  }.
+  /* ---------- Select several patients and email them together ---------- */
+  const isEmailAddr = (s) => /^[^\s@,;<>]+@[^\s@,;<>]+\.[^\s@,;<>]+$/.test(String(s || "").trim());
+  // When we last emailed them, from the card's History (staff, the flow, or logged by hand)
+  const emailedAt = (c) => c.log.reduce((t, l) => {
+    if (channelOf(l) !== "email") return t;
+    const x = new Date(l.at || "").getTime();
+    return x > t ? x : t;
+  }, 0);
+  // Why a card can't be in a group email ("" = it can)
+  function emailWhy(c, quietDays) {
+    if (!c || c.status !== "open") return "no longer open";
+    if (c.onHold) return "on hold";
+    if (c.dnc) return "on the do-not-contact list";
+    if (!isEmailAddr(c.email)) return "no email address";
+    if (c.replyOpen) return "replied: answer them yourself";
+    if (busyLabel(c.id)) return "still saving";
+    const at = emailedAt(c);
+    if (quietDays && at && Date.now() - at < quietDays * 864e5) return `emailed in the last ${plural(quietDays, "day")}`;
+    return "";
+  }
+  // Who gets it and who's left out, in screen order. One email per address.
+  function emailPlan(quietDays) {
+    const order = shownIds();
+    const pos = (id) => order.indexOf(id) + 1 || 1e9;
+    const go = [], out = [], seen = new Set();
+    [...picked].sort((a, b) => pos(a) - pos(b)).forEach((id) => {
+      const c = findCard(id);
+      let why = emailWhy(c, quietDays);
+      const key = c ? String(c.email || "").trim().toLowerCase() : "";
+      if (!why && seen.has(key)) why = "shares an email address with someone above";
+      if (why) out.push({ id, name: (c && c.patientName) || "A patient", why });
+      else { seen.add(key); go.push(id); }
+    });
+    return { go, out };
+  }
+
+  async function openBulkEmail() {
+    if (!picked.size || session || root.querySelector("dialog.rc-bulk")) return;
+    const dlg = document.createElement("dialog");
+    dlg.className = "lh-dialog rc-bulk";
+    dlg.setAttribute("aria-label", "Email the selected patients");
+    root.appendChild(dlg);
+    const head = (title, x = true) => `<div class="rc-oo-head"><h3>${esc(title)}</h3><span class="inv-spacer"></span>${
+      x ? `<button type="button" class="rc-x" data-b="close" aria-label="Close">${I.x}</button>` : ""}</div>`;
+    const qd = settings.sms.missedQuiet || 7;
+    const LEFT = /\{[A-Za-z ]+\}/;   // a blank that wasn't filled in
+    let tpls = null, lh = {};
+    const st = { tplId: "", quiet: true, state: "loading", error: "", plan: null, done: 0, sent: 0, failed: [], stop: false };
+    const tpl = () => tpls.templates.find((t) => t.id === st.tplId) || tpls.templates[0];
+    const plan = () => emailPlan(st.quiet ? qd : 0);
+    // The same steps as the compose window: blanks filled, then the clinic's email design around it
+    const mailFor = (c) => {
+      const t = tpl();
+      const vals = valuesFor(c, settings, lh);
+      const subject = fillTemplate(fillDateTokens(t.subject || ""), vals).replace(/\s+/g, " ").trim();
+      const body = fillTemplateHtml(fillDateTokens(t.body || ""), vals);
+      return { subject, body, html: emailShell(body, tpls.style, { clinic: clinicDetails(lh), hasLogo: !!lh.logo }) };
+    };
+
+    function draw() {
+      if (st.state === "loading") {
+        dlg.innerHTML = `${head("Email patients")}<div class="skeleton" style="height:200px;border-radius:12px"></div>`;
+        return;
+      }
+      if (st.state === "error") { dlg.innerHTML = `${head("Email patients")}<p class="rc-empty">${esc(st.error)}</p>`; return; }
+      if (st.state === "edit") {
+        const p = plan();
+        const many = p.go.length > BULK_MAX;
+        const c0 = p.go.length ? findCard(p.go[0]) : null;
+        const m0 = c0 ? mailFor(c0) : null;
+        const blankLeft = !!m0 && LEFT.test(m0.subject + m0.body);
+        const noSubject = !!m0 && !m0.subject;
+        const ready = p.go.length && !many && !blankLeft && !noSubject;
+        const nm = (id) => esc((findCard(id) || {}).patientName || "A patient");
+        dlg.innerHTML = `${head(`Email ${plural(p.go.length, "patient")}`)}
+          <label class="rc-sms-pick"><span>Template</span>
+            <select class="fb-select" data-b="tpl">${tpls.templates.map((t) =>
+              `<option value="${esc(t.id)}"${t.id === st.tplId ? " selected" : ""}>${t.isDefault ? "★ " : ""}${esc(t.name)}</option>`).join("")}</select></label>
+          <small class="fe-note">Each patient gets their own details filled in. It's sent from the clinic's email with an unsubscribe
+            link, and saved to their card's History. To change the wording, edit the template in Recall settings → Email templates.</small>
+          ${m0 ? `<div class="rc-bulk-pv"><small class="muted">${esc(first(c0.patientName) || "The first patient")} gets:</small>
+            <div class="tb-mail">
+              <div class="tb-mail-row"><span>To</span><span>${esc(c0.patientName)} &lt;${esc(c0.email)}&gt;</span></div>
+              <div class="tb-mail-row"><span>Subject</span><strong>${m0.subject ? esc(m0.subject) : "<em>No subject</em>"}</strong></div>
+              <div class="tb-mail-body tb-mail-shell" data-b="shell">${m0.html}</div></div>
+            ${noSubject ? '<small class="du-warn">This template has no subject. Add one in Email templates.</small>' : ""}
+            ${blankLeft ? '<small class="du-warn">This template has a {blank} that can\'t be filled in. Fix it in Email templates first.</small>' : ""}
+          </div>` : ""}
+          <label class="fe-check"><input type="checkbox" data-b="quiet"${st.quiet ? " checked" : ""} />
+            Leave out anyone emailed in the last ${plural(qd, "day")}</label>
+          ${p.go.length ? `<details class="rc-bulk-who"><summary>Getting it · ${p.go.length}</summary>
+            <ul>${p.go.map((id) => `<li>${nm(id)}</li>`).join("")}</ul></details>` : ""}
+          ${p.out.length ? `<details class="rc-bulk-who"${p.go.length ? "" : " open"}><summary>Left out · ${p.out.length}</summary>
+            <ul>${p.out.map((x) => `<li>${esc(x.name)} <small>${esc(x.why)}</small></li>`).join("")}</ul></details>` : ""}
+          ${many ? `<p class="du-warn">Up to ${BULK_MAX} at a time. For more, use an email campaign in Marketing.</p>` : ""}
+          <div class="rc-row"><span class="inv-spacer"></span>
+            <button type="button" class="lh-btn is-quiet" data-b="close">Cancel</button>
+            <button type="button" class="btn-primary" data-b="send"${ready ? "" : " disabled"}>${I.send}<span>Send ${plural(p.go.length, "email")}</span></button></div>`;
+        const sh = dlg.querySelector('[data-b="shell"]');
+        if (sh) hydrateRichImages(sh, { logo: lh.logo || "" });
+        return;
+      }
+      const total = st.plan.go.length;
+      const bad = st.failed.length;
+      if (st.state === "sending") {
+        dlg.innerHTML = `${head("Sending emails…", false)}
+          <span class="rc-prog"><i style="width:${Math.round((st.done / total) * 100)}%"></i></span>
+          <p>${st.sent} of ${total} sent${bad ? ` · ${bad} not sent` : ""}. Keep this open until it's done.</p>
+          <div class="rc-row"><span class="inv-spacer"></span>
+            <button type="button" class="lh-btn" data-b="stop"${st.stop ? " disabled" : ""}>${st.stop ? "Stopping…" : "Stop"}</button></div>`;
+        return;
+      }
+      dlg.innerHTML = `${head(st.stop ? "Stopped" : "Done")}
+        <p><strong>${plural(st.sent, "email")} sent.</strong>${st.stop && st.done < total ? ` ${total - st.done} not sent because you stopped.` : ""}</p>
+        ${bad ? `<p>Not sent:</p><ul class="rc-bulk-fail">${st.failed.map((x) => `<li>${esc(x.name)} <small>${esc(x.why)}</small></li>`).join("")}</ul>` : ""}
+        <div class="rc-row"><span class="inv-spacer"></span><button type="button" class="btn-primary" data-b="close">Close</button></div>`;
+    }
+
+    async function send() {
+      if (pend && picked.has(pend.id) && !(await commit())) return;   // a call logged just before goes first
+      const p = plan();
+      if (!p.go.length || p.go.length > BULK_MAX) { draw(); return; }
+      st.state = "sending";
+      st.plan = p;
+      draw();
+      for (const id of p.go) {
+        if (st.stop) break;
+        const c = findCard(id);
+        const name = (c && c.patientName) || "A patient";
+        let why = emailWhy(c, st.quiet ? qd : 0);   // checked again: it may have changed since
+        const m = why ? null : mailFor(c);
+        if (m && (!m.subject || LEFT.test(m.subject + m.body))) why = "a blank couldn't be filled in";
+        if (why) { st.failed.push({ name, why }); st.done += 1; draw(); continue; }
+        saving.set(id, "Sending the email");
+        if (root.isConnected) { drawList(); if (id === sel) drawPanel(true); }
+        try {
+          const r = await callApi({ action: "recall", op: "sendEmail", id, to: String(c.email).trim(), saveEmail: false,
+            subject: m.subject, html: m.html });
+          if (r && r.problem) st.failed.push({ name, why: r.problem });
+          else if (r && r.ok === false) st.failed.push({ name, why: r.detail || r.error || "Couldn't send." });
+          else { st.sent += 1; picked.delete(id); }
+        } catch (err) {
+          st.failed.push({ name, why: (err && err.detail) || errText(err, "Couldn't send.") });
+        } finally {
+          saving.delete(id);
+          st.done += 1;
+          if (root.isConnected) { drawList(); if (id === sel) drawPanel(true); }
+        }
+        draw();
+      }
+      st.state = "done";
+      scheduleCounts(800);
+      draw();
+    }
+
+    dlg.addEventListener("cancel", (e) => { if (st.state === "sending") e.preventDefault(); });
+    dlg.addEventListener("close", () => { dlg.remove(); if (root.isConnected) drawList(); });
+    dlg.addEventListener("change", (e) => {
+      const b = e.target.dataset.b;
+      if (b === "tpl") { st.tplId = e.target.value; draw(); }
+      else if (b === "quiet") { st.quiet = e.target.checked; draw(); }
+    });
+    dlg.addEventListener("click", (e) => {
+      const b = e.target.closest("[data-b]");
+      if (!b || b.tagName === "SELECT" || b.tagName === "INPUT") return;
+      if (b.dataset.b === "close") dlg.close();
+      else if (b.dataset.b === "send") send();
+      else if (b.dataset.b === "stop") { st.stop = true; draw(); }
+    });
+    draw();
+    dlg.showModal();
+    try {
+      const [t, l] = await Promise.all([loadRecallEmailTemplates(), getLetterhead().catch(() => ({}))]);
+      tpls = t;
+      lh = l || {};
+      st.tplId = (t.templates.find((x) => x.isDefault) || t.templates[0]).id;
+      st.state = "edit";
+    } catch (err) {
+      console.error("Bulk email: templates failed:", err);
+      st.state = "error";
+      st.error = errText(err, "Couldn't load the email templates. Try again.");
+    }
+    if (dlg.isConnected) draw();
+  }
+  
   /* ---------- Opted out of texts: Textmagic's list and STOP replies ---------- */
   function ooRow(r) {
     const mob = mobileText(r.phone);
@@ -1856,6 +2247,7 @@ export function mountRecall(container, { staff = null } = {}) {
   }, true);
   root.addEventListener("change", async (e) => {
     const el = e.target;
+    if (el.dataset.pickc) { togglePick(el.dataset.pickc); return; }
     const r = el.dataset.role;
     if (r === "who") { ui.who = el.value; sel = ""; build(); return; }
     if (r === "appt") { ui.appt = el.value; sel = ""; build(); return; }
@@ -1886,7 +2278,10 @@ export function mountRecall(container, { staff = null } = {}) {
   });
   root.addEventListener("keydown", (e) => {
     const row = e.target.closest && e.target.closest(".rc-item");
-    if (row && e.target === row && (e.key === "Enter" || e.key === " ")) { e.preventDefault(); select(row.dataset.card); }
+    if (row && e.target === row && (e.key === "Enter" || e.key === " ")) {
+      e.preventDefault();
+      if (pickMode) togglePick(row.dataset.card); else select(row.dataset.card);
+    }
   });
 
   // Keys: N, V, S, B log a call · C calls · T sends the offered text · U undoes · ↓ ↑ (or J K) move · Esc closes or pauses
@@ -1906,6 +2301,7 @@ export function mountRecall(container, { staff = null } = {}) {
       if (f.open) { f.open = false; return; }
       if (bar || offer) { dismissBar(); return; }
       if (session) { if (!session.done) { session.paused = true; drawPanel(true); } return; }
+      if (pickMode && !sel) { setPickMode(false); return; }
       if (sel) { endCall(); sel = ""; drawList(); drawPanel(true); }
       return;
     }
@@ -1951,6 +2347,7 @@ export function mountRecall(container, { staff = null } = {}) {
       endCall(); sel = ""; drawList(); drawPanel(true);
       return;
     }
+    if (e.target.closest(".rc-pick")) return;   // the tick box: its change event does it
     // Calling: the phone dials (if it can) and the card turns into "On a call"
     const telA = e.target.closest('a[href^="tel:"]');
     if (telA) {
@@ -2014,12 +2411,24 @@ export function mountRecall(container, { staff = null } = {}) {
     const out = e.target.closest("[data-out]");
     if (out) { logOutcome(out.dataset.out); return; }
     const row = e.target.closest("[data-card]");
-    if (row) { select(row.dataset.card); return; }
+    if (row) {
+      if (pickMode && row.classList.contains("rc-item")) togglePick(row.dataset.card); else select(row.dataset.card);
+      return;
+    }
 
     const b = e.target.closest("[data-act]");
     if (!b) return;
     const a = b.dataset.act;
     if (a === "optouts") { showOptouts(false); return; }
+    if (a === "pick-mode") { setPickMode(!pickMode); return; }
+    if (a === "bulk-all") {
+      shownIds().forEach((id) => { const c = findCard(id); if (c && c.status === "open") picked.add(id); });
+      drawList();
+      return;
+    }
+    if (a === "bulk-none") { picked.clear(); drawList(); return; }
+    if (a === "bulk-text") { openBulkText(); return; }
+    if (a === "bulk-email") { openBulkEmail(); return; }
     if (a === "session-start") { startSession(); return; }
     if (a === "session-end") { endSession(); return; }
     if (a === "session-pause") { if (session) { session.paused = true; drawPanel(true); } return; }

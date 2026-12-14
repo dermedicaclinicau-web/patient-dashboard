@@ -73,7 +73,7 @@ async function findCard(email, cardId) {
   return list.find((c) => c.flowState !== "joined") || list[0] || null;
 }
 
-function valuesFor(card, settings, lh) {
+export function valuesFor(card, settings, lh) {
   const nameOf = (k) => ((settings.categories.find((c) => c.key === k) || {}).smsName) || "treatment";
   const names = [card.category, ...(Array.isArray(card.alsoDue) ? card.alsoDue : [])].filter(Boolean).map(nameOf)
     .filter((n, i, a) => a.indexOf(n) === i);

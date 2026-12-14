@@ -18297,3 +18297,24 @@ a.ws-pop-o { text-decoration: none; }
 [data-email-card] .em-part small { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; font-size: 12px; color: #64748b; }
 [data-email-card] .em-list { transition: opacity .15s; }
 [data-email-card] .em-list.is-off { opacity: .45; pointer-events: none; }
+
+/* Recall: Select → Text them */
+.rc-selbtn.is-on { background: var(--accent-soft, #e6f4f1); color: var(--accent, #0f766e); }
+.rc-item.is-picked { background: var(--accent-soft, #e6f4f1); }
+.rc-av-pick { background: transparent; display: inline-flex; align-items: center; justify-content: center; }
+.rc-av-pick .rc-pick { width: 20px; height: 20px; margin: 0; cursor: pointer; accent-color: var(--accent, #0f766e); }
+.rc-bulkbar {
+  position: sticky; top: 0; z-index: 5; display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+  margin: 8px 0; padding: 10px 14px; border-radius: 12px;
+  background: var(--surface, #fff); border: 1px solid var(--line, #e2e8f0); box-shadow: 0 4px 14px rgb(0 0 0 / 8%);
+}
+.rc-bulk { width: min(560px, 94vw); }
+.rc-bulk .rc-bulk-text { width: 100%; margin-top: 8px; }
+.rc-bulk-pv { display: grid; gap: 4px; margin: 10px 0; }
+.rc-bulk-who { margin: 8px 0; }
+.rc-bulk-who summary { cursor: pointer; font-weight: 600; }
+.rc-bulk-who ul, .rc-bulk-fail { margin: 6px 0 0; padding-left: 18px; max-height: 180px; overflow: auto; }
+.rc-bulk-who small, .rc-bulk-fail small { color: var(--muted, #64748b); }
+
+.rc-bulk .tb-mail { margin-top: 4px; }
+.rc-bulk .tb-mail-shell { max-height: 320px; overflow: auto; }
