@@ -1,22 +1,21 @@
 // One person's log-out times (Staff → Edit → Log-out times).
-// Saved in session_settings/main → people.<uid>, the same place Settings → Log-out times uses.
-
-// These two lines must match the top of session-settings.js.
-import { db } from "./firebase.js";
+// Saved in session_settings/main → people.<uid> = { idleMinutes, maxHours },
+// the same place and shape as Settings → Log-out times (session-settings.js) and idle-logout.js.
+import { db, auth } from "./firebase-config.js";
 import { doc, getDoc, setDoc, updateDoc, deleteField, serverTimestamp, FieldPath }
   from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
 
-export const IDLE_CHOICES = [0, 5, 10, 15, 20, 30, 45, 60, 90, 120];
-export const DEFAULT_IDLE = 30;
+export const IDLE_CHOICES = [0, 5, 10, 15, 20, 30, 45, 60, 90, 120];   // must match firestore.rules and session-settings.js
+const HOUR_CHOICES = Array.from({ length: 12 }, (_, i) => i + 1);
+export const DEFAULT_IDLE = 30;    // the same as idle-logout.js
 export const DEFAULT_HOURS = 12;
 
-export const idleText = (m) => (m === 0 ? "Never" : m < 60 ? `${m} minutes` : m === 60 ? "1 hour"
-  : m === 90 ? "1½ hours" : `${m / 60} hours`);
-export const hoursText = (h) => (h === 1 ? "1 hour" : `${h} hours`);
+export const idleText = (m) => (m === 0 ? "Never" : m < 60 ? `${m} minutes` : m === 60 ? "1 hour" : `${m / 60} hours`);
+export const hoursText = (h) => `${h} hour${h === 1 ? "" : "s"}`;
 
 const ref = () => doc(db, "session_settings", "main");
-const okIdle = (v) => Number.isInteger(v) && v >= 0 && v <= 120;
-const okHours = (v) => Number.isInteger(v) && v >= 1 && v <= 12;
+const okIdle = (v) => IDLE_CHOICES.includes(v);
+const okHours = (v) => HOUR_CHOICES.includes(v);
 
 // Everyone's times, and this person's own (null = same as everyone)
 export async function loadSessionFor(uid) {
@@ -36,18 +35,24 @@ export async function loadSessionFor(uid) {
 // Saves this person's times. Both null removes their entry, so they follow everyone's times again.
 export async function saveSessionFor(uid, person, me) {
   const entry = {};
-  if (person.idleMinutes != null) entry.idleMinutes = person.idleMinutes;
-  if (person.maxHours != null) entry.maxHours = person.maxHours;
+  if (okIdle(person.idleMinutes)) entry.idleMinutes = person.idleMinutes;
+  if (okHours(person.maxHours)) entry.maxHours = person.maxHours;
   const empty = !Object.keys(entry).length;
-  const by = (me && (me.uid || me.id)) || "";
-  const byName = (me && me.name) || "";
-  try {
-    // Replaces only this person's entry; everyone else's stays as it is
-    await updateDoc(ref(), new FieldPath("people", uid), empty ? deleteField() : entry,
-      "updatedAt", serverTimestamp(), "updatedBy", by, "updatedByName", byName);
-  } catch (err) {
-    if (!err || err.code !== "not-found") throw err;
-    if (empty) return;                                   // nothing saved yet, nothing to clear
-    await setDoc(ref(), { people: { [uid]: entry }, updatedAt: serverTimestamp(), updatedBy: by, updatedByName: byName });
+  const by = (auth.currentUser && auth.currentUser.uid) || "";   // the rule checks this is the signed-in user
+  const byName = String((me && me.name) || "");
+
+  const snap = await getDoc(ref());
+  if (!snap.exists()) {
+    if (empty) return;   // nothing saved yet, so nothing to clear
+    // First save ever: start with the standard times for everyone, as the Log-out times page shows
+    await setDoc(ref(), {
+      idleMinutes: DEFAULT_IDLE, maxHours: DEFAULT_HOURS,
+      people: { [uid]: entry },
+      updatedAt: serverTimestamp(), updatedBy: by, updatedByName: byName,
+    });
+    return;
   }
+  // Replaces only this person's entry; everyone else's and the clinic-wide times stay as they are
+  await updateDoc(ref(), new FieldPath("people", uid), empty ? deleteField() : entry,
+    "updatedAt", serverTimestamp(), "updatedBy", by, "updatedByName", byName);
 }
