@@ -18,6 +18,7 @@ const I = {
   link: ic('<path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/>'),
   image: ic('<rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><polyline points="21 15 16 10 5 21"/>'),
   button: ic('<rect x="3" y="7" width="18" height="10" rx="3"/><line x1="8" y1="12" x2="16" y2="12"/>'),
+  form: ic('<path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="8" y1="13" x2="16" y2="13"/><line x1="8" y1="17" x2="13" y2="17"/>'),
   hr: ic('<line x1="3" y1="12" x2="21" y2="12"/>'),
   space: ic('<polyline points="8 7 12 3 16 7"/><polyline points="8 17 12 21 16 17"/><line x1="12" y1="3" x2="12" y2="21"/>'),
   clear: ic('<path d="M20 20H7L3 16l10-10 7 7-6.5 6.5"/><line x1="18" y1="13" x2="11" y2="6"/>'),
@@ -27,6 +28,8 @@ const I = {
 const COLOURS = ["#ffffff", "#000000", "#1e293b", "#475569", "#0f766e", "#2563eb", "#7c3aed", "#db2777", "#dc2626", "#ea580c", "#ca8a04", "#16a34a"];
 const SIZES = [12, 14, 16, 18, 20, 24, 28, 32, 40, 48];
 const STATE_CMDS = ["bold", "italic", "underline", "justifyLeft", "justifyCenter", "justifyRight", "insertUnorderedList", "insertOrderedList"];
+// Must match PF_PAGE_ in Code.gs exactly, or the link isn't swapped for the patient's own
+const FORM_PAGE = "https://dermedicaclinicau-web.github.io/patient-dashboard/form.html";
 
 function askDialog({ title, fields, confirm = "Add" }) {
   return new Promise((resolve) => {
@@ -86,6 +89,51 @@ function askDialog({ title, fields, confirm = "Add" }) {
   });
 }
 
+// "Form button": choose a form and the button text. The link is a blank, form.html#f=<form id>,
+// that Apps Script swaps for each patient's own link to the form when the email is sent.
+function askFormButton(forms) {
+  return new Promise((resolve) => {
+    let result = null;
+    const dlg = document.createElement("dialog");
+    dlg.className = "lh-dialog fe-confirm";
+    dlg.innerHTML = `
+      <form class="lh-form" novalidate>
+        <div class="lh-dialog-head"><h3>Add a form button</h3>
+          <p>Each patient gets their own link to the form, with their details filled in.</p></div>
+        ${forms.length ? `
+          <div class="lh-field"><span class="lh-label">Form</span>
+            <select class="fb-select" name="form" aria-label="Form">${forms.map((f) =>
+              `<option value="${esc(f.id)}">${esc(f.name)}</option>`).join("")}</select></div>
+          <div class="lh-field"><span class="lh-label">Button text</span>
+            <input type="text" name="text" maxlength="80" value="Fill in the form" aria-label="Button text" /></div>`
+        : '<p class="fe-note">No forms can be filled in online yet. In Form Builder → Form settings, tick "Patients can fill this in online", then publish the form.</p>'}
+        <p class="lh-error" role="alert" hidden></p>
+        <div class="lh-actions">
+          <button type="button" class="lh-btn is-quiet" data-act="cancel">${forms.length ? "Cancel" : "Close"}</button>
+          ${forms.length ? '<button type="submit" class="lh-btn is-primary">Add</button>' : ""}
+        </div>
+      </form>`;
+    const form = dlg.querySelector("form");
+    dlg.querySelector('[data-act="cancel"]').addEventListener("click", () => dlg.close());
+    form.addEventListener("submit", (e) => {
+      e.preventDefault();
+      const id = form.elements.form.value;
+      const text = form.elements.text.value.trim();
+      if (!text) {
+        const er = dlg.querySelector(".lh-error");
+        er.textContent = "Fill in the button text.";
+        er.hidden = false;
+        return;
+      }
+      result = { id, text };
+      dlg.close();
+    });
+    dlg.addEventListener("close", () => { dlg.remove(); resolve(result); });
+    document.body.appendChild(dlg);
+    dlg.showModal();
+    if (form.elements.text) form.elements.text.select();
+  });
+}
 
 const fixUrl = (u) => {
   const s = String(u || "").trim();
@@ -96,7 +144,7 @@ const fixUrl = (u) => {
 
 export function createRichEditor(host, {
   onInput = () => {}, onFocus = () => {}, pickImage = null, button: showButton = true,
-  accent = () => "#0f766e", logo = () => "", tokens = null, fonts = false, look = null,
+  accent = () => "#0f766e", logo = () => "", tokens = null, fonts = false, look = null, forms = null,
 } = {}) {
   
 const btn = (cmd, icon, title) =>
@@ -125,7 +173,7 @@ const btn = (cmd, icon, title) =>
         ${btn("insertUnorderedList", I.ul, "Bulleted list")}${btn("insertOrderedList", I.ol, "Numbered list")}
         <span class="re-sep"></span>
         ${btn("link", I.link, "Link")}${pickImage ? btn("image", I.image, "Picture from the Image Bank") : ""}
-        ${showButton ? btn("button", I.button, "Button") : ""}${btn("divider", I.hr, "Divider line")}${btn("spacer", I.space, "Extra space")}
+        ${showButton ? btn("button", I.button, "Button") : ""}${forms ? btn("form", I.form, "Form button") : ""}${btn("divider", I.hr, "Divider line")}${btn("spacer", I.space, "Extra space")}
         <span class="re-sep"></span>
         ${btn("removeFormat", I.clear, "Clear formatting")}${btn("undo", I.undo, "Undo")}${btn("redo", I.redo, "Redo")}
       </div>
@@ -268,6 +316,14 @@ const btn = (cmd, icon, title) =>
       });
       if (!res) return;
       insertHtml(`<p style="text-align:center"><a href="${esc(fixUrl(res.url))}" style="display:inline-block;padding:12px 28px;background-color:${accent()};color:#ffffff;border-radius:8px;text-decoration:none;font-weight:bold">${esc(res.text)}</a></p><p><br></p>`);
+      return;
+    }
+    if (cmd === "form") {
+      const res = await askFormButton(forms() || []);
+      if (!res) return;
+      // Apps Script (mktFormLinks_) swaps this for each patient's own link when the email is sent
+      const href = `${FORM_PAGE}#f=${encodeURIComponent(res.id)}`;
+      insertHtml(`<p style="text-align:center"><a href="${esc(href)}" style="display:inline-block;padding:12px 28px;background-color:${accent()};color:#ffffff;border-radius:8px;text-decoration:none;font-weight:bold">${esc(res.text)}</a></p><p><br></p>`);
       return;
     }
     if (cmd === "divider") { insertHtml('<hr style="border:none;border-top:1px solid #e2e8f0;margin:24px 0"><p><br></p>'); return; }

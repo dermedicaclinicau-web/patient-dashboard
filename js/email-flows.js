@@ -1930,6 +1930,7 @@ async function mountFlowEditor(container, { id, staff }) {
         accent: () => flow.style.accent,
         logo: () => (letterhead && letterhead.logo) || "",
         tokens: editorGroups,
+        forms: () => onlineForms || [],
       });
       editor.setHtml(s.cfg.body || "");
       renderPreview();
