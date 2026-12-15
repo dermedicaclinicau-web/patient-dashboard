@@ -2,7 +2,7 @@
 // Claude (Apps Script: Concierge.gs → ccChat_) works out what to look up. The lookups run here, reading each day the same
 // way the calendar does (the Day Sheet plus bookings added or changed in the portal), with the person's own access.
 import { auth, db } from "./firebase-config.js";
-import { doc, getDoc, setDoc, deleteDoc, serverTimestamp, Timestamp } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
+import { doc, getDoc, setDoc, deleteDoc, serverTimestamp, Timestamp, collection, query, where, getDocs, limit } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
 import { confirmDialog } from "./dialog.js";
 import { callApi, fetchDayAppointments } from "./appointments.js";
 import { loadCheckRules } from "./treatment-check.js";
@@ -239,13 +239,14 @@ let scope = "calendar";      // "calendar", or "patient:<id>"
 const saved = new Map();     // scope -> { convo, shown }
 let focusPt = null;          // the patient on screen, in a patient chat: { id, pttId, name, first, ids }
 
-/* ---------- Saved patient chats (concierge_chats/{uid}__{patientId}: only the person who had the chat) ---------- */
+/* ---------- Saved patient chats (concierge_chats: one document per chat, only for the person who had it) ---------- */
 
-const loaded = new Set();    // patient chats already read from Firestore since logging in
-const histRef = (pid) => {
-  const u = auth.currentUser;
-  return u && pid ? doc(db, "concierge_chats", `${u.uid}__${encodeURIComponent(pid)}`) : null;
-};
+let chatId = null;           // the saved chat on screen (its document name); null until its first answer
+let listing = false;         // showing the list of chats instead of the chat
+const lists = new Map();     // scope -> this person's saved chats about that patient, newest first
+const loaded = new Set();    // scopes whose saved chats have been read (or are being read)
+
+const newChatId = (pid) => `${auth.currentUser.uid}__${encodeURIComponent(pid)}__${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
 // The booking cards of an answer: kept with the message, so they still show after the chat is reopened
 const rowsOf = (m) => m.rows || (m.cards || []).map((r) => refs.get(r)).filter(Boolean);
 const slim = (r) => ({
@@ -261,71 +262,141 @@ function pairsOf(list) {
   }
   return out;
 }
+const lastAtOf = (list) => (list.length ? Number(list[list.length - 1].at) || 0 : 0);
+const byNewest = (a, b) => b.lastAt - a.lastAt;
 
-function saveHistory(pt, list) {
-  const ref = pt && histRef(pt.id);
-  if (!ref) return;
+function upsertList(sc, entry) {
+  const arr = (lists.get(sc) || []).filter((c) => c.id !== entry.id);
+  arr.push(entry);
+  lists.set(sc, arr.sort(byNewest));
+}
+
+function saveHistory(pt, list, id) {
+  if (!pt || !id || !auth.currentUser) return;
   const keep = pairsOf(list).slice(-HIST_KEEP).map((m) => (m.who === "me"
     ? { who: "me", text: String(m.text).slice(0, 600), at: m.at || Date.now() }
     : { who: "cc", text: String(m.text || ""), at: m.at || Date.now(), rows: rowsOf(m).slice(0, 30).map(slim) }));
   if (!keep.length) return;
-  setDoc(ref, {
-    uid: auth.currentUser.uid, patientId: pt.id, shown: keep, updatedAt: serverTimestamp(),
+  const title = keep[0].text.slice(0, 90);
+  upsertList(`patient:${pt.id}`, { id, title, lastAt: lastAtOf(keep), count: keep.length / 2, shown: keep });
+  setDoc(doc(db, "concierge_chats", id), {
+    uid: auth.currentUser.uid, patientId: pt.id, title, shown: keep, updatedAt: serverTimestamp(),
     expireAt: Timestamp.fromMillis(Date.now() + HIST_DAYS * 864e5),
   }).catch((err) => console.warn("Concierge: chat not saved:", err));
 }
 
-// The person's earlier chat about this patient, read once. Claude is told it's old, so it looks bookings up again.
-async function loadHistory(sc, pid) {
-  const ref = histRef(pid);
-  if (!ref || loaded.has(sc)) return;
-  loaded.add(sc);
-  let old;
-  try {
-    const s = await getDoc(ref);
-    old = s.exists() ? pairsOf(Array.isArray(s.data().shown) ? s.data().shown : []) : [];
-  } catch (err) {
-    loaded.delete(sc);
-    console.warn("Concierge: earlier chat not read:", err);
-    return;
-  }
-  if (!old.length) return;
-  const cur = scope === sc ? { shown } : saved.get(sc) || { shown: [] };
-  if (cur.shown.length) return;   // a question was asked while it loaded: that chat stays
-  const last = old[old.length - 1].at;
-  const conv = old.map((m, i) => (m.who === "me"
-    ? { role: "user", content: (i === 0 ? `[Earlier chat, last used ${stamp(last)}. Bookings may have changed since: look them up again before relying on anything below.]\n` : "") + m.text }
-    : { role: "assistant", content: [{ type: "text", text: m.text || "(Showed the bookings.)" }] }));
-  const sh = old.map((m) => ({ ...m, old: true }));
-  if (scope === sc) { convo = conv; shown = sh; if (!busy) draw(); }
-  else saved.set(sc, { convo: conv, shown: sh });
+// A saved chat, ready to carry on. Claude is told it's old, so it looks bookings up again.
+function asChat(c) {
+  return {
+    chatId: c.id,
+    shown: c.shown.map((m) => ({ ...m, old: true })),
+    convo: c.shown.map((m, i) => (m.who === "me"
+      ? { role: "user", content: (i === 0 ? `[Earlier chat, last used ${stamp(c.lastAt)}. Bookings may have changed since: look them up again before relying on anything below.]\n` : "") + m.text }
+      : { role: "assistant", content: [{ type: "text", text: m.text || "(Showed the bookings.)" }] })),
+  };
 }
 
-async function newChat() {
-  if (busy) return;
-  if (focusPt && shown.length) {
-    const ok = await confirmDialog({
-      title: "Start a new chat?",
-      message: `Your earlier chat about ${focusPt.name} will be deleted.`,
-      confirmLabel: "Start new chat", tone: "warning",
-    });
-    if (!ok) return;
-    const ref = histRef(focusPt.id);
-    if (ref) deleteDoc(ref).catch((err) => console.warn("Concierge: earlier chat not deleted:", err));
+// This person's chats about the patient, read once. Opened with an empty chat: carries on from the latest.
+async function loadHistory(sc, pid) {
+  const u = auth.currentUser;
+  if (!u || loaded.has(sc)) return;
+  loaded.add(sc);
+  let found;
+  try {
+    const snap = await getDocs(query(collection(db, "concierge_chats"),
+      where("uid", "==", u.uid), where("patientId", "==", pid), limit(50)));
+    found = snap.docs.map((d) => {
+      const x = d.data();
+      const sh = pairsOf(Array.isArray(x.shown) ? x.shown : []);
+      return { id: d.id, title: String(x.title || (sh[0] && sh[0].text) || "Chat").slice(0, 90), lastAt: lastAtOf(sh), count: sh.length / 2, shown: sh };
+    }).filter((c) => c.shown.length);
+  } catch (err) {
+    loaded.delete(sc);
+    console.warn("Concierge: earlier chats not read:", err);
+    return;
   }
+  const mine = lists.get(sc) || [];
+  found.forEach((c) => { if (!mine.some((m) => m.id === c.id)) mine.push(c); });
+  lists.set(sc, mine.sort(byNewest));
+  const cur = scope === sc ? { shown } : saved.get(sc) || { shown: [] };
+  if (!cur.shown.length && mine.length) {
+    if (scope === sc) openSavedChat(mine[0].id);
+    else saved.set(sc, asChat(mine[0]));
+  } else if (scope === sc && !busy) draw();
+}
+
+function openSavedChat(id) {
+  if (busy) return;
+  if (id !== chatId) {
+    const c = (lists.get(scope) || []).find((x) => x.id === id);
+    if (!c) return;
+    ({ convo, shown, chatId } = asChat(c));
+  }
+  listing = false;
+  draw();
+}
+
+// The chat on screen is already saved, so it stays under Chats
+function newChat() {
+  if (busy) return;
   reset();
   const ta = panel && panel.querySelector("textarea");
   if (ta) ta.focus();
 }
 
+async function deleteChat(id) {
+  if (busy) return;
+  const c = (lists.get(scope) || []).find((x) => x.id === id);
+  if (!c) return;
+  const ok = await confirmDialog({
+    title: "Delete this chat?", message: `"${c.title}" will be deleted. This can't be undone.`,
+    confirmLabel: "Delete", tone: "danger",
+  });
+  if (!ok) return;
+  try { await deleteDoc(doc(db, "concierge_chats", id)); }
+  catch (err) { console.warn("Concierge: chat not deleted:", err); showToast("Couldn't delete the chat. Try again."); return; }
+  lists.set(scope, (lists.get(scope) || []).filter((x) => x.id !== id));
+  if (chatId === id) { convo = []; shown = []; chatId = null; }
+  draw();
+}
+
+function listHtml() {
+  const arr = lists.get(scope) || [];
+  const when = (t) => new Date(t).toLocaleString("en-AU", { weekday: "short", day: "numeric", month: "short", hour: "numeric", minute: "2-digit" });
+  return `<div class="ccc-list">
+    <button type="button" class="ccc-back" data-cc="list">‹ Back to the chat</button>
+    ${arr.length ? arr.slice(0, 20).map((c) => `<div class="ccc-li${c.id === chatId ? " is-current" : ""}">
+      <button type="button" class="ccc-li-open" data-chat="${esc(c.id)}">
+        <b>${esc(c.title)}</b>
+        <small>${esc(when(c.lastAt))} · ${c.count} question${c.count === 1 ? "" : "s"}${c.id === chatId ? " · on screen" : ""}</small>
+      </button>
+      <button type="button" class="ccc-li-del" data-chatdel="${esc(c.id)}" aria-label="Delete this chat" title="Delete">×</button>
+    </div>`).join("") : `<p class="ccc-none">No saved chats about ${esc(focusPt ? focusPt.first : "this patient")} yet.</p>`}
+  </div>`;
+}
+
+// "Chats (3)" in the header: patient chats only, once there's a saved one
+function updateListBtn() {
+  const b = panel && panel.querySelector(".ccc-hist");
+  if (!b) return;
+  const n = focusPt ? (lists.get(scope) || []).length : 0;
+  b.hidden = !n;
+  b.setAttribute("aria-pressed", String(listing));
+  b.querySelector("span").textContent = listing ? "Back to chat" : `Chats (${n})`;
+}
+
 function useScope(next) {
   if (next === scope) return;
-  saved.set(scope, { convo, shown });
-  const s = saved.get(next) || { convo: [], shown: [] };
+  saved.set(scope, { convo, shown, chatId });
+  const s = saved.get(next) || { convo: [], shown: [], chatId: null };
   convo = s.convo;
   shown = s.shown;
+  chatId = s.chatId || null;
+  listing = false;
   scope = next;
 }
+
+
 const examples = () => (focusPt ? [
   `When is ${focusPt.first} next booked?`,
   `What has ${focusPt.first} had in the last 3 months?`,
@@ -415,6 +486,9 @@ async function send(q) {
   if (busy || !q) return;
   const before = convo.slice();
   const pt = focusPt;   // a patient chat is saved for this person once answered
+  if (pt && !chatId) chatId = newChatId(pt.id);
+  const id = chatId;
+
   busy = true;
   shown.push({ who: "me", text: q, at: Date.now() });
   status = "Thinking…";
@@ -430,7 +504,7 @@ async function send(q) {
     busy = false;
     status = "";
     draw();
-    if (pt) saveHistory(pt, shown);
+    if (pt) saveHistory(pt, shown, id);
   }
 }
 
@@ -480,6 +554,14 @@ function msgHtml(m, viewing) {
 function draw() {
   if (!panel) return;
   const log = panel.querySelector('[data-role="log"]');
+  if (listing && focusPt) {
+    log.innerHTML = listHtml();
+    const sb = panel.querySelector('[data-role="send"]');
+    if (sb) sb.disabled = true;   // back to the chat first
+    updateListBtn();
+    return;
+  }
+
   if (!shown.length && !busy) {
     log.innerHTML = `<div class="ccc-empty"><p>${focusPt
       ? `Ask about ${esc(focusPt.first)}'s bookings, for example:` : "Ask about bookings on any day, for example:"}</p>
@@ -501,24 +583,29 @@ function draw() {
   }
   const btn = panel.querySelector('[data-role="send"]');
   if (btn) btn.disabled = busy;
+  updateListBtn();
 }
 
 function reset(remove = false) {
   convo = [];
   shown = [];
-  if (!remove) { draw(); return; }   // New chat: only this chat starts again
-  // Logging out: every chat is forgotten (they have patient names in them)
+  chatId = null;
+  listing = false;
+  if (!remove) { draw(); return; }   // New chat: a fresh chat (a saved one stays under Chats)
+  // Logging out: every chat is forgotten here (they have patient names in them)
   refs.clear();
   refOf.clear();
-  loaded.clear();
   dayCache.clear();
   saved.clear();
+  lists.clear();
+  loaded.clear();
   scope = "calendar";
   focusPt = null;
   if (panel) { panel.remove(); panel = null; }
   document.body.classList.remove("ccc-open", "ccc-pt");
   nudgeCorner(false);
 }
+
 
 // Anything fixed in the bottom-right corner (the staff chat button) moves to the left of the panel while it's open
 let nudged = [];
@@ -553,6 +640,7 @@ function build() {
       <div class="ccc-title"><span class="ccc-spark">${SPARK}</span>
         <div><h3>Concierge</h3><p>Ask about bookings</p></div></div>
       <div class="ccc-acts">
+        <button type="button" class="btn-ghost sm ccc-hist" data-cc="list" hidden><span>Chats</span></button>
         <button type="button" class="btn-ghost sm" data-cc="new">New chat</button>
         <button type="button" class="btn-ghost sm icon-only" data-cc="close" aria-label="Close" title="Close">×</button>
       </div>
@@ -581,10 +669,15 @@ function build() {
   panel.addEventListener("click", (e) => {
     const ex = e.target.closest("[data-ex]");
     if (ex) { send(ex.dataset.ex); return; }
+    const del = e.target.closest("[data-chatdel]");
+    if (del) { deleteChat(del.dataset.chatdel); return; }
+    const pick = e.target.closest("[data-chat]");
+    if (pick) { openSavedChat(pick.dataset.chat); return; }
     const b = e.target.closest("[data-cc]");
     if (!b) return;
     if (b.dataset.cc === "close") close();
     else if (b.dataset.cc === "new") newChat();
+    else if (b.dataset.cc === "list" && !busy) { listing = !listing; draw(); }
   });
   panel.addEventListener("keydown", (e) => { if (e.key === "Escape") { e.preventDefault(); close(); } });
 }

@@ -2224,6 +2224,18 @@ match /inv_count_drafts/{id} {
       allow read, write: if false;
     }
 
+    match /concierge_chats/{id} {
+      // Only the person who had the chat: the document name starts with their uid
+      allow get, delete: if request.auth != null && id.split('__')[0] == request.auth.uid;
+      // The Chats list: only queries for their own chats
+      allow list: if request.auth != null && resource.data.uid == request.auth.uid;
+      allow create, update: if request.auth != null && id.split('__')[0] == request.auth.uid
+        && request.resource.data.uid == request.auth.uid
+        && request.resource.data.keys().hasOnly(['uid', 'patientId', 'title', 'shown', 'updatedAt', 'expireAt'])
+        && request.resource.data.shown is list && request.resource.data.shown.size() <= 40;
+    }
+
+
         // Start of Day: the layout everyone sees (Settings → Start of Day)
     match /sod_settings/{id} {
       allow read: if isStaff();
