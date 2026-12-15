@@ -21,12 +21,21 @@ const EXAMPLES = ["Who's having Wrinkle Relaxer today?", "What has Dr Teh got to
 const SPARK = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3l1.9 5.8L20 10l-6.1 1.2L12 17l-1.9-5.8L4 10l6.1-1.2z"/><path d="M19 17l.7 2.1L22 20l-2.3.9L19 23l-.7-2.1L16 20l2.3-.9z"/></svg>';
 const CLOCK = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><polyline points="3 3 3 8 8 8"/><polyline points="12 7 12 12 15 14"/></svg>';
 const CARDS_SHOWN = 12;   // cards drawn under an answer; the table has them all
-// Claude's ready button, when the question says what the list is for ([[offer: …]]). Stage 2 adds sms, email, recall, flow.
+// Claude's ready button, when the question says what the list is for ([[offer: …]]). Email, recall and flow come later.
 const OFFERS = {
   table: () => "Open as a table",
   chat: () => "Send to a staff chat",
+  sms: (n) => `Create an SMS draft for ${n} patient${n === 1 ? "" : "s"}`,
 };
-
+// SMS drafts need Marketing access (checked again by Apps Script). Read from the login token when the panel opens.
+let canMkt = false;
+async function checkMkt() {
+  try {
+    const c = (await auth.currentUser.getIdTokenResult()).claims || {};
+    canMkt = String(c.staffRole || "").toLowerCase() === "admin" || (Array.isArray(c.perms) && c.perms.includes("marketing.manage"));
+  } catch { canMkt = false; }
+  if (panel && !panel.hidden && !busy) draw();
+}
 const HIST_KEEP = 40;    // messages kept in a saved patient chat (20 questions and answers)
 const HIST_DAYS = 90;    // a saved chat is removed this long after its last question (Firestore TTL on expireAt)
 const FOOT = "From the Day Sheet as last uploaded, plus bookings added in the portal. Bookings and patient names are sent to Claude to answer.";
@@ -569,52 +578,76 @@ function msgHtml(m, viewing, i) {
 // "Use this list": under an answer with two or more patients (or more bookings than fit as cards)
 function useBarHtml(m, rows, i) {
   if (m.error || !rows.length) return "";
-  const n = patientsOf(rows).length;
+  const pts = patientsOf(rows);
+  const n = pts.length;
   if (n < 2 && rows.length <= CARDS_SHOWN) return "";
-  const offer = OFFERS[m.offer] ? m.offer : "";
-  const btn = (what, cls) => `<button type="button" class="${cls}" data-use="${what}">${esc(OFFERS[what](n))}</button>`;
+  const nText = pts.filter((p) => p.pid).length;   // only patients with a record can be texted
+  const can = (k) => !!OFFERS[k] && (k !== "sms" || (canMkt && nText > 0));
+  const offer = can(m.offer) ? m.offer : "";
+  const label = (k) => OFFERS[k](k === "sms" ? nText : n);
+  const btn = (what, cls) => `<button type="button" class="${cls}" data-use="${what}">${esc(label(what))}</button>`;
   return `<div class="ccc-use" data-i="${i}">
     <span class="ccc-use-n">${n} patient${n === 1 ? "" : "s"}${rows.length > n ? ` · ${rows.length} bookings` : ""}</span>
     ${offer ? btn(offer, "btn-primary sm") : ""}
     ${offer !== "table" ? btn("table", "btn-ghost sm") : ""}
     <details class="ccc-use-more"><summary>More</summary><div class="ccc-use-pop">
+      ${offer !== "sms" && can("sms") ? `<button type="button" data-use="sms">${esc(label("sms"))}</button>` : ""}
       ${offer !== "chat" ? '<button type="button" data-use="chat">Send to a staff chat</button>' : ""}
       <button type="button" data-use="copy">Copy names</button>
       <button type="button" data-use="csv">Download CSV</button>
     </div></details>
   </div>`;
 }
-
-// A list used: saved once per answer (kept 7 days), then opened or sent. The new tab opens straight away,
-// before saving, so the browser doesn't block it.
+// A list used: saved once per answer (kept 7 days), then opened, sent, or made into an SMS draft.
+// The new tab opens straight away, before saving, so the browser doesn't block it.
 async function useList(i, what) {
   const m = shown[i];
-  if (!m) return;
+  if (!m || m.useBusy) return;
   const rows = rowsOf(m);
   const title = shown[i - 1] && shown[i - 1].who === "me" ? shown[i - 1].text : "Concierge list";
   if (what === "copy") { copyListNames(rows); return; }
   if (what === "csv") { downloadListCsv(title, rows); return; }
-  const tab = what === "table" ? window.open("", "_blank") : null;
-  let id = m.listId && Date.now() - (m.listAt || 0) < 6 * 864e5 ? m.listId : "";
-  if (!id) {
-    try {
-      id = await saveList({ title, rows });
-      m.listId = id;
-      m.listAt = Date.now();
-    } catch (err) {
-      console.error("Concierge list not saved:", err);
-      if (tab) tab.close();
-      showToast("Couldn't save the list. Try again.");
-      return;
-    }
-  }
-  if (what === "table") {
-    const url = new URL(`#/concierge-list/${encodeURIComponent(id)}`, location.href).href;
+  const tab = what === "table" || what === "sms" ? window.open("", "_blank") : null;
+  const go = (hash) => {
+    const url = new URL(hash, location.href).href;
     if (tab) { tab.opener = null; tab.location.href = url; } else window.open(url, "_blank", "noopener");
-  } else if (what === "chat") {
-    sendToChat({ id, title, rows });
+  };
+  m.useBusy = true;
+  try {
+    let id = m.listId && Date.now() - (m.listAt || 0) < 6 * 864e5 ? m.listId : "";
+    if (!id) {
+      try {
+        id = await saveList({ title, rows });
+        m.listId = id;
+        m.listAt = Date.now();
+      } catch (err) {
+        console.error("Concierge list not saved:", err);
+        if (tab) tab.close();
+        showToast("Couldn't save the list. Try again.");
+        return;
+      }
+    }
+    if (what === "table") go(`#/concierge-list/${encodeURIComponent(id)}`);
+    else if (what === "chat") sendToChat({ id, title, rows });
+    else if (what === "sms") {
+      try {
+        const r = await callApi({ action: "marketing", op: "smsDraftFromList", listId: id });
+        if (r.problem) throw new Error(r.problem);
+        go(`#/tasks/marketing/campaigns/${encodeURIComponent(r.campaignId)}`);
+        showToast(`SMS draft made for ${r.count} patient${r.count === 1 ? "" : "s"}. Write the message and send it from there.`);
+      } catch (err) {
+        console.error("SMS draft not made:", err);
+        if (tab) tab.close();
+        showToast(err.code === "FORBIDDEN" ? "Making SMS campaigns needs Marketing access."
+          : err.code === "BAD_REQUEST" ? "The server hasn't been updated yet. In Apps Script, deploy a new version."
+          : err.message || "Couldn't make the SMS draft. Try again.");
+      }
+    }
+  } finally {
+    m.useBusy = false;
   }
 }
+
 function draw() {
   if (!panel) return;
   const log = panel.querySelector('[data-role="log"]');
@@ -665,6 +698,7 @@ function reset(remove = false) {
   loaded.clear();
   scope = "calendar";
   focusPt = null;
+  canMkt = false;
   if (panel) { panel.remove(); panel = null; }
   document.body.classList.remove("ccc-open", "ccc-pt");
   nudgeCorner(false);
@@ -758,6 +792,7 @@ function build() {
 // The drawer on the right, under the portal's top bar. On a patient's page the page makes room for it (styles.css),
 // so the patient's page can still be scrolled and read while asking.
 function showSide() {
+  checkMkt();
   const tb = document.querySelector(".topbar");
   const top = tb && getComputedStyle(tb).position !== "static" ? Math.round(tb.getBoundingClientRect().bottom) : 0;
   panel.style.top = `${Math.max(0, top)}px`;
