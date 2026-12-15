@@ -32,7 +32,7 @@ const TABS = [
   { id: "ads", label: "Ads", group: "channels", icon: "ad", desc: "Google Ads spend and enquiries" },
   { id: "gbp", label: "Google Business", group: "channels", icon: "pin", desc: "Profile views, calls and reviews" },
   { id: "social", label: "Social", group: "channels", icon: "share", desc: "Posts to plan and approve" },
-  { id: "opps", label: "Tasks", group: "work", icon: "task", desc: "Today's list for the team" },
+  { id: "opps", label: "Tasks", group: "work", icon: "task", desc: "Who's doing what, and by when" },
   { id: "health", label: "Site health", group: "work", icon: "pulse", desc: "Problems to fix on the website" },
   { id: "results", label: "Results", group: "work", icon: "trophy", desc: "Did the changes work?" },
   { id: "log", label: "Change log", group: "work", icon: "history", desc: "Everything that was changed" },

@@ -329,6 +329,7 @@ function stageOf(t) {
   if (t.status === "done") return "done";
   const st = (t.order || []).map((id) => t.steps && t.steps[id]).filter((s) => s && s.text);
   const left = st.filter((s) => s.status !== "confirmed" && s.status !== "done");
+  if (st.length && !left.length) return "checking";   // every step finished: tonight's check marks it done
   if (left.length && left.every((s) => s.status === "ticked")) return "checking";
   return st.some((s) => s.status && s.status !== "todo") ? "doing" : "todo";
 }
@@ -1136,6 +1137,11 @@ export async function renderTasks(body, c) {
    /* ---------- The board: who's doing what, and by when ---------- */
   const me = uid();
   const isAdm = !!c.isAdmin;
+  // Select several on the Board (admins): give, date or prioritise many tasks at once
+  const SEL = new Set();
+  let selMode = false;
+  const BULK = { to: "__keep", mode: "size", due: "", pri: "", why: "" };
+  const picking = () => selMode && isAdm && ui.view === "board";
   const onBoard = (t) => t.status !== "done" && t.status !== "dismissed" && (isLive(c, t) || !!t.assignee);
   const nameOf = (id) => (TEAM.find((p) => p.id === id) || {}).name
     || ([...S.tasks.values()].find((t) => t.assignee === id) || {}).assigneeName || "Someone";
@@ -1159,7 +1165,8 @@ export async function renderTasks(body, c) {
     || ((b.priority === "high") - (a.priority === "high")) || rankOf(c)(a, b);
 
   // Assign, unassign, change the due date or priority. Moving a date later keeps the reason.
-  async function assignTask(t, { to, due, priority, reason }, how) {
+  // The changes for one task: assign, unassign, due date, priority. Moving a date later keeps the reason.
+  function changesFor(t, { to, due, priority, reason }) {
     const changes = {};
     const now = new Date().toISOString();
     if (to !== undefined && to !== (t.assignee || "")) {
@@ -1173,12 +1180,18 @@ export async function renderTasks(body, c) {
       }
     }
     if (priority !== undefined && priority !== (t.priority || "normal")) changes.priority = priority;
-    if (!Object.keys(changes).length) return false;
-    const action = how || ("assignee" in changes ? (to ? "assign" : "unassign") : "due");
+    if (!Object.keys(changes).length) return null;
+    const action = "assignee" in changes ? (to ? "assign" : "unassign") : "due";
     const note = ["assignee" in changes ? (to ? `to ${nameOf(to)}` : "back to Unassigned") : "",
       "due" in changes ? `due ${due ? fmtDay(due) : "none"}` : "", changes.priority ? `${changes.priority} priority` : "",
-      reason ? `reason: ${reason}` : ""].filter(Boolean).join(" · ").slice(0, 500);
-    await act(c, S, t, changes, { action, note });
+      reason && changes.dueLog ? `reason: ${reason}` : ""].filter(Boolean).join(" · ").slice(0, 500);
+    return { changes, action, note };
+  }
+
+  async function assignTask(t, opts, how) {
+    const x = changesFor(t, opts);
+    if (!x) return false;
+    await act(c, S, t, x.changes, { action: how || x.action, note: x.note });
     setMine([...S.tasks.values()]);
     return true;
   }
@@ -1189,17 +1202,113 @@ export async function renderTasks(body, c) {
     const seen = seenMap();
     const nw = commentsOf(t.path).filter((l) => isNew(l, seen)).length;
     const pn = priNum(c, t.path);
-    return `<div class="tb-card${ui.open === t.id ? " is-on" : ""}${t.priority === "high" ? " is-high" : ""}" data-t-card="${t.id}"
-        tabindex="0" role="button" draggable="${isAdm}" aria-label="${esc(t.title || "Task")}">
+    const pick = picking(), on = pick && SEL.has(t.id);
+    return `<div class="tb-card${ui.open === t.id ? " is-on" : ""}${t.priority === "high" ? " is-high" : ""}${pick ? " is-pick" : ""}${on ? " is-sel" : ""}"
+        data-t-card="${t.id}" tabindex="0" role="${pick ? "checkbox" : "button"}"${pick ? ` aria-checked="${on}"` : ""}
+        draggable="${isAdm && !pick}" aria-label="${esc(t.title || "Task")}">
+      ${pick ? `<span class="tb-ck" aria-hidden="true">${on ? "✓" : ""}</span>` : ""}
       <div class="tb-pg">${pn ? `<b>#${pn}</b> ` : ""}${esc(titleOf(c.work, c.data, t.path))}</div>
       <div class="tb-tt">${t.source === "ai" ? '<span class="seo-t-ai">AI</span>' : ""}${esc(t.title || "Task")}</div>
       <div class="tb-bar"><i style="width:${st.length ? (n / st.length) * 100 : 0}%"></i></div>
       <div class="tb-foot">${waiting ? `<span class="tb-due is-wait">Waiting until ${esc(fmtDay(t.skipUntil))}</span>` : dueChip(t)}
         <span class="seo-sp"></span>${nw ? '<span class="tb-cm" title="New comment">💬</span>' : ""}
         <span class="seo-note">${n}/${st.length}</span>${showWho ? avatar(t.assignee, t.assigneeName) : ""}</div>
-      ${!t.assignee && S.canDo && t.status !== "done" ? `<button class="tb-take" type="button" data-t-take="${t.id}">Take it · due ${esc(fmtDay(t.due || defaultDue(t)))}</button>` : ""}
+      ${!pick && !t.assignee && S.canDo && t.status !== "done" ? `<button class="tb-take" type="button" data-t-take="${t.id}">Take it · due ${esc(fmtDay(t.due || defaultDue(t)))}</button>` : ""}
     </div>`;
   }
+
+  
+    function bulkHtml(live) {
+    if (!picking()) return "";
+    for (const id of [...SEL]) { const t = S.tasks.get(id); if (!t || !onBoard(t)) SEL.delete(id); }
+    const un = live.filter((t) => !t.assignee);
+    const n = SEL.size;
+    const sel = (k, v) => (BULK[k] === v ? " selected" : "");
+    const hasDue = [...SEL].some((id) => S.tasks.get(id)?.due);
+    return `<div class="tb-bulk" role="region" aria-label="Change several tasks">
+      <div class="tb-bulk-row">
+        <strong>${n ? `${plural(n, "task")} selected` : "Tap tasks to select them"}</strong>
+        ${un.some((t) => !SEL.has(t.id)) ? `<button class="seo-btn" type="button" data-tb-all>Select all unassigned (${un.length})</button>` : ""}
+        ${n ? `<button class="seo-btn" type="button" data-tb-none>Clear</button>` : ""}
+        <span class="seo-sp"></span>
+        <button class="seo-btn" type="button" data-tb-exit>Done</button>
+      </div>
+      ${n ? `<div class="tb-bulk-row">
+        <label>Give to<select class="seo-input" data-tb="to">
+          <option value="__keep"${sel("to", "__keep")}>Keep who has them</option>
+          <option value=""${sel("to", "")}>Unassigned</option>
+          ${assignable().map((p) => `<option value="${esc(p.id)}"${sel("to", p.id)}>${esc(p.id === me ? `${p.name} (you)` : p.name)}</option>`).join("")}</select></label>
+        <label>Due<select class="seo-input" data-tb="mode">
+          <option value="size"${sel("mode", "size")}>By size if none set (Quick 2 days, Medium 5, Bigger 10)</option>
+          <option value="date"${sel("mode", "date")}>One date for all</option></select></label>
+        ${BULK.mode === "date" ? `<input class="seo-input" type="date" data-tb="due" min="${day}" value="${esc(BULK.due)}" aria-label="Due date">` : ""}
+        <label>Priority<select class="seo-input" data-tb="pri">
+          <option value=""${sel("pri", "")}>Keep</option>
+          ${[["high", "High"], ["normal", "Normal"], ["low", "Low"]].map(([v, l]) => `<option value="${v}"${sel("pri", v)}>${l}</option>`).join("")}</select></label>
+        ${BULK.mode === "date" && hasDue ? `<label>Why later?<input class="seo-input" data-tb="why" maxlength="200" value="${esc(BULK.why)}"
+          placeholder="Only needed if a date moves later"></label>` : ""}
+        <button class="seo-btn on" type="button" data-tb-apply>Apply to ${plural(n, "task")}</button>
+        <div class="seo-t-err" data-tb-err></div>
+      </div>` : ""}
+    </div>`;
+  }
+
+  // What would change on each selected task (tasks with nothing to change are left out)
+  function bulkPlan() {
+    const to = BULK.to === "__keep" ? undefined : BULK.to;
+    return [...SEL].map((id) => S.tasks.get(id)).filter((t) => t && onBoard(t)).map((t) => {
+      const who = to === undefined ? t.assignee || "" : to;
+      const due = to === "" ? "" : !who ? undefined : BULK.mode === "date" ? BULK.due : t.due || defaultDue(t);
+      return { t, x: changesFor(t, { to, due, priority: BULK.pri || undefined, reason: BULK.why.trim() }) };
+    }).filter((p) => p.x);
+  }
+
+  async function bulkApply(btn) {
+    const err = wrap.querySelector("[data-tb-err]");
+    const say = (m) => { if (err) err.textContent = m; };
+    if (BULK.mode === "date" && !/^\d{4}-\d{2}-\d{2}$/.test(BULK.due)) { say("Choose the due date."); return; }
+    const plan = bulkPlan();
+    if (!plan.length) { say("Nothing would change. Choose who to give them to, a date or a priority."); return; }
+    if (plan.some(({ t, x }) => t.due && x.changes.due && x.changes.due > t.due) && BULK.why.trim().length < 3) {
+      say("Some of these move to a later date. Add a short reason."); return;
+    }
+    const to = BULK.to === "__keep" ? null : BULK.to;
+    const yes = await askConfirm({ title: `Change ${plural(plan.length, "task")}?`, ok: "✓ Yes, change them",
+      body: `<ul class="seo-fx-mlist">
+        ${to === null ? "" : `<li>${to ? `Given to <b>${esc(nameOf(to))}</b>` : "Back to <b>Unassigned</b> (due dates cleared)"}</li>`}
+        ${to !== "" ? `<li>Due: ${BULK.mode === "date" ? `<b>${esc(fmtDay(BULK.due))}</b> for all` : "by size, unless a date is already set"}</li>` : ""}
+        ${BULK.pri ? `<li>Priority: <b>${esc(BULK.pri)}</b></li>` : ""}
+        <li>Each one is logged, as if done one at a time.</li></ul>` });
+    if (!yes) return;
+    btn.disabled = true;
+    say("");
+    let done = 0;
+    try {
+      for (let i = 0; i < plan.length; i += 200) {   // 2 writes a task, and a batch takes up to 500
+        const part = plan.slice(i, i + 200);
+        const b = writeBatch(db);
+        const logs = part.map(({ t, x }) => {
+          b.update(doc(db, "seo_tasks", t.id), { ...x.changes, updatedAt: serverTimestamp() });
+          const entry = { taskId: t.id, path: t.path, taskTitle: t.title, stepId: "", text: "", action: x.action,
+            note: `${x.note} · several at once`.slice(0, 500), by: uid(), byName: myName(c), role: roleOf(c), day: todayPerth(), at: serverTimestamp() };
+          b.set(doc(collection(db, "seo_task_log")), entry);
+          return entry;
+        });
+        await b.commit();
+        part.forEach(({ t, x }) => { applyLocal(t, x.changes); SEL.delete(t.id); });
+        logs.forEach((l) => S.log.unshift({ ...l, at: new Date() }));
+        done += part.length;
+      }
+      BULK.why = "";
+      toast(`${plural(done, "task")} changed`);
+    } catch (e2) {
+      console.error("Changing several tasks failed:", e2);
+      toast(`${done ? `${plural(done, "task")} changed, then it stopped: ` : ""}${errMsg(e2)}`, true);
+    }
+    setMine([...S.tasks.values()]);
+    draw();
+  }
+
 
   function boardTop(live) {
     const since = addDays(day, -6);
@@ -1232,7 +1341,8 @@ export async function renderTasks(body, c) {
         `${plural(L.length, "task")}${late ? ` · ${late} overdue` : ""}`, L,
         { id: p.id, warn: late, me: p.id === me, empty: isAdm ? "Drag a task here, or open one and choose them." : "No tasks yet." });
     }
-    return `${boardTop(live)}<div class="tb-board">${h}</div>`;
+    const tools = isAdm && !selMode ? `<div class="tb-tools"><button class="seo-btn" type="button" data-tb-start>☑ Select several</button></div>` : "";
+    return `${boardTop(live)}${tools}<div class="tb-board">${h}</div>${bulkHtml(live)}`;
   }
 
   function mineHtml() {
@@ -1323,7 +1433,7 @@ export async function renderTasks(body, c) {
       ["pages", newCm ? `★ Pages <span class="seo-t-dot">${newCm} new</span>` : "★ Pages"],
       ["done", "Done", all.filter((t) => t.status === "done").length], ["review", "Review"], ["ideas", "All ideas"]];
     const help = {
-      board: isAdm ? "Drag a task onto someone, or open it to choose who and set the due date."
+      board: isAdm ? "Drag a task onto someone, open it to choose who and set the due date, or Select several to change many at once."
         : "Take a task from Unassigned when you're ready for more. Tick each step as you go: tonight's website check confirms it.",
       mine: "Your tasks, soonest first. Tick each step as you go: tonight's website check confirms it.",
       status: "Assigned tasks, by where they're up to.",
@@ -1390,22 +1500,37 @@ export async function renderTasks(body, c) {
     const why = e.target.closest(".tb-assign")?.querySelector("[data-ta-whybox]");
     if (why) why.hidden = !(t && t.due && e.target.value && e.target.value > t.due);
   });
-  wrap.addEventListener("keydown", (e) => {
-    const cd = e.target.closest && e.target.closest("[data-t-card]");
-    if (cd && e.target === cd && (e.key === "Enter" || e.key === " ")) { e.preventDefault(); ui.open = cd.dataset.tCard; draw(); }
-  });
-  document.addEventListener("keydown", function tbEsc(e) {
-    if (!wrap.isConnected) { document.removeEventListener("keydown", tbEsc); return; }
-    if (e.key === "Escape" && ui.open && !document.querySelector("dialog[open]")) { ui.open = ""; draw(); }
-  });
+
 
   wrap.addEventListener("click", async (e) => {
     if (await applyClick(e)) return;   // titles and descriptions
     if (await contentClick(e, c, ui, draw)) { await tickApplied(); return; }   // alt text, spelling, grammar and wording
     // The board: close the open card, or open a card (not when a button inside it was pressed)
     if (e.target.closest("[data-t-close]")) { ui.open = ""; draw(); return; }
+    // Select several (Board, admins)
+    const tb = e.target.closest("[data-tb-start],[data-tb-exit],[data-tb-all],[data-tb-none],[data-tb-apply]");
+    if (tb) {
+      const k = tb.dataset;
+      if (k.tbApply !== undefined) { await bulkApply(tb); return; }
+      if (k.tbStart !== undefined) { selMode = true; ui.open = ""; }
+      else if (k.tbExit !== undefined) { selMode = false; SEL.clear(); }
+      else if (k.tbNone !== undefined) SEL.clear();
+      else if (k.tbAll !== undefined) {
+        const un = [...S.tasks.values()].filter((t) => onBoard(t) && !t.assignee);
+        un.forEach((t) => SEL.add(t.id));
+        ui.unN = Math.max(ui.unN || 12, un.length);   // show them all, so you can see what's selected
+      }
+      draw();
+      return;
+    }
     const cardEl = e.target.closest("[data-t-card]");
     const inner = e.target.closest("button, a, input, select, textarea, summary, label");
+    if (cardEl && picking()) {   // selecting: a tap ticks the card instead of opening it
+      const id = cardEl.dataset.tCard;
+      if (SEL.has(id)) SEL.delete(id); else SEL.add(id);
+      draw();
+      return;
+    }
     if (cardEl && !(inner && cardEl.contains(inner))) { ui.open = cardEl.dataset.tCard; ui.skip = ""; ui.thread = ""; draw(); return; }
     const t0 = e.target.closest("button");
     if (!t0) {
@@ -1637,10 +1762,30 @@ export async function renderTasks(body, c) {
 
   makeSortable(wrap, (keys, from, to) => { if (c.isAdmin) saveOrder(keys, from, to); });
 
-  wrap.addEventListener("keydown", (e) => {   // open a page with the keyboard too
-    const ph = e.target.closest?.("[data-t-page]");
-    if (ph && e.target === ph && (e.key === "Enter" || e.key === " ")) { e.preventDefault(); openPage(ph.dataset.tPage); }
+  wrap.addEventListener("keydown", (e) => {
+    const cd = e.target.closest && e.target.closest("[data-t-card]");
+    if (!cd || e.target !== cd || (e.key !== "Enter" && e.key !== " ")) return;
+    e.preventDefault();
+    const id = cd.dataset.tCard;
+    if (picking()) { if (SEL.has(id)) SEL.delete(id); else SEL.add(id); } else ui.open = id;
+    draw();
+    if (picking()) wrap.querySelector(`[data-t-card="${id}"]`)?.focus();
   });
+  document.addEventListener("keydown", function tbEsc(e) {
+    if (!wrap.isConnected) { document.removeEventListener("keydown", tbEsc); return; }
+    if (e.key !== "Escape" || document.querySelector("dialog[open]")) return;
+    if (ui.open) { ui.open = ""; draw(); }
+    else if (selMode) { selMode = false; SEL.clear(); draw(); }
+  });
+  // The bar's choices are kept while you tick more cards
+  const bulkField = (e) => {
+    const k = e.target.dataset && e.target.dataset.tb;
+    if (!k || !(k in BULK)) return;
+    BULK[k] = e.target.value;
+    if (e.type === "change" && k === "mode") draw();   // show or hide the date
+  };
+  wrap.addEventListener("input", bulkField);
+  wrap.addEventListener("change", bulkField);
 
   gbpAutoDone().then((n) => {
     if (n && wrap.isConnected) { toast(`${plural(n, "step")} found on the Google Business Profile ✓`); draw(); }

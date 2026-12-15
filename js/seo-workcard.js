@@ -32,9 +32,13 @@ export function loadTasks() {
   TSp = (async () => {
     const day = todayPerth();
     try {
-      const [ts, dd] = await Promise.all([getDocs(collection(db, "seo_tasks")), getDoc(doc(db, "seo_task_days", day))]);
-      TS = { at: Date.now(), day, tasks: ts.docs.map((d) => ({ steps: {}, order: [], ...d.data(), id: d.id })),
-        ids: dd.exists() ? dd.data().ids || [] : null };
+      const ts = await getDocs(collection(db, "seo_tasks"));
+      const tasks = ts.docs.map((d) => ({ steps: {}, order: [], ...d.data(), id: d.id }));
+      // Today on the Board: assigned tasks due today or overdue, and those finished today
+      const doneDay = (t) => { const d = tsDate(t.doneAt); return d && !isNaN(d) ? DAY.format(d) : ""; };
+      const ids = tasks.filter((t) => t.assignee && t.status !== "dismissed" && /^\d{4}-\d{2}-\d{2}$/.test(t.due || "")
+        && (t.status === "done" ? doneDay(t) === day : t.due <= day)).map((t) => t.id);
+      TS = { at: Date.now(), day, tasks, ids };
     } catch (e) {
       console.warn("Tasks not read for the Overview:", e);
       TS = { at: Date.now(), day, tasks: [], ids: null, failed: true };
@@ -130,7 +134,7 @@ export function moverTag(c, path, losing = false) {
     const tone = T && T.status === "final" ? ({ helped: "green", worse: "red" }[T.verdict] || "grey") : "blue";
     return `<span class="seo-ow-tag is-${tone}" title="${h.esc(x.log.title || "")}">Changed ${h.fmtDate(x.log.date, false)}${res ? ` · ${h.esc(res)}` : ""}</span>`;
   }
-  if (x.today) return `<span class="seo-ow-tag is-blue">On today's task list</span>`;
+  if (x.today) return `<span class="seo-ow-tag is-blue">Due today</span>`;
   if (x.open) return `<span class="seo-ow-tag is-blue">Task waiting</span>`;
   return losing && x.known ? `<span class="seo-ow-tag is-amber">No action yet</span>` : "";
 }
@@ -250,7 +254,7 @@ function nextUp(c, { r, cur, prev, losers }) {
     const o = workOn(c, x.path), name = titleOf(w, c.data, x.path), pid = id(x.path);
     out.push({ tone: "red", icon: "star", short: shortT(name, 36),
       title: `${shortT(name, 48)} ${x.label === "Not in Google" ? "isn't in Google" : "is dropping"}`,
-      text: `${x.why[0] ? x.why[0].replace(/\.$/, "") + ". " : ""}${o.open ? "Its tasks aren't on today's list." : "Nothing has been changed on it in the last 4 weeks."}`,
+      text: `${x.why[0] ? x.why[0].replace(/\.$/, "") + ". " : ""}${o.open ? "Its tasks aren't due yet, or nobody has taken them." : "Nothing has been changed on it in the last 4 weeks."}`,
       label: o.open ? "Open Tasks" : "Open its plan",
       act: o.open ? `data-tab="opps"` : pid ? `data-open="${h.esc(pid)}"` : "" });
   });
@@ -282,13 +286,13 @@ function todayHtml() {
   if (!TS) return `<div class="seo-ow-today"><span class="seo-note">Loading today's tasks…</span></div>`;
   if (TS.failed) return `<div class="seo-ow-today"><span class="seo-note">Today's tasks couldn't be read.</span></div>`;
   const t = todayInfo();
-  if (!t) {
-    return `<div class="seo-ow-today seo-row" style="margin:0"><span class="seo-note">Today's task list isn't made yet. It's made when the SEO team opens Tasks.</span>
+  if (!t || !t.total) {
+    return `<div class="seo-ow-today seo-row" style="margin:0"><span class="seo-note">Nothing due today or overdue on the Board.</span>
       <span class="seo-sp"></span><button class="seo-btn" type="button" data-tab="opps">Open Tasks</button></div>`;
   }
   const pct = (n) => (t.steps ? (n / t.steps) * 100 : 0);
   return `<div class="seo-ow-today">
-    <div class="seo-row" style="margin:0"><strong>Today: ${t.done} of ${plural(t.total, "task")} finished</strong><span class="seo-sp"></span>
+    <div class="seo-row" style="margin:0"><strong>Due today or overdue: ${t.done} of ${plural(t.total, "task")} finished</strong><span class="seo-sp"></span>
       <button class="seo-btn" type="button" data-tab="opps">Open Tasks</button></div>
     <div class="seo-ow-bar"><i class="g" style="width:${pct(t.a)}%"></i><i class="y" style="width:${pct(t.b)}%"></i></div>
     <span class="seo-note">${t.a} steps done · ${t.b} checked on the website tonight · ${t.steps - t.a - t.b} to do</span></div>`;
@@ -333,9 +337,9 @@ export function workHtml(c, a) {
           `${done.measuring ? `${done.measuring} still measuring · ` : ""}judged after 28 days`, `data-tab="results"`)
       : tile(ring(0, "blue", h.fmtInt(done.n)), h.fmtInt(done.n), "Changes made",
           done.measuring ? `${done.measuring} still measuring` : "results show after 28 days", `data-tab="log"`),
-    t ? tile(ring(t.total ? t.done / t.total : 0, t.done === t.total && t.total ? "green" : "amber", `${t.done}/${t.total}`),
-          `${t.done} of ${t.total}`, "Today's tasks finished", `${t.a} steps done · ${t.b} checking tonight`, `data-tab="opps"`)
-      : tile(ring(0, "grey", "–"), "—", "Today's tasks", !TS ? "loading…" : TS.failed ? "couldn't be read" : "list not made yet", `data-tab="opps"`),
+    t && t.total ? tile(ring(t.done / t.total, t.done === t.total ? "green" : "amber", `${t.done}/${t.total}`),
+          `${t.done} of ${t.total}`, "Due today, finished", `${t.a} steps done · ${t.b} checking tonight`, `data-tab="opps"`)
+      : tile(ring(0, "grey", "–"), t ? "0" : "—", "Due today", !TS ? "loading…" : TS.failed ? "couldn't be read" : "nothing due on the Board", `data-tab="opps"`),
     tile(`<span class="seo-ow-plus" aria-hidden="true">↗</span>`, gain == null ? "…" : `≈ +${h.fmtInt(gain)}`,
       "Clicks a month waiting in open tasks", "a rough estimate from the task plans", `data-tab="opps"`),
   ].join("");
