@@ -18691,3 +18691,13 @@ dialog.lh-dialog.cmv-dlg { width: min(500px, calc(100vw - 2rem)); }
 .ccl-pick .ccl-chat { text-align: left; border: 1px solid var(--line, #e5e7eb); border-radius: 10px; background: #fff; padding: 9px 12px; font: inherit; cursor: pointer; display: flex; flex-direction: column; gap: 2px; }
 .ccl-pick .ccl-chat:hover { background: #f9fafb; }
 .ccl-pick .ccl-chat small { color: var(--muted, #6b7280); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* Treatment Records: the patient's booking on the record's day */
+.rc-appt { display: inline-flex; align-items: center; gap: 6px; max-width: 100%; margin: 6px 6px 0 0; padding: 3px 10px;
+  border: 1px solid #c7d2fe; border-radius: 999px; background: #eef2ff; color: #3730a3; font-size: 12.5px; line-height: 1.4; }
+.rc-appt svg { width: 13px; height: 13px; flex: none; }
+.rc-appt b { font-weight: 600; white-space: nowrap; }
+.rc-appt span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.rc-appt em { font-style: normal; color: #6366f1; white-space: nowrap; }
+.rc-appt em::before { content: "· "; }
+.rc-appt.is-none { border-color: #fcd34d; background: #fffbeb; color: #92400e; }
