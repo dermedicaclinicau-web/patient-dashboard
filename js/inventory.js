@@ -437,16 +437,20 @@ export function mountInventory(container, { param = "", staff = null } = {}) {
   const canManage = can("inventory.manage");
   const canMove = canManage || can("inventory.order");
   const canReceive = canMove || can("inventory.receive");
-  const canView = canMove || can("inventory.view") || can("inventory.count");
+  const canView = canMove || can("inventory.view") || can("inventory.count");   // actions inside windows (unchanged)
+  // The stock tabs follow "See stock, products, suppliers and activity". Doing the opening count alone doesn't open them.
+  const canSee = canMove || can("inventory.view");
   const canPlaceMove = canMove || can("inventory.count");   // e.g. Reception topping up rooms
   const canRequest = can("inventory.request");
   const canKit = isInjector();
   const canJt = can("inventory.jt");
   const showKits = canKit || canJt || canManage;
-  const showInv = canMove || can("inventory.count") || can("menu.reports");
+  const showInv = canMove || can("menu.reports") || (can("inventory.count") && canSee);
   const TAB_OK = {
-    stock: canView, kits: showKits, investigations: showInv, billing: showInv, requests: canRequest || canMove, receive: canReceive,
-    orders: canMove, dockets: canView || canReceive, products: canView, places: canView, topups: canPlaceMove, roomuse: canView, services: canManage, suppliers: canView, activity: canView, notifications: canManage,
+    stock: canSee, kits: showKits, investigations: showInv, billing: showInv, requests: canRequest || canMove, receive: canReceive,
+    orders: canMove, dockets: canSee || canReceive, products: canSee, places: canSee,
+    topups: canMove || (canPlaceMove && canSee), roomuse: canSee, services: canManage, suppliers: canSee,
+    activity: canSee, notifications: canManage,
   };
   const tabs = TABS.filter(([k]) => TAB_OK[k]);
   const noAccess = () => {
@@ -471,8 +475,9 @@ export function mountInventory(container, { param = "", staff = null } = {}) {
   if (!tabs.length) { noAccess(); return; }
   const first = parts[0];
   if (first && !tabs.some(([k]) => k === first)) { location.replace(`#/inventory/${tabs[0][0]}`); return; }
-  const tab = first || tabs[0][0];
-  const sub = canView ? "Stock on the Shelf and in JT storage, products and suppliers." : "Order requests and deliveries.";
+  // Someone who only receives lands on Pending delivery
+  const tab = first || (!canSee && TAB_OK.receive ? "receive" : tabs[0][0]);
+  const sub = canSee ? "Stock on the Shelf and in JT storage, products and suppliers." : "Order requests and deliveries.";
 
   const root = document.createElement("section");
   root.className = "page wide";
