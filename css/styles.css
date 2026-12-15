@@ -18733,12 +18733,13 @@ dialog.lh-dialog.cmv-dlg { width: min(500px, calc(100vw - 2rem)); }
 .tb-colh{display:flex;align-items:center;gap:8px;font-size:14px}
 .tb-cols{margin:2px 0 8px;font-size:12px;color:var(--text-muted,#6b7280)}
 .tb-cols.is-late{color:#b91c1c;font-weight:600}
-.tb-card{position:relative;margin:0 0 8px;padding:10px 12px;border:1px solid var(--border,#e5e7eb);border-radius:10px;background:var(--card,#fff);font-size:13px;cursor:pointer;transition:border-color .12s,box-shadow .12s}
-.tb-card:hover{border-color:#94a3b8;box-shadow:0 4px 12px rgba(15,23,42,.06)}
-.tb-card:focus-visible{outline:2px solid #2563eb;outline-offset:2px}
-.tb-card.is-on{border-color:#2563eb;box-shadow:0 0 0 2px rgba(37,99,235,.2)}
-.tb-card.is-high{border-left:3px solid #dc2626}
-.tb-card.is-drag{opacity:.5}
+/* SEO board cards only (they have a .tb-tt title); Task Manager cards keep their own look */
+.tb-card:where(:has(.tb-tt)){position:relative;margin:0 0 8px;padding:10px 12px;border:1px solid var(--border,#e5e7eb);border-radius:10px;background:var(--card,#fff);font-size:13px;cursor:pointer;transition:border-color .12s,box-shadow .12s}
+.tb-card:where(:has(.tb-tt)):hover{border-color:#94a3b8;box-shadow:0 4px 12px rgba(15,23,42,.06)}
+.tb-card:where(:has(.tb-tt)):focus-visible{outline:2px solid #2563eb;outline-offset:2px}
+.tb-card:where(:has(.tb-tt)).is-on{border-color:#2563eb;box-shadow:0 0 0 2px rgba(37,99,235,.2)}
+.tb-card:where(:has(.tb-tt)).is-high{border-left:3px solid #dc2626}
+.tb-card:where(:has(.tb-tt)).is-drag{opacity:.5}
 .tb-pg{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:11.5px;color:var(--text-muted,#6b7280)}
 .tb-pg b{color:#b45309}
 .tb-tt{margin:2px 0 8px;font-weight:600;line-height:1.35}
@@ -18754,7 +18755,7 @@ dialog.lh-dialog.cmv-dlg { width: min(500px, calc(100vw - 2rem)); }
 .tb-more{width:100%;margin-top:4px}
 .tb-empty{margin:6px 2px;font-size:12.5px;color:var(--text-muted,#6b7280)}
 .tb-gh{margin:16px 0 8px;font-size:14px}.tb-gh.is-late{color:#b91c1c}.tb-gh.is-today{color:#b45309}
-.tb-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(260px,1fr));gap:8px}
+.tb-grid:where(:has(.tb-tt)){display:grid;grid-template-columns:repeat(auto-fill,minmax(260px,1fr));gap:8px}
 .tb-dback{position:fixed;inset:0;z-index:998;background:rgba(15,23,42,.25)}
 .tb-drawer{position:fixed;top:0;right:0;bottom:0;z-index:999;width:min(640px,100vw);padding:14px 18px 30px;overflow:auto;background:var(--card,#fff);box-shadow:-10px 0 30px rgba(15,23,42,.15)}
 .tb-dhead{display:flex;margin-bottom:6px}
