@@ -9,7 +9,9 @@ export const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) =>
 
 export const svg = (p) =>
   `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${p}</svg>`;
-
+// How long a question and an answer choice can be (Form Builder and saving)
+export const LABEL_MAX = 2000;
+export const CHOICE_MAX = 500;
 const CAL = '<rect x="3" y="4" width="18" height="18" rx="2"/><line x1="16" y1="2" x2="16" y2="6"/><line x1="8" y1="2" x2="8" y2="6"/><line x1="3" y1="10" x2="21" y2="10"/>';
 
 export const ICONS = {
@@ -1049,12 +1051,12 @@ export function cleanField(f) {
   const out = {
     id: clip(f.id, 40),
     type: f.type,
-    label: clip(f.label, 300),
+    label: clip(f.label, LABEL_MAX),
     help: clip(f.help, 500),
     required: f.required === true,
   };
   if (CHOICE_TYPES.includes(f.type)) {
-    out.options = (Array.isArray(f.options) ? f.options : []).map((o) => clip(o, 200)).slice(0, 50);
+    out.options = (Array.isArray(f.options) ? f.options : []).map((o) => clip(o, CHOICE_MAX)).slice(0, 50);
   }
   if (OTHER_TYPES.includes(f.type)) {
     out.allowOther = f.allowOther === true;
@@ -1254,7 +1256,7 @@ export function cleanField(f) {
   if (PREFILL_TYPES.includes(f.type)) {
     const v = f.prefill;
     if (f.type === "single_choice" || f.type === "dropdown") {
-      const s = clip(v, 200);
+      const s = clip(v, CHOICE_MAX);
       if (s && out.options.includes(s)) out.prefill = s;
     } else if (f.type === "checkboxes" || f.type === "checkbox_notes") {
       const a = [...new Set((Array.isArray(v) ? v : []).map(String))].filter((o) => out.options.includes(o));

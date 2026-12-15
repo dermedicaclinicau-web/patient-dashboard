@@ -10,6 +10,7 @@ import {
   calcStatusHtml, checkFormula, canRequire, hasLabel, hasHelp, watermarkHtml, iqHasOptions, isMarkImage,
   markSetIdsOf, prefillSettings, prefillSummary, renameInPrefill, tidyPrefill, subExtrasHtml,
   tableCols, tableTotal, tableClick, spanClass, tableRecalc, tableProblem, BUTTON_URL_RE, syncButtons, canLiveHide,
+  LABEL_MAX, CHOICE_MAX,
 } from "./form-fields.js";
 import { evaluateCalcs, formatCalc, calcRefs } from "./form-calc.js";
 import { DEFAULT_LETTERHEAD, letterheadHtml, openLetterheadDialog } from "./form-letterhead.js";
@@ -1108,7 +1109,9 @@ export async function mountFormEditor(container, { templateId, staff }) {
     if (hasLabel(f.type)) {
       const lbl = f.type === "button" ? "Button text" : f.type === "text_block" ? "Heading" : f.type === "table" ? "Table title"
         : f.type === "image" ? "Title (optional)" : "Question";
-      h += setting(lbl, `<input class="fe-input" data-k="label" maxlength="300" value="${esc(f.label)}" />`);
+      h += setting(lbl, f.type === "button"
+        ? `<input class="fe-input" data-k="label" maxlength="300" value="${esc(f.label)}" />`
+        : `<textarea class="fe-input fe-label-box" data-k="label" rows="2" maxlength="${LABEL_MAX}">${esc(f.label)}</textarea>`);
     }
     h += myTagHtml(f);
     if (hasLabel(f.type) || hasHelp(f.type)) h += tagPickerHtml({ fields, current: f });
@@ -1119,7 +1122,7 @@ export async function mountFormEditor(container, { templateId, staff }) {
       h += `<div class="fe-insp-field"><span class="fe-insp-label">Answer choices</span>
         <ul class="fe-opt-list">${f.options.map((o, i) => `
           <li>
-            <input class="fe-input" data-opt="${i}" maxlength="200" value="${esc(o)}" aria-label="Choice ${i + 1}" />
+            <input class="fe-input" data-opt="${i}" maxlength="${CHOICE_MAX}" value="${esc(o)}" aria-label="Choice ${i + 1}" />
             <button type="button" class="hx-x" data-optdel="${i}" aria-label="Remove choice ${i + 1}">${svg(UI.x)}</button>
           </li>`).join("")}</ul>
         <button type="button" class="hx-add" data-act="optadd">+ Add a choice</button></div>`;
@@ -1152,6 +1155,7 @@ export async function mountFormEditor(container, { templateId, staff }) {
     }
     h += `<button type="button" class="fe-remove" data-tool="remove">${svg(UI.trash)}Remove</button>`;
     insp.innerHTML = h;
+    insp.querySelectorAll(".fe-label-box").forEach(fitLabelBox);
     hydrateBankImages(insp);
 
     // Text block: rich text editor
@@ -2282,6 +2286,23 @@ export async function mountFormEditor(container, { templateId, staff }) {
     if (e.target.matches && e.target.matches("[data-linked]")) e.target.dataset.touched = "1";
     refreshPreview();
   });
+
+    // The question box grows as you type. Enter doesn't start a new line: long questions wrap,
+  // so they print the same on the form and the PDF. Pasted line breaks become spaces.
+  const fitLabelBox = (el) => { el.style.height = "auto"; el.style.height = `${el.scrollHeight + 2}px`; };
+  insp.addEventListener("keydown", (e) => {
+    if (e.key === "Enter" && e.target.matches(".fe-label-box")) e.preventDefault();
+  });
+  insp.addEventListener("input", (e) => {
+    const el = e.target;
+    if (!el.matches || !el.matches(".fe-label-box")) return;
+    if (/[\r\n]/.test(el.value)) {
+      const at = el.selectionStart;
+      el.value = el.value.replace(/[\r\n]+/g, " ");
+      el.setSelectionRange(at, at);
+    }
+    fitLabelBox(el);
+  }, true);   // runs before the save handler, so the cleaned text is what's saved
 
   insp.addEventListener("input", (e) => {
     if (e.target.closest(".re")) return;

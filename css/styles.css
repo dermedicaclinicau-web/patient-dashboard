@@ -18704,3 +18704,4 @@ dialog.lh-dialog.cmv-dlg { width: min(500px, calc(100vw - 2rem)); }
 .rc-appts .rc-appt em { font-style: normal; color: #6366f1; white-space: nowrap; }
 .rc-appts .rc-appt em::before { content: "· "; }
 .rc-appts .rc-appt.is-none { border-color: #fcd34d; background: #fffbeb; color: #92400e; }
+.fe-label-box { resize: vertical; min-height: 44px; line-height: 1.4; }
