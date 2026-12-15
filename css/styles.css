@@ -18657,3 +18657,37 @@ dialog.lh-dialog.cmv-dlg { width: min(500px, calc(100vw - 2rem)); }
 .ccc-hist-n { position: absolute; top: -6px; right: -6px; min-width: 17px; height: 17px; padding: 0 4px; border-radius: 9px;
   background: var(--accent, #0f766e); color: #fff; font-size: 10.5px; font-weight: 700; line-height: 17px; text-align: center; }
 .ccc-hist[aria-pressed="true"] { background: rgba(0, 0, 0, .06); }
+
+/* Concierge chat: Use this list */
+.ccc-more { font-size: 12px; color: var(--muted, #6b7280); margin: 6px 0 0; }
+.ccc-use { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 10px; padding-top: 10px; border-top: 1px dashed var(--line, #e5e7eb); }
+.ccc-use-n { font-size: 12.5px; font-weight: 600; margin-right: auto; }
+.ccc-use-more > summary { list-style: none; cursor: pointer; font-size: 13px; padding: 5px 10px; border-radius: 8px; border: 1px solid var(--line, #e5e7eb); background: #fff; }
+.ccc-use-more > summary::-webkit-details-marker { display: none; }
+.ccc-use-more[open] { flex-basis: 100%; }
+.ccc-use-pop { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
+.ccc-use-pop button { font: inherit; font-size: 13px; padding: 5px 10px; border-radius: 8px; border: 1px solid var(--line, #e5e7eb); background: #fff; cursor: pointer; }
+.ccc-use-pop button:hover { background: #f9fafb; }
+
+/* Concierge list: the table tab */
+.ccl-meta { color: var(--muted, #6b7280); font-size: 13px; margin: 4px 0 14px; }
+.ccl-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-bottom: 12px; }
+.ccl-search { flex: 1 1 220px; min-width: 180px; padding: 8px 12px; border: 1px solid var(--line, #e5e7eb); border-radius: 10px; font: inherit; }
+.ccl-seg { display: inline-flex; border: 1px solid var(--line, #e5e7eb); border-radius: 10px; overflow: hidden; }
+.ccl-seg button { border: 0; background: #fff; padding: 7px 12px; font: inherit; font-size: 13px; cursor: pointer; }
+.ccl-seg button[aria-pressed="true"] { background: var(--accent, #0f766e); color: #fff; }
+.ccl-wrap { overflow-x: auto; border: 1px solid var(--line, #e5e7eb); border-radius: 12px; background: #fff; }
+.ccl-table { width: 100%; border-collapse: collapse; font-size: 13.5px; }
+.ccl-table th { position: sticky; top: 0; background: #f9fafb; text-align: left; font-weight: 600; border-bottom: 1px solid var(--line, #e5e7eb); padding: 0; white-space: nowrap; }
+.ccl-table th button { all: unset; display: block; box-sizing: border-box; width: 100%; padding: 9px 12px; cursor: pointer; }
+.ccl-table th[aria-sort="ascending"] button::after { content: " ▲"; font-size: 10px; }
+.ccl-table th[aria-sort="descending"] button::after { content: " ▼"; font-size: 10px; }
+.ccl-table td { padding: 9px 12px; border-bottom: 1px solid var(--line, #f1f5f9); vertical-align: top; }
+.ccl-table tr:last-child td { border-bottom: 0; }
+.ccl-table td small { color: var(--muted, #6b7280); }
+.ccl-none { padding: 16px; color: var(--muted, #6b7280); }
+.ccl-count { font-size: 12.5px; color: var(--muted, #6b7280); margin: 8px 2px 0; }
+.ccl-pick .ccl-chats { display: flex; flex-direction: column; gap: 6px; max-height: 50vh; overflow: auto; margin-top: 12px; }
+.ccl-pick .ccl-chat { text-align: left; border: 1px solid var(--line, #e5e7eb); border-radius: 10px; background: #fff; padding: 9px 12px; font: inherit; cursor: pointer; display: flex; flex-direction: column; gap: 2px; }
+.ccl-pick .ccl-chat:hover { background: #f9fafb; }
+.ccl-pick .ccl-chat small { color: var(--muted, #6b7280); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

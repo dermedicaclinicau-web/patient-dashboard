@@ -9,6 +9,7 @@ import { loadCheckRules } from "./treatment-check.js";
 import { clockToMin, minToText } from "./shift.js";
 import { escapeHtml as esc, toDateKey, parseDateKey, addDays, showToast } from "./utils.js";
 import { patientIds } from "./patients.js";
+import { saveList, sendToChat, downloadListCsv, copyListNames, patientsOf } from "./concierge-list.js";
 
 const MAX_DAYS = 92;          // days one lookup reads
 const MAX_ROWS = 250;         // bookings one lookup sends back
@@ -19,6 +20,13 @@ const EXAMPLES = ["Who's having Wrinkle Relaxer today?", "What has Dr Teh got to
   "Who's coming in tomorrow with a package they could use?", "Is Allie free after 3 pm on Friday?"];
 const SPARK = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3l1.9 5.8L20 10l-6.1 1.2L12 17l-1.9-5.8L4 10l6.1-1.2z"/><path d="M19 17l.7 2.1L22 20l-2.3.9L19 23l-.7-2.1L16 20l2.3-.9z"/></svg>';
 const CLOCK = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><polyline points="3 3 3 8 8 8"/><polyline points="12 7 12 12 15 14"/></svg>';
+const CARDS_SHOWN = 12;   // cards drawn under an answer; the table has them all
+// Claude's ready button, when the question says what the list is for ([[offer: …]]). Stage 2 adds sms, email, recall, flow.
+const OFFERS = {
+  table: () => "Open as a table",
+  chat: () => "Send to a staff chat",
+};
+
 const HIST_KEEP = 40;    // messages kept in a saved patient chat (20 questions and answers)
 const HIST_DAYS = 90;    // a saved chat is removed this long after its last question (Firestore TTL on expireAt)
 const FOOT = "From the Day Sheet as last uploaded, plus bookings added in the portal. Bookings and patient names are sent to Claude to answer.";
@@ -250,7 +258,7 @@ const newChatId = (pid) => `${auth.currentUser.uid}__${encodeURIComponent(pid)}_
 // The booking cards of an answer: kept with the message, so they still show after the chat is reopened
 const rowsOf = (m) => m.rows || (m.cards || []).map((r) => refs.get(r)).filter(Boolean);
 const slim = (r) => ({
-  dateKey: r.dateKey, time: r.time || "", staff: r.staff || "", patientName: r.patientName || "",
+  dateKey: r.dateKey, time: r.time || "", sortMinutes: Number(r.sortMinutes) || 0, staff: r.staff || "", patientName: r.patientName || "",
   patientId: r.patientId || "", services: (r.services || []).slice(0, 8), status: r.status || "", manual: !!r.manual,
 });
 // Only finished questions: each one followed by its answer (an error or an unanswered question is left out)
@@ -275,7 +283,7 @@ function saveHistory(pt, list, id) {
   if (!pt || !id || !auth.currentUser) return;
   const keep = pairsOf(list).slice(-HIST_KEEP).map((m) => (m.who === "me"
     ? { who: "me", text: String(m.text).slice(0, 600), at: m.at || Date.now() }
-    : { who: "cc", text: String(m.text || ""), at: m.at || Date.now(), rows: rowsOf(m).slice(0, 30).map(slim) }));
+    : { who: "cc", text: String(m.text || ""), at: m.at || Date.now(), rows: rowsOf(m).slice(0, 100).map(slim), offer: m.offer || "" }));
   if (!keep.length) return;
   const title = keep[0].text.slice(0, 90);
   upsertList(`patient:${pt.id}`, { id, title, lastAt: lastAtOf(keep), count: keep.length / 2, shown: keep });
@@ -446,14 +454,15 @@ function setStatus(t) {
   if (el) el.textContent = t;
 }
 
-// The reply's text, and the cards it asks for: [[cards: a3, a7]]
+// The reply's text, the cards it asks for ([[cards: a3, a7]]) and the button it offers ([[offer: sms]])
 function finalOf(content) {
   const text = content.filter((b) => b && b.type === "text").map((b) => b.text).join("\n").trim();
   const m = /\[\[\s*cards\s*:\s*([^\]]*)\]\]/i.exec(text);
-  const cards = m ? [...new Set(m[1].split(/[\s,]+/).filter((r) => refs.has(r)))].slice(0, 30) : [];
-  return { text: text.replace(/\[\[\s*cards\s*:[^\]]*\]\]/gi, "").trim() || (cards.length ? "" : "Nothing found."), cards };
+  const cards = m ? [...new Set(m[1].split(/[\s,]+/).filter((r) => refs.has(r)))].slice(0, 250) : [];
+  const o = /\[\[\s*offer\s*:\s*([a-z]+)\s*\]\]/i.exec(text);
+  const clean = text.replace(/\[\[\s*(cards|offer)\s*:[^\]]*\]\]/gi, "").trim();
+  return { text: clean || (cards.length ? "" : "Nothing found."), cards, offer: o ? o[1].toLowerCase() : "" };
 }
-
 async function askClaude(q) {
   convo.push({ role: "user", content: q });
   trim();
@@ -545,15 +554,67 @@ function cardHtml(r, manyDays, viewing) {
   </div>`;
 }
 
-function msgHtml(m, viewing) {
+function msgHtml(m, viewing, i) {
   const old = m.old ? " is-old" : "";
   if (m.who === "me") return `<div class="ccc-msg is-me${old}">${esc(m.text)}</div>`;
   const rows = rowsOf(m);
-  const manyDays = new Set(rows.map((r) => r.dateKey)).size > 1;
+  const some = rows.slice(0, CARDS_SHOWN);
+  const manyDays = new Set(some.map((r) => r.dateKey)).size > 1;
   return `<div class="ccc-msg is-cc${m.error ? " is-error" : ""}${old}">${textHtml(m.text)}${
-    rows.length ? `<div class="ccc-cards">${rows.map((r) => cardHtml(r, manyDays, viewing)).join("")}</div>` : ""}</div>`;
+    some.length ? `<div class="ccc-cards">${some.map((r) => cardHtml(r, manyDays, viewing)).join("")}</div>` : ""}${
+    rows.length > CARDS_SHOWN ? `<p class="ccc-more">Showing ${CARDS_SHOWN} of ${rows.length} bookings. Open as a table to see them all.</p>` : ""}${
+    useBarHtml(m, rows, i)}</div>`;
 }
 
+// "Use this list": under an answer with two or more patients (or more bookings than fit as cards)
+function useBarHtml(m, rows, i) {
+  if (m.error || !rows.length) return "";
+  const n = patientsOf(rows).length;
+  if (n < 2 && rows.length <= CARDS_SHOWN) return "";
+  const offer = OFFERS[m.offer] ? m.offer : "";
+  const btn = (what, cls) => `<button type="button" class="${cls}" data-use="${what}">${esc(OFFERS[what](n))}</button>`;
+  return `<div class="ccc-use" data-i="${i}">
+    <span class="ccc-use-n">${n} patient${n === 1 ? "" : "s"}${rows.length > n ? ` · ${rows.length} bookings` : ""}</span>
+    ${offer ? btn(offer, "btn-primary sm") : ""}
+    ${offer !== "table" ? btn("table", "btn-ghost sm") : ""}
+    <details class="ccc-use-more"><summary>More</summary><div class="ccc-use-pop">
+      ${offer !== "chat" ? '<button type="button" data-use="chat">Send to a staff chat</button>' : ""}
+      <button type="button" data-use="copy">Copy names</button>
+      <button type="button" data-use="csv">Download CSV</button>
+    </div></details>
+  </div>`;
+}
+
+// A list used: saved once per answer (kept 7 days), then opened or sent. The new tab opens straight away,
+// before saving, so the browser doesn't block it.
+async function useList(i, what) {
+  const m = shown[i];
+  if (!m) return;
+  const rows = rowsOf(m);
+  const title = shown[i - 1] && shown[i - 1].who === "me" ? shown[i - 1].text : "Concierge list";
+  if (what === "copy") { copyListNames(rows); return; }
+  if (what === "csv") { downloadListCsv(title, rows); return; }
+  const tab = what === "table" ? window.open("", "_blank") : null;
+  let id = m.listId && Date.now() - (m.listAt || 0) < 6 * 864e5 ? m.listId : "";
+  if (!id) {
+    try {
+      id = await saveList({ title, rows });
+      m.listId = id;
+      m.listAt = Date.now();
+    } catch (err) {
+      console.error("Concierge list not saved:", err);
+      if (tab) tab.close();
+      showToast("Couldn't save the list. Try again.");
+      return;
+    }
+  }
+  if (what === "table") {
+    const url = new URL(`#/concierge-list/${encodeURIComponent(id)}`, location.href).href;
+    if (tab) { tab.opener = null; tab.location.href = url; } else window.open(url, "_blank", "noopener");
+  } else if (what === "chat") {
+    sendToChat({ id, title, rows });
+  }
+}
 function draw() {
   if (!panel) return;
   const log = panel.querySelector('[data-role="log"]');
@@ -573,13 +634,13 @@ function draw() {
     const viewing = viewingNow();
     const today = toDateKey();
     let prev = null;
-    log.innerHTML = shown.map((m) => {
+    log.innerHTML = shown.map((m, i) => {
       const k = m.at ? toDateKey(new Date(m.at)) : "";
       // A date line where the day changes (none for a chat that's all from today)
       const line = k && k !== prev && (prev !== null || k !== today)
         ? `<div class="ccc-day"><span>${esc(k === today ? "Today" : dayLabel(k))}</span></div>` : "";
       prev = k || prev;
-      return line + msgHtml(m, viewing);
+      return line + msgHtml(m, viewing, i);
     }).join("")
       + (busy ? `<div class="ccc-wait"><span class="ccc-dot"></span><span data-role="status">${esc(status)}</span></div>` : "");
     log.scrollTop = log.scrollHeight;
@@ -672,6 +733,15 @@ function build() {
   panel.addEventListener("click", (e) => {
     const ex = e.target.closest("[data-ex]");
     if (ex) { send(ex.dataset.ex); return; }
+    const use = e.target.closest("[data-use]");
+    if (use) {
+      const bar = use.closest("[data-i]");
+      const d = use.closest("details");
+      if (d) d.open = false;
+      if (bar) useList(Number(bar.dataset.i), use.dataset.use);
+      return;
+    }
+
     const del = e.target.closest("[data-chatdel]");
     if (del) { deleteChat(del.dataset.chatdel); return; }
     const pick = e.target.closest("[data-chat]");

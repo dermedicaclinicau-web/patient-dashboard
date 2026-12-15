@@ -362,6 +362,8 @@ const PAGES = {
     : lazyPage("./my-dashboard.js", "My dashboard", (m, e) => m.mountMyDashboard(e, { staff: currentStaff }))(el, param)),
   patients: lazyPage("./patient-list.js", "The Patient List", (m, el) => m.mountPatientList(el)),
   calendar: lazyPage("./calendar.js", "The Calendar", (m, el, param) => m.mountCalendar(el, param)),
+  "concierge-list": lazyPage("./concierge-list.js", "The list",
+    (m, el, id) => m.mountConciergeList(el, id, { staff: currentStaff })),
   forms: lazyPage("./form-builder.js", "Form Builder",
     (m, el, param) => m.mountFormBuilder(el, { isAdmin: can("forms.build"), staff: currentStaff, templateId: param })),
   patient: lazyPage("./patient-dashboard.js", "The patient page",
@@ -435,7 +437,7 @@ const PAGES = {
 const PAGE_PERM = {
   patients: "menu.patients", patient: "menu.patients", fill: "menu.patients", "form-record": "menu.patients",
   notes: "menu.patients", email: "menu.patients",
-  ssp: "ssp.create", calendar: "menu.calendar", forms: "menu.forms",
+  ssp: "ssp.create", calendar: "menu.calendar", "concierge-list": "menu.calendar", forms: "menu.forms",
   "image-bank": "forms.build", "aftercare-bank": "forms.build", "specialist-bank": "menu.forms", "ssp-products": "ssp.config",
   tasks: "menu.tasks", prescriptions: "rx.write", inventory: "menu.inventory", reports: "menu.reports", staff: "admin", settings: "admin",
   scanner: "menu.scanner", paper: "paper.enter", seo: "menu.seo", prospects: "menu.prospects",
@@ -463,7 +465,7 @@ const currentParam = () => { try { return decodeURIComponent(location.hash.split
 
 // Menu pages take the sidebar's icon and name for the browser tab.
 // These open from a menu but are something else (a patient, notes, a form…), and set their own tab.
-const OWN_TAB = ["fill", "form-record", "ssp", "consult", "notes", "email",
+const OWN_TAB = ["fill", "form-record", "ssp", "consult", "notes", "email", "concierge-list",
   "image-bank", "aftercare-bank", "ssp-products", "specialist-bank"];
 
 // A patient's dashboard: the Patient List icon, and the patient's name once it's loaded
@@ -522,6 +524,7 @@ function router() {
     : page === "image-bank" && param.split("/")[0] === "patient-photos" ? "patient-photos"   // the Patient Photos shortcut
     : ["image-bank", "aftercare-bank", "ssp-products", "specialist-bank"].includes(page) ? "forms"
     : page === "prescriptions" ? "tasks"
+    : page === "concierge-list" ? "calendar"
     : page === "settings" && param.split("/")[0] === "recall" ? "recall" : page;
     els.navItems.forEach((a) => {
     const active = (a.dataset.nav || a.dataset.page) === navKey;   // data-nav: a shortcut into another page

@@ -2235,6 +2235,16 @@ match /inv_count_drafts/{id} {
         && request.resource.data.shown is list && request.resource.data.shown.size() <= 40;
     }
 
+    match /concierge_lists/{id} {
+      // Anyone with Calendar access can open a list (so its link works in a chat). Only its maker creates or deletes it.
+      allow get: if request.auth != null && can('menu.calendar');
+      allow delete: if request.auth != null && id.split('__')[0] == request.auth.uid;
+      allow create: if request.auth != null && id.split('__')[0] == request.auth.uid
+        && request.resource.data.uid == request.auth.uid
+        && request.resource.data.keys().hasOnly(['uid', 'title', 'rows', 'createdAt', 'expireAt'])
+        && request.resource.data.rows is list && request.resource.data.rows.size() <= 250;
+    }
+
 
         // Start of Day: the layout everyone sees (Settings → Start of Day)
     match /sod_settings/{id} {
