@@ -14,6 +14,7 @@ import { callApi } from "./appointments.js";
 import { deleteUsage, listUsageForSubmission } from "./inventory-api.js";
 import { answerTagText } from "./form-live.js";
 import { clearPageCache } from "./page-cache.js";
+import { apptsOnDays, apptBadgeHtml } from "./record-appts.js";
 
 const svg = (p, cls = "") =>
   `<svg ${cls ? `class="${cls}" ` : ""}viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${p}</svg>`;
@@ -226,6 +227,25 @@ export function mountRecords(root, patient, staff = null) {
   let loaded = false;
   let loading = null;
   let lists = { treatment: [], consent: [] }; // the loaded records, for the Move button
+  // The patient's booking on each treatment record's day: filled in after the cards are drawn
+  let apptSeq = 0;
+  async function fillAppts(treatments) {
+    const seq = ++apptSeq;
+    const keys = treatments.filter((t) => isDate(t.date)).map((t) => toDateKey(t.date));
+    if (!keys.length) return;
+    let days;
+    try {
+      days = await apptsOnDays(patient, keys);
+    } catch (err) {
+      console.warn("Appointment badges not loaded:", err);
+      return;   // the records still show, just without the badge
+    }
+    if (seq !== apptSeq || !grid.isConnected) return;   // reloaded meanwhile: the newer run fills them
+    txBody.querySelectorAll(".rc-appts[data-day]").forEach((el) => {
+      el.innerHTML = apptBadgeHtml(days.get(el.dataset.day));
+    });
+  }
+
 
   function showHighlight() {
     const id = highlightId;
@@ -262,6 +282,7 @@ export function mountRecords(root, patient, staff = null) {
         csCard.classList.toggle("is-empty", !consents.length);
         txBody.innerHTML = treatmentsHtml(treatments);
         csBody.innerHTML = consentsHtml(consents);
+        fillAppts(treatments);   // not awaited: the cards show first
         showHighlight();
       } catch (err) {
         if (!grid.isConnected) return;
@@ -778,13 +799,15 @@ function consentBadge(t) {
   if (t.consent) return `<span class="rc-badge ok">✓ Consent on file · ${escapeHtml(fmt(t.consent))}</span>`;
   return `<span class="rc-badge warn">⚠ No consent found</span>`;
 }
-
+// Where the appointment badge goes (filled in by fillAppts once the appointment book is read)
+const apptSlot = (r) => (isDate(r.date) ? `<div class="rc-appts" data-day="${toDateKey(r.date)}"></div>` : "");
 function txItemHtml(t) {
   if (t.portalId) {
     return `
       <article class="rc-item" data-sub="${escapeHtml(t.portalId)}">
         <div class="rc-item-top"><h4>${escapeHtml(t.title)}</h4><span class="rc-date">${escapeHtml(fmt(t))}</span></div>
         <div class="rc-badges"><span class="rc-badge portal">Portal form</span>${consentBadge(t)}</div>
+        ${apptSlot(t)}
         ${t.staff ? `<p class="rc-staff">${escapeHtml(t.staff)}</p>` : ""}
         ${dateEditedNote(t)}
         <div class="rc-actions">${portalView(t)}</div>
@@ -794,6 +817,7 @@ function txItemHtml(t) {
     <article class="rc-item">
       <div class="rc-item-top"><h4>${escapeHtml(t.title)}</h4><span class="rc-date">${escapeHtml(fmt(t))}</span></div>
       ${consentBadge(t)}
+      ${apptSlot(t)}
       ${t.staff ? `<p class="rc-staff">${escapeHtml(t.staff)}</p>` : ""}
       ${t.matchedByName ? `<span class="task-flag neutral">Matched by name</span>` : ""}
       ${movedNote(t)}
