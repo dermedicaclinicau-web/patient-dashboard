@@ -1,7 +1,9 @@
 // Calendar → Concierge: ask about the clinic's appointments in your own words, e.g. "Who's having Wrinkle Relaxer today?"
 // Claude (Apps Script: Concierge.gs → ccChat_) works out what to look up. The lookups run here, reading each day the same
 // way the calendar does (the Day Sheet plus bookings added or changed in the portal), with the person's own access.
-import { auth } from "./firebase-config.js";
+import { auth, db } from "./firebase-config.js";
+import { doc, getDoc, setDoc, deleteDoc, serverTimestamp, Timestamp } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
+import { confirmDialog } from "./dialog.js";
 import { callApi, fetchDayAppointments } from "./appointments.js";
 import { loadCheckRules } from "./treatment-check.js";
 import { clockToMin, minToText } from "./shift.js";
@@ -16,6 +18,10 @@ const CANCELLED = /cancel|no.?show|\bdna\b|did not attend/i;
 const EXAMPLES = ["Who's having Wrinkle Relaxer today?", "What has Dr Teh got tomorrow?",
   "Who's coming in tomorrow with a package they could use?", "Is Allie free after 3 pm on Friday?"];
 const SPARK = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3l1.9 5.8L20 10l-6.1 1.2L12 17l-1.9-5.8L4 10l6.1-1.2z"/><path d="M19 17l.7 2.1L22 20l-2.3.9L19 23l-.7-2.1L16 20l2.3-.9z"/></svg>';
+
+const HIST_KEEP = 40;    // messages kept in a saved patient chat (20 questions and answers)
+const HIST_DAYS = 90;    // a saved chat is removed this long after its last question (Firestore TTL on expireAt)
+const FOOT = "From the Day Sheet as last uploaded, plus bookings added in the portal. Bookings and patient names are sent to Claude to answer.";
 
 const norm = (s) => String(s || "").toLowerCase().replace(/&/g, " and ").replace(/[^a-z0-9]+/g, " ").trim();
 const words = (s) => norm(s).split(" ").filter(Boolean);
@@ -233,6 +239,85 @@ let scope = "calendar";      // "calendar", or "patient:<id>"
 const saved = new Map();     // scope -> { convo, shown }
 let focusPt = null;          // the patient on screen, in a patient chat: { id, pttId, name, first, ids }
 
+/* ---------- Saved patient chats (concierge_chats/{uid}__{patientId}: only the person who had the chat) ---------- */
+
+const loaded = new Set();    // patient chats already read from Firestore since logging in
+const histRef = (pid) => {
+  const u = auth.currentUser;
+  return u && pid ? doc(db, "concierge_chats", `${u.uid}__${encodeURIComponent(pid)}`) : null;
+};
+// The booking cards of an answer: kept with the message, so they still show after the chat is reopened
+const rowsOf = (m) => m.rows || (m.cards || []).map((r) => refs.get(r)).filter(Boolean);
+const slim = (r) => ({
+  dateKey: r.dateKey, time: r.time || "", staff: r.staff || "", patientName: r.patientName || "",
+  patientId: r.patientId || "", services: (r.services || []).slice(0, 8), status: r.status || "", manual: !!r.manual,
+});
+// Only finished questions: each one followed by its answer (an error or an unanswered question is left out)
+function pairsOf(list) {
+  const out = [];
+  for (let i = 0; i < list.length - 1; i++) {
+    const a = list[i], b = list[i + 1];
+    if (a && b && a.who === "me" && a.text && b.who === "cc" && !b.error) { out.push(a, b); i++; }
+  }
+  return out;
+}
+
+function saveHistory(pt, list) {
+  const ref = pt && histRef(pt.id);
+  if (!ref) return;
+  const keep = pairsOf(list).slice(-HIST_KEEP).map((m) => (m.who === "me"
+    ? { who: "me", text: String(m.text).slice(0, 600), at: m.at || Date.now() }
+    : { who: "cc", text: String(m.text || ""), at: m.at || Date.now(), rows: rowsOf(m).slice(0, 30).map(slim) }));
+  if (!keep.length) return;
+  setDoc(ref, {
+    uid: auth.currentUser.uid, patientId: pt.id, shown: keep, updatedAt: serverTimestamp(),
+    expireAt: Timestamp.fromMillis(Date.now() + HIST_DAYS * 864e5),
+  }).catch((err) => console.warn("Concierge: chat not saved:", err));
+}
+
+// The person's earlier chat about this patient, read once. Claude is told it's old, so it looks bookings up again.
+async function loadHistory(sc, pid) {
+  const ref = histRef(pid);
+  if (!ref || loaded.has(sc)) return;
+  loaded.add(sc);
+  let old;
+  try {
+    const s = await getDoc(ref);
+    old = s.exists() ? pairsOf(Array.isArray(s.data().shown) ? s.data().shown : []) : [];
+  } catch (err) {
+    loaded.delete(sc);
+    console.warn("Concierge: earlier chat not read:", err);
+    return;
+  }
+  if (!old.length) return;
+  const cur = scope === sc ? { shown } : saved.get(sc) || { shown: [] };
+  if (cur.shown.length) return;   // a question was asked while it loaded: that chat stays
+  const last = old[old.length - 1].at;
+  const conv = old.map((m, i) => (m.who === "me"
+    ? { role: "user", content: (i === 0 ? `[Earlier chat, last used ${stamp(last)}. Bookings may have changed since: look them up again before relying on anything below.]\n` : "") + m.text }
+    : { role: "assistant", content: [{ type: "text", text: m.text || "(Showed the bookings.)" }] }));
+  const sh = old.map((m) => ({ ...m, old: true }));
+  if (scope === sc) { convo = conv; shown = sh; if (!busy) draw(); }
+  else saved.set(sc, { convo: conv, shown: sh });
+}
+
+async function newChat() {
+  if (busy) return;
+  if (focusPt && shown.length) {
+    const ok = await confirmDialog({
+      title: "Start a new chat?",
+      message: `Your earlier chat about ${focusPt.name} will be deleted.`,
+      confirmLabel: "Start new chat", tone: "warning",
+    });
+    if (!ok) return;
+    const ref = histRef(focusPt.id);
+    if (ref) deleteDoc(ref).catch((err) => console.warn("Concierge: earlier chat not deleted:", err));
+  }
+  reset();
+  const ta = panel && panel.querySelector("textarea");
+  if (ta) ta.focus();
+}
+
 function useScope(next) {
   if (next === scope) return;
   saved.set(scope, { convo, shown });
@@ -259,6 +344,8 @@ function labels() {
   if (p) p.textContent = focusPt ? `About ${focusPt.name}` : "Ask about bookings";
   const ta = panel.querySelector("textarea");
   if (ta) ta.placeholder = focusPt ? `Ask about ${focusPt.first}…` : "Ask about bookings…";
+  const foot = panel.querySelector(".ccc-foot");
+  if (foot) foot.textContent = focusPt ? `${FOOT} Your chat about ${focusPt.first} is kept for ${HIST_DAYS} days, and only you can see it.` : FOOT;
 }
 
 function trim() {
@@ -327,22 +414,26 @@ async function send(q) {
   q = String(q || "").trim();
   if (busy || !q) return;
   const before = convo.slice();
+  const pt = focusPt;   // a patient chat is saved for this person once answered
   busy = true;
-  shown.push({ who: "me", text: q });
+  shown.push({ who: "me", text: q, at: Date.now() });
   status = "Thinking…";
   draw();
   try {
-    shown.push({ who: "cc", ...(await askClaude(aboutPatient() + q)) });
+    const a = await askClaude(aboutPatient() + q);
+    shown.push({ who: "cc", ...a, rows: a.cards.map((r) => refs.get(r)).filter(Boolean), at: Date.now() });
   } catch (err) {
     console.error("Concierge chat failed:", err);
     convo = before;   // a question that didn't finish is left out, so the next one starts clean
-    shown.push({ who: "cc", text: err.message || "Something went wrong. Try again.", error: true });
+    shown.push({ who: "cc", text: err.message || "Something went wrong. Try again.", error: true, at: Date.now() });
   } finally {
     busy = false;
     status = "";
     draw();
+    if (pt) saveHistory(pt, shown);
   }
 }
+
 
 /* ---------- Drawing ---------- */
 
@@ -378,10 +469,11 @@ function cardHtml(r, manyDays, viewing) {
 }
 
 function msgHtml(m, viewing) {
-  if (m.who === "me") return `<div class="ccc-msg is-me">${esc(m.text)}</div>`;
-  const rows = (m.cards || []).map((r) => refs.get(r)).filter(Boolean);
+  const old = m.old ? " is-old" : "";
+  if (m.who === "me") return `<div class="ccc-msg is-me${old}">${esc(m.text)}</div>`;
+  const rows = rowsOf(m);
   const manyDays = new Set(rows.map((r) => r.dateKey)).size > 1;
-  return `<div class="ccc-msg is-cc${m.error ? " is-error" : ""}">${textHtml(m.text)}${
+  return `<div class="ccc-msg is-cc${m.error ? " is-error" : ""}${old}">${textHtml(m.text)}${
     rows.length ? `<div class="ccc-cards">${rows.map((r) => cardHtml(r, manyDays, viewing)).join("")}</div>` : ""}</div>`;
 }
 
@@ -394,7 +486,16 @@ function draw() {
       <div class="ccc-ex">${examples().map((q) => `<button type="button" data-ex="${esc(q)}">${esc(q)}</button>`).join("")}</div></div>`;
   } else {
     const viewing = viewingNow();
-    log.innerHTML = shown.map((m) => msgHtml(m, viewing)).join("")
+    const today = toDateKey();
+    let prev = null;
+    log.innerHTML = shown.map((m) => {
+      const k = m.at ? toDateKey(new Date(m.at)) : "";
+      // A date line where the day changes (none for a chat that's all from today)
+      const line = k && k !== prev && (prev !== null || k !== today)
+        ? `<div class="ccc-day"><span>${esc(k === today ? "Today" : dayLabel(k))}</span></div>` : "";
+      prev = k || prev;
+      return line + msgHtml(m, viewing);
+    }).join("")
       + (busy ? `<div class="ccc-wait"><span class="ccc-dot"></span><span data-role="status">${esc(status)}</span></div>` : "");
     log.scrollTop = log.scrollHeight;
   }
@@ -409,6 +510,7 @@ function reset(remove = false) {
   // Logging out: every chat is forgotten (they have patient names in them)
   refs.clear();
   refOf.clear();
+  loaded.clear();
   dayCache.clear();
   saved.clear();
   scope = "calendar";
@@ -482,7 +584,7 @@ function build() {
     const b = e.target.closest("[data-cc]");
     if (!b) return;
     if (b.dataset.cc === "close") close();
-    else if (b.dataset.cc === "new" && !busy) { reset(); ta.focus(); }
+    else if (b.dataset.cc === "new") newChat();
   });
   panel.addEventListener("keydown", (e) => { if (e.key === "Escape") { e.preventDefault(); close(); } });
 }
@@ -528,6 +630,7 @@ export function openPatientConcierge(patient) {
   };
   labels();
   showSide();
+  loadHistory(next, focusPt.id);
 }
 
 // Still on the page it was opened from: the calendar, or this patient's page (by any of their IDs)

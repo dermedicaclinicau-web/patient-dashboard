@@ -18624,3 +18624,8 @@ dialog.lh-dialog.cmv-dlg { width: min(500px, calc(100vw - 2rem)); }
 .sp-grid.is-regen .sp-card > header { animation: sp-regen-pulse 1.6s ease-in-out infinite; }
 @keyframes sp-regen-pulse { 50% { opacity: .45; } }
 @media (prefers-reduced-motion: reduce) { .sp-grid.is-regen .sp-card > header { animation: none; } }
+
+/* Concierge: date lines and earlier (saved) messages */
+.ccc-day { display: flex; align-items: center; gap: 10px; margin: 14px 0 8px; font-size: 11.5px; font-weight: 600; color: var(--muted, #6b7280); }
+.ccc-day::before, .ccc-day::after { content: ""; flex: 1; height: 1px; background: currentColor; opacity: .25; }
+.ccc-msg.is-old { opacity: .78; }
