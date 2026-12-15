@@ -5314,7 +5314,7 @@ export async function mountInventory(container, { param = "", staff = null } = {
         ${[...(st.reqCfg.approverId || appr.length ? [["approval", `Waiting for ${apShort()}`, appr.length, appr.length ? "is-appr" : ""]] : []),
           ["", "To order", ready.length, ""], ["urgent", "Urgent", urgent, urgent ? "is-bad" : ""],
           ["waiting", `Waiting ${REQ_WAIT_DAYS}+ days`, waiting, waiting ? "is-warn" : ""],
-          ["jt", "Can come from JT storage", fromJt, fromJt ? "is-good" : ""]].map(([k, label, num, tone]) => {
+          ...(canSee ? [["jt", "Can come from JT storage", fromJt, fromJt ? "is-good" : ""]] : [])].map(([k, label, num, tone]) => {
           const on = st.reqFilter === "open" && st.reqQuick === k;
           return `<button type="button" class="rq2-stat ${tone}${on ? " is-on" : ""}" data-rqquick="${k}" aria-pressed="${on}">
             <span>${esc(label)}</span><b>${num}</b></button>`;
@@ -5399,7 +5399,7 @@ export async function mountInventory(container, { param = "", staff = null } = {
               ${notListed ? `<span class="rq2-tag is-purple">${notListed} not on the product list</span>` : ""}
               ${r.note ? '<span class="rq2-tag">Has a note</span>' : ""}
               ${onPo ? '<span class="rq2-tag is-info">On a purchase order</span>' : ""}
-              ${isOpen && !awaitingApproval(r) ? jtTag(r) : ""}</div>
+              ${isOpen && !awaitingApproval(r) && canSee ? jtTag(r) : ""}</div>
           </div>
           <span class="rq2-chev" aria-hidden="true">${opened ? "▴" : "▾"}</span>
         </div>
@@ -5432,9 +5432,9 @@ export async function mountInventory(container, { param = "", staff = null } = {
           onPo ? ` <a class="inv-flag is-info" href="#/inventory/po/${esc(onPo.id)}">On ${esc(onPo.number)} · ${esc(deliveryStatus(onPo))}</a>` : ""}</td>
         <td>${esc(plural(it.qty, it.unit))}${(it.added || []).length
           ? `<br><small class="muted">incl. ${esc(it.added.map((a) => `${a.qty} from ${a.by}`).join(", "))}</small>` : ""}</td>
-        <td>${p ? chip(p, "shelf") : "—"}</td><td>${p ? chip(p, "jt") : "—"}</td>
+        ${canSee ? `<td>${p ? chip(p, "shelf") : "—"}</td><td>${p ? chip(p, "jt") : "—"}</td>` : ""}
         <td class="muted">${esc(sup || "—")}</td>
-        ${isOpen ? `<td>${step(x)}</td>` : ""}</tr>`;
+        ${isOpen && canSee ? `<td>${step(x)}</td>` : ""}</tr>`;
     }).join("");
     const fillable = canFill && isOpen && !wa && plan.some((x) => x.state === "jt" || x.state === "part");
     const allJt = plan.every((x) => x.state === "done" || x.state === "jt");
@@ -5455,8 +5455,8 @@ export async function mountInventory(container, { param = "", staff = null } = {
       delBtn,
     ].filter(Boolean).join("");
     return `<div class="rq2-body">
-      <table class="inv-table rq2-table"><thead><tr><th>Product</th><th>Qty</th><th>Shelf</th><th>JT</th><th>Supplier</th>${
-        isOpen ? "<th>Next step</th>" : ""}</tr></thead><tbody>${rows}</tbody></table>
+      <table class="inv-table rq2-table"><thead><tr><th>Product</th><th>Qty</th>${canSee ? "<th>Shelf</th><th>JT</th>" : ""}<th>Supplier</th>${
+        isOpen && canSee ? "<th>Next step</th>" : ""}</tr></thead><tbody>${rows}</tbody></table>
       ${r.note ? `<p class="rq-note">“${esc(r.note)}”</p>` : ""}
       ${handled ? `<p class="rq-resp"><strong>${esc(REQ_STATUS[r.status])}${r.handledBy ? ` by ${esc(r.handledBy)}` : ""}${
         r.handledAt ? `, ${esc(when(r.handledAt))}` : ""}</strong>${r.response ? `: ${esc(r.response)}` : ""}</p>` : ""}
