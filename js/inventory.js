@@ -428,7 +428,31 @@ export async function openPaperUse({ productId, patientId, patientName, date, su
     { patientId, patientName, date, submissionId, formName });
 }
 
-export function mountInventory(container, { param = "", staff = null } = {}) {
+// Inventory tabs ticked for this person (Staff → Edit → Access → Inventory tabs). Asked once per page load.
+// null = no limit. If the request fails, every tab their access allows is shown: ticks only hide tabs.
+// Inventory tabs ticked for this person (Staff → Edit → Access → Inventory tabs). Asked once per page load, per person
+// (another login on this browser asks again). null = no limit. If the request fails, every tab their access allows is
+// shown (ticks only hide tabs), and the next visit asks again.
+let invTabsAsk = null;
+function invTabsPicked() {
+  const uid = myUid() || "";
+  if (!invTabsAsk || invTabsAsk.uid !== uid) {
+    const ask = callApi({ action: "staff", op: "invTabs" })
+      .then((r) => {
+        if (!r || r.all || !Array.isArray(r.tabs)) return null;
+        const known = r.tabs.filter((k) => TABS.some(([t]) => t === k));
+        return known.length ? known : null;
+      })
+      .catch((err) => {
+        console.warn("Inventory tabs not loaded:", err);
+        if (invTabsAsk && invTabsAsk.ask === ask) invTabsAsk = null;
+        return null;
+      });
+    invTabsAsk = { uid, ask };
+  }
+  return invTabsAsk.ask;
+}
+export async function mountInventory(container, { param = "", staff = null } = {}) {
   uiStaff = staff;
   const parts = String(param || "").split("/");
   if (parts[0] === "plans") { location.replace("#/settings/plans"); return; } // moved to System configuration
@@ -456,7 +480,7 @@ export function mountInventory(container, { param = "", staff = null } = {}) {
     topups: canMove || (canPlaceMove && canSee), roomuse: canSee, services: canManage, suppliers: canSee,
     activity: canSee, notifications: canManage,
   };
-  const tabs = TABS.filter(([k]) => TAB_OK[k]);
+
   const noAccess = () => {
     container.innerHTML = '<section class="page wide"><div class="state"><strong>No access</strong>Ask an Admin to give you Inventory access in Staff.</div></section>';
   };
@@ -476,11 +500,25 @@ export function mountInventory(container, { param = "", staff = null } = {}) {
     mountReceivePo(page, decodeURIComponent(parts[1]), staff);
     return;
   }
-  if (!tabs.length) { noAccess(); return; }
+  // The ticks are asked for before the tabs are drawn
+  const holder = document.createElement("section");
+  holder.className = "page wide";
+  holder.innerHTML = '<div class="skeleton" style="height:320px;border-radius:14px"></div>';
+  container.replaceChildren(holder);
+  const picked = await invTabsPicked();
+  if (!holder.isConnected) return;   // they went to another page while waiting
+  // A tick never shows a tab their access doesn't allow
+  const tabOn = (k) => !!TAB_OK[k] && (!picked || picked.includes(k));
+  const tabs = TABS.filter(([k]) => tabOn(k));
+  if (!tabs.length) {
+    if (!picked) { noAccess(); return; }
+    container.innerHTML = '<section class="page wide"><div class="state"><strong>No Inventory tabs</strong>None of the Inventory tabs ticked for you are open with your access. Ask an Admin to check Staff → Edit → Access.</div></section>';
+    return;
+  }
   const first = parts[0];
   if (first && !tabs.some(([k]) => k === first)) { location.replace(`#/inventory/${tabs[0][0]}`); return; }
-  // Someone who only receives lands on Pending delivery
-  const tab = first || (!canSee && TAB_OK.receive ? "receive" : tabs[0][0]);
+  // Someone who only receives lands on Pending delivery (when that tab is shown to them)
+  const tab = first || (!canSee && tabOn("receive") ? "receive" : tabs[0][0]);
   const sub = canSee ? "Stock on the Shelf and in JT storage, products and suppliers." : "Order requests and deliveries.";
 
   const root = document.createElement("section");
@@ -488,8 +526,8 @@ export function mountInventory(container, { param = "", staff = null } = {}) {
   root.innerHTML = `
     <div class="fb-head">
       <div><h2>Inventory</h2><p class="muted">${sub}</p></div>
-      ${(canReceive && tab !== "receive") || canManage ? `<div class="fb-head-actions">
-        ${canReceive && tab !== "receive" ? '<a class="btn-ghost inv-head-link" href="#/inventory/receive" title="Click here to check delivery and match delivery docket.">Pending delivery</a>' : ""}
+      ${(tabOn("receive") && tab !== "receive") || canManage ? `<div class="fb-head-actions">
+        ${tabOn("receive") && tab !== "receive" ? '<a class="btn-ghost inv-head-link" href="#/inventory/receive" title="Click here to check delivery and match delivery docket.">Pending delivery</a>' : ""}
         ${canManage ? `<button type="button" class="btn-ghost" data-act="new-supplier">+ New supplier</button>
         <button type="button" class="btn-primary" data-act="new-product">+ New product</button>` : ""}
       </div>` : ""}
