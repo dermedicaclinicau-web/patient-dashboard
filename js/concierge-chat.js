@@ -596,6 +596,7 @@ function useBarHtml(m, rows, i) {
     ${offer !== "table" ? btn("table", "btn-ghost sm") : ""}
     <details class="ccc-use-more"><summary>More</summary><div class="ccc-use-pop">
       ${more("sms")}${more("email")}
+      ${nRec ? `<button type="button" data-use="tag">Tag ${nRec} patient${nRec === 1 ? "" : "s"}…</button>` : ""}
       ${offer !== "chat" ? '<button type="button" data-use="chat">Send to a staff chat</button>' : ""}
       <button type="button" data-use="copy">Copy names</button>
       <button type="button" data-use="csv">Download CSV</button>
@@ -650,6 +651,7 @@ async function useList(i, what) {
           : err.message || `Couldn't make the ${kind} draft. Try again.`);
       }
     }
+    else if (what === "tag") await tagList(id);
   } finally {
     m.useBusy = false;
   }
@@ -852,3 +854,68 @@ function onItsPage() {
 }
 // Leaving that page closes it; logging out forgets the chats
 window.addEventListener("hashchange", () => { if (panel && !panel.hidden && !onItsPage()) close(); });auth.onAuthStateChanged((u) => { if (!u) reset(true); });
+
+// Use this list → Tag these patients: a patient tag on everyone with a record.
+// Email flows and email campaigns can then use "Patient tag is …" as a rule.
+async function tagList(listId) {
+  let names = [];
+  try {
+    const d = await getDoc(doc(db, "ui_settings", "patient_tags"));
+    names = (d.exists() && Array.isArray(d.data().tags) ? d.data().tags : [])
+      .map((t) => String((t && t.label) || "")).filter(Boolean);
+  } catch { /* typing a tag still works */ }
+  const label = await askTag(names);
+  if (!label) return;
+  try {
+    const r = await callApi({ action: "recall", op: "tagMany", listId, label });
+    if (r.problem) throw new Error(r.problem);
+    const bits = [];
+    if (r.already) bits.push(`${r.already} already had it`);
+    if (r.full) bits.push(`${r.full} have 20 tags already`);
+    if (r.noRecord) bits.push(`${r.noRecord} with no patient record`);
+    showToast(`Tagged ${r.tagged} patient${r.tagged === 1 ? "" : "s"} "${r.tag}"${r.made ? " (a new tag)" : ""}` +
+      (bits.length ? `. Not tagged: ${bits.join(", ")}.` : "."));
+  } catch (err) {
+    console.error("Tag not added:", err);
+    showToast(err.code === "FORBIDDEN" ? "Tagging patients needs Edit patient details (or Recall) access."
+      : err.code === "BAD_REQUEST" ? "The server hasn't been updated yet. In Apps Script, deploy a new version."
+      : err.message || "Couldn't add the tag. Try again.");
+  }
+}
+
+// → the tag's name, or "" if cancelled
+function askTag(names) {
+  return new Promise((resolve) => {
+    let out = "";
+    const dlg = document.createElement("dialog");
+    dlg.className = "lh-dialog";
+    const listId = "ccTags_" + Math.random().toString(36).slice(2, 8);
+    dlg.innerHTML = `
+      <form class="lh-form" novalidate>
+        <div class="lh-dialog-head"><h3>Tag these patients</h3>
+          <p>Choose a tag or type a new one. An Email flow or campaign can use it with the rule "Patient tag".</p></div>
+        <label class="lh-field"><span class="lh-label">Tag</span>
+          <input class="fe-input" name="tag" maxlength="40" list="${listId}" placeholder="e.g. Vibro Oct follow-up" autocomplete="off" /></label>
+        <datalist id="${listId}">${names.map((n) => `<option value="${esc(n)}"></option>`).join("")}</datalist>
+        <p class="lh-error" role="alert" hidden></p>
+        <div class="lh-actions">
+          <button type="button" class="lh-btn is-quiet" data-act="cancel">Cancel</button>
+          <button type="submit" class="lh-btn is-primary">Add tag</button>
+        </div>
+      </form>`;
+    document.body.appendChild(dlg);
+    const form = dlg.querySelector("form");
+    const err = dlg.querySelector(".lh-error");
+    dlg.querySelector('[data-act="cancel"]').addEventListener("click", () => dlg.close());
+    form.addEventListener("submit", (e) => {
+      e.preventDefault();
+      const v = form.elements.tag.value.replace(/\s+/g, " ").trim();
+      if (v.length < 2) { err.textContent = "Type the tag first."; err.hidden = false; return; }
+      out = v;
+      dlg.close();
+    });
+    dlg.addEventListener("close", () => { dlg.remove(); resolve(out); });
+    dlg.showModal();
+    form.elements.tag.focus();
+  });
+}
