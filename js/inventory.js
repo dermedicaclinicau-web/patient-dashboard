@@ -507,8 +507,9 @@ export async function mountInventory(container, { param = "", staff = null } = {
   container.replaceChildren(holder);
   const picked = await invTabsPicked();
   if (!holder.isConnected) return;   // they went to another page while waiting
-  // A tick never shows a tab their access doesn't allow
-  const tabOn = (k) => !!TAB_OK[k] && (!picked || picked.includes(k));
+  // Ticked tabs (Staff → Access → Inventory tabs) show on their own, whatever access they usually need.
+  // None ticked: every tab their access opens. Admins see every tab. What they can do inside a tab still follows their access.
+  const tabOn = (k) => (picked && !isAdminStaff(staff) ? picked.includes(k) : !!TAB_OK[k]);
   const tabs = TABS.filter(([k]) => tabOn(k));
   if (!tabs.length) {
     if (!picked) { noAccess(); return; }

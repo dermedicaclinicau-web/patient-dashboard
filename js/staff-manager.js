@@ -393,7 +393,8 @@ export function mountStaffManager(container, { staff: me = null } = {}) {
         savedNames = roleNames;
       }
       savedTicks = JSON.parse(JSON.stringify(rolesRes.roles || {}));
-      catalogue = (rolesRes.perms || []).filter((p) => p.key !== "inventory.kit");
+      catalogue = (rolesRes.perms || []).filter((p) => p.key !== "inventory.kit")
+        .map((p) => (p.group === "Inventory tabs" ? { ...p, label: p.label.replace(/\s*\(needs [^)]*\)\s*$/i, "") } : p));
       fillRoleFilter();
       renderLock(res.locked);
       if (tab !== "audit") render();
@@ -466,7 +467,7 @@ export function mountStaffManager(container, { staff: me = null } = {}) {
       <p class="fe-note st-adminnote" data-role="adminnote" hidden></p>
       <div class="st-acc-list">${groups().map((g) => `
         <div class="st-acc-group">${esc(g)}</div>
-        ${g === "Inventory tabs" ? '<p class="fe-note">Tick only the tabs they should see. None ticked: every tab their access opens.</p>' : ""}
+        ${g === "Inventory tabs" ? '<p class="fe-note">Ticked tabs show even without the access they usually need. What they can do inside still follows their access above. None ticked: every tab their access opens.</p>' : ""}
         ${catalogue.filter((p) => p.group === g).map((p) => `
           <label class="st-acc-row" data-accrow="${esc(p.key)}">
             <span>${esc(p.label)} <small class="muted" data-def="${esc(p.key)}"></small></span>
