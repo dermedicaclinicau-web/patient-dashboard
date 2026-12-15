@@ -18643,3 +18643,17 @@ dialog.lh-dialog.cmv-dlg { width: min(500px, calc(100vw - 2rem)); }
 .ccc-li-del:hover { color: #b91c1c; background: #fef2f2; }
 .ccc-none { font-size: 13px; color: var(--muted, #6b7280); }
 .ccc-hist[aria-pressed="true"] { background: rgba(0, 0, 0, .05); }
+
+/* Concierge header: the title gives way to the buttons */
+.ccc-head { display: flex; align-items: center; gap: 10px; }
+.ccc-title { flex: 1 1 auto; min-width: 0; display: flex; align-items: center; gap: 10px; }
+.ccc-title > div { min-width: 0; }
+.ccc-title h3, .ccc-title p { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.ccc-acts { flex: none; display: flex; align-items: center; gap: 6px; }
+
+/* Your chats: clock with a count */
+.ccc-hist { position: relative; }
+.ccc-hist svg { width: 16px; height: 16px; }
+.ccc-hist-n { position: absolute; top: -6px; right: -6px; min-width: 17px; height: 17px; padding: 0 4px; border-radius: 9px;
+  background: var(--accent, #0f766e); color: #fff; font-size: 10.5px; font-weight: 700; line-height: 17px; text-align: center; }
+.ccc-hist[aria-pressed="true"] { background: rgba(0, 0, 0, .06); }

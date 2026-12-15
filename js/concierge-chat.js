@@ -18,7 +18,7 @@ const CANCELLED = /cancel|no.?show|\bdna\b|did not attend/i;
 const EXAMPLES = ["Who's having Wrinkle Relaxer today?", "What has Dr Teh got tomorrow?",
   "Who's coming in tomorrow with a package they could use?", "Is Allie free after 3 pm on Friday?"];
 const SPARK = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3l1.9 5.8L20 10l-6.1 1.2L12 17l-1.9-5.8L4 10l6.1-1.2z"/><path d="M19 17l.7 2.1L22 20l-2.3.9L19 23l-.7-2.1L16 20l2.3-.9z"/></svg>';
-
+const CLOCK = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><polyline points="3 3 3 8 8 8"/><polyline points="12 7 12 12 15 14"/></svg>';
 const HIST_KEEP = 40;    // messages kept in a saved patient chat (20 questions and answers)
 const HIST_DAYS = 90;    // a saved chat is removed this long after its last question (Firestore TTL on expireAt)
 const FOOT = "From the Day Sheet as last uploaded, plus bookings added in the portal. Bookings and patient names are sent to Claude to answer.";
@@ -375,14 +375,17 @@ function listHtml() {
   </div>`;
 }
 
-// "Chats (3)" in the header: patient chats only, once there's a saved one
+// The clock in the header, with how many chats are saved (patient chats only, once there's one)
 function updateListBtn() {
   const b = panel && panel.querySelector(".ccc-hist");
   if (!b) return;
   const n = focusPt ? (lists.get(scope) || []).length : 0;
   b.hidden = !n;
   b.setAttribute("aria-pressed", String(listing));
-  b.querySelector("span").textContent = listing ? "Back to chat" : `Chats (${n})`;
+  const label = listing ? "Back to the chat" : `Your chats (${n})`;
+  b.title = label;
+  b.setAttribute("aria-label", label);
+  b.querySelector(".ccc-hist-n").textContent = n > 99 ? "99+" : String(n);
 }
 
 function useScope(next) {
@@ -640,7 +643,7 @@ function build() {
       <div class="ccc-title"><span class="ccc-spark">${SPARK}</span>
         <div><h3>Concierge</h3><p>Ask about bookings</p></div></div>
       <div class="ccc-acts">
-        <button type="button" class="btn-ghost sm ccc-hist" data-cc="list" hidden><span>Chats</span></button>
+        <button type="button" class="btn-ghost sm icon-only ccc-hist" data-cc="list" hidden aria-label="Your chats" title="Your chats">${CLOCK}<span class="ccc-hist-n"></span></button>
         <button type="button" class="btn-ghost sm" data-cc="new">New chat</button>
         <button type="button" class="btn-ghost sm icon-only" data-cc="close" aria-label="Close" title="Close">×</button>
       </div>
