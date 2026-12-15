@@ -46,6 +46,20 @@ function snooze(mins = 15) {
   try { localStorage.setItem(snoozeKey(), String(Date.now() + mins * 60000)); } catch { /* storage blocked */ }
 }
 
+// What they've typed, kept on this device until they save (closing the window or "Remind me" doesn't lose it)
+const draftKey = () => (me ? `eod-draft:${me.uid}:${dayKey()}` : "");
+const readDraft = () => { try { return JSON.parse(localStorage.getItem(draftKey()) || "null"); } catch { return null; } };
+const writeDraft = (v) => { try { localStorage.setItem(draftKey(), JSON.stringify(v)); } catch { /* storage full or blocked */ } };
+const clearDraft = () => { try { localStorage.removeItem(draftKey()); } catch { /* storage blocked */ } };
+function pruneDrafts() {   // drafts from earlier days are no use
+  if (!me) return;
+  try {
+    const pre = `eod-draft:${me.uid}:`;
+    const keep = draftKey();
+    Object.keys(localStorage).filter((k) => k.startsWith(pre) && k !== keep).forEach((k) => localStorage.removeItem(k));
+  } catch { /* storage blocked */ }
+}
+
 // Started today and not ended yet (for the logout check)
 export const endOfDayPending = () => !!me && st.show && !st.ended;
 
@@ -138,6 +152,7 @@ export async function initEndOfDay(staff, { onLogout: lo } = {}) {
   const g = ++gen;
   btn = getButton();
   if (!btn || !staff) return;
+  pruneDrafts();
   clearInterval(tick);
   tick = setInterval(tickFn, 60 * 1000);   // checked every minute
   try {
@@ -307,19 +322,27 @@ const TFLAGS = [["ok", "Fine"], ["hard", "Challenging"], ["help", "Need help"]];
 // SEO tasks: what happened to each one (compared with the Tasks board by Apps Script)
 const SEO_SAID = { done: "Done", some: "Worked on it", not: "Didn't get to it" };
 const SEO_TONE = { done: "ok", some: "hard", not: "help" };   // reuses the task-flag colours
+// What the Tasks board shows for a task today (from Apps Script, once it sends t.board): a hint, and the answer it suggests
+const boardSays = (b) => (!b ? null : b.finished ? "done" : Number(b.ticked) > 0 ? "some" : null);
+const boardText = (b) => (!b ? "" : b.finished ? "Board: finished ✓"
+  : Number(b.ticked) > 0 ? `Board: ${b.ticked} of ${b.steps} step${Number(b.steps) === 1 ? "" : "s"} ticked today` : "Board: nothing ticked today");
 function seoHtml(seo) {
   if (!seo) return "";
   const list = seo.tasks || [];
+  const fromBoard = list.some((t) => t.board);
   return `<section class="eod-sec eod-seo"><h4>Your SEO tasks</h4>
-    <p class="muted">${list.length ? "What happened to each one today?" : "No SEO tasks were due today."}</p>
-    ${list.map((t, i) => `<div class="eod-seo-row" data-seo-i="${i}">
-      <div class="eod-seo-t"><b>${esc(t.title)}</b><small class="muted">${esc(t.when || "")}</small></div>
+    <p class="muted">${!list.length ? "No SEO tasks were due today."
+      : fromBoard ? "We've filled in what the board shows. Change anything that isn't right." : "What happened to each one today?"}</p>
+    ${list.map((t, i) => { const pick = boardSays(t.board); return `<div class="eod-seo-row" data-seo-i="${i}">
+      <div class="eod-seo-t"><b>${esc(t.title)}</b><small class="muted">${esc(t.when || "")}</small>
+        ${t.board ? `<small class="eod-seo-board${t.board.finished ? " is-ok" : ""}">${esc(boardText(t.board))}</small>` : ""}</div>
       <div class="eod-tf-opts" role="radiogroup" aria-label="${esc(t.title)}">${Object.keys(SEO_SAID).map((v) =>
-        `<label class="eod-tf-opt is-${SEO_TONE[v]}"><input type="radio" name="seo-${i}" value="${v}" /><span>${SEO_SAID[v]}</span></label>`).join("")}</div>
+        `<label class="eod-tf-opt is-${SEO_TONE[v]}"><input type="radio" name="seo-${i}" value="${v}"${pick === v ? " checked" : ""} /><span>${SEO_SAID[v]}</span></label>`).join("")}</div>
       <input class="fe-input eod-seo-note" data-seo-note="${i}" maxlength="300" placeholder="Note (optional)" />
-    </div>`).join("")}
+    </div>`; }).join("")}
     <label class="lh-field"><span class="lh-label">Anything else you did on SEO today?</span>
       <textarea class="fe-input" data-seo-extra rows="2" maxlength="1000"></textarea></label>
+    <div class="eod-seo-check" data-role="seo-check" hidden></div>
   </section>`;
 }
 function readSeo(form, seo) {
@@ -333,6 +356,55 @@ function readSeo(form, seo) {
       note: (form.querySelector(`[data-seo-note="${i}"]`)?.value || "").trim().slice(0, 300) });
   });
   return { claims, missing, extra: (form.querySelector("[data-seo-extra]")?.value || "").trim().slice(0, 1000) };
+}
+
+// The draft: answers by question ID and SEO task ID, so a changed question list doesn't mix them up
+function draftOf(form, cfg, seo) {
+  const q = {};
+  cfg.questions.forEach((x, i) => {
+    const box = form.querySelector(`[data-q="${i}"]`);
+    if (!box) return;
+    const radio = box.querySelector(`input[name="q-${i}"]:checked`);
+    const field = box.querySelector(`textarea[name="q-${i}"], input[name="q-${i}"]:not([type="radio"])`);
+    const flags = {};
+    box.querySelectorAll('.eod-tflags input[type="radio"]:checked').forEach((r) => { flags[r.dataset.task] = r.value; });
+    q[x.id] = { v: radio ? radio.value : field ? field.value : "", flags };
+  });
+  const s = {};
+  ((seo && seo.tasks) || []).forEach((t, i) => {
+    const c = form.querySelector(`input[name="seo-${i}"]:checked`);
+    const said = c ? c.value : "";
+    const note = form.querySelector(`[data-seo-note="${i}"]`)?.value || "";
+    if ((said && said !== boardSays(t.board)) || note.trim()) s[t.id] = { said, note };   // the board's own pick isn't a draft
+  });
+  return { q, s, extra: form.querySelector("[data-seo-extra]")?.value || "" };
+}
+const hasDraft = (v) => !!v && (Object.values(v.q || {}).some((a) => String(a.v || "").trim())
+  || Object.keys(v.s || {}).length > 0 || !!String(v.extra || "").trim());
+function applyDraft(form, cfg, seo, v) {
+  cfg.questions.forEach((x, i) => {
+    const a = v.q && v.q[x.id];
+    const box = form.querySelector(`[data-q="${i}"]`);
+    if (!a || a.v === "" || !box) return;
+    const radio = [...box.querySelectorAll(`input[type="radio"][name="q-${i}"]`)].find((r) => r.value === String(a.v));
+    if (radio) radio.checked = true;
+    const field = box.querySelector(`textarea[name="q-${i}"], input[name="q-${i}"]:not([type="radio"])`);
+    if (field) { field.value = a.v; field.dispatchEvent(new Event("input", { bubbles: true })); }   // a task list fills in its flags
+  });
+  cfg.questions.forEach((x, i) => {   // then the flags, now their tasks are back
+    const a = v.q && v.q[x.id];
+    if (!a || !a.flags) return;
+    form.querySelectorAll(`[data-q="${i}"] .eod-tflags input[type="radio"]`).forEach((r) => { if (a.flags[r.dataset.task] === r.value) r.checked = true; });
+  });
+  ((seo && seo.tasks) || []).forEach((t, i) => {
+    const a = v.s && v.s[t.id];
+    if (!a) return;
+    if (SEO_SAID[a.said]) { const c = form.querySelector(`input[name="seo-${i}"][value="${a.said}"]`); if (c) c.checked = true; }
+    const n = form.querySelector(`[data-seo-note="${i}"]`);
+    if (n && a.note) n.value = a.note;
+  });
+  const ex = form.querySelector("[data-seo-extra]");
+  if (ex && v.extra) ex.value = v.extra;
 }
 const seoText = (r) => [...r.claims.map((c) => `${c.title}: ${SEO_SAID[c.said]}${c.note ? ` (${c.note})` : ""}`),
   r.extra ? `Also: ${r.extra}` : ""].filter(Boolean).join("\n").slice(0, 2000);
@@ -411,10 +483,13 @@ function readAnswer(form, q, i) {
   return v;
 }
 
-function renderForm(dlg, staff, cfg, day, kit, lead = "", seo = null) {
+function renderForm(dlg, staff, cfg, day, kit, lead = "", seo = null) {function renderForm(dlg, staff, cfg, day, kit, lead = "", seo = null) {
   const editLink = can("eod.manage") ? '<a class="eod-edit" href="#/settings/eod">Edit these questions</a>' : "";
+  const seoTasks = (seo && seo.tasks) || [];
   dlg.innerHTML = `<form class="lh-form eod-form" novalidate>
     <div class="lh-dialog-head"><h3>End of day</h3><p>${esc(lead || `${todayText()} · Thanks for today, ${firstName(staff.name)}.`)}</p></div>
+    <p class="eod-draft-note" data-role="draft" hidden>✎ We kept what you wrote earlier.
+      <button type="button" class="rc-link" data-act="fresh">Start fresh</button></p>
     ${staff.injector === true && day && day.start ? `<p class="eod-fix">Wrong count this morning?
       <button type="button" class="rc-link" data-act="sod-edit">Edit start of day</button></p>` : ""}
     ${kitHtml(kit)}
@@ -423,6 +498,7 @@ function renderForm(dlg, staff, cfg, day, kit, lead = "", seo = null) {
     ${!kit.length && !cfg.questions.length && !seo ? '<p class="muted">Nothing to fill in. Just finish your day.</p>' : ""}
     <p class="lh-error" role="alert" hidden></p>
     <div class="lh-actions">
+      <span class="eod-progress" data-role="progress" aria-live="polite"></span>
       ${editLink}
       <button type="button" class="lh-btn is-quiet" data-act="cancel">${lead ? "Remind me in 15 minutes" : "Not yet"}</button>
       <button type="submit" class="lh-btn" value="save">Save</button>
@@ -446,6 +522,55 @@ function renderForm(dlg, staff, cfg, day, kit, lead = "", seo = null) {
     form.querySelectorAll(`.eod-tflags[data-from="${ta.dataset.tasks}"]`).forEach((box) => {
       box.innerHTML = tflagsHtml(taskLines(ta.value), box.dataset.name, readFlags(box));   // keeps what they've marked
     });
+  });
+
+  // Progress: "3 of 5 answered"
+  const progEl = form.querySelector('[data-role="progress"]');
+  const counted = cfg.questions.map((q, i) => [q, i]).filter(([q]) => q.type !== "taskflags");
+  const total = counted.length + seoTasks.length;
+  const syncProgress = () => {
+    if (!progEl || !total) return;
+    const n = counted.filter(([q, i]) => { const v = readAnswer(form, q, i); return v !== "" && !(typeof v === "number" && !Number.isFinite(v)); }).length
+      + seoTasks.filter((t, i) => form.querySelector(`input[name="seo-${i}"]:checked`)).length;
+    progEl.textContent = n >= total ? "All answered ✓" : `${n} of ${total} answered`;
+    progEl.classList.toggle("is-done", n >= total);
+  };
+
+  // SEO: said Done, but the board doesn't show it finished. Ask once, kindly.
+  const checkEl = form.querySelector('[data-role="seo-check"]');
+  let okAnyway = false;
+  const hideSeoCheck = () => { okAnyway = false; if (checkEl) { checkEl.hidden = true; checkEl.innerHTML = ""; } };
+  const showSeoCheck = (gaps, submitter) => {
+    checkEl.innerHTML = `<b>The board doesn't show ${gaps.length === 1 ? "this" : "these"} as finished yet</b>
+      <ul>${gaps.map((t) => `<li>${esc(t.title)}</li>`).join("")}</ul>
+      <p class="muted">If you did finish, tick the steps on the board so your report matches. What you've written here is kept.</p>
+      <div class="eod-seo-check-acts">
+        <a class="lh-btn" href="#/seo/tasks" data-act="to-board">Tick them on the board</a>
+        <button type="button" class="lh-btn is-primary" data-act="save-anyway">Save anyway</button></div>`;
+    checkEl.hidden = false;
+    checkEl.scrollIntoView({ behavior: "smooth", block: "center" });
+    checkEl.querySelector('[data-act="to-board"]').addEventListener("click", () => dlg.close());
+    checkEl.querySelector('[data-act="save-anyway"]').addEventListener("click", () => {
+      okAnyway = true;
+      if (submitter) form.requestSubmit(submitter); else form.requestSubmit();
+    });
+  };
+  form.addEventListener("change", (e) => { if (String(e.target.name || "").startsWith("seo-")) hideSeoCheck(); });
+
+  // The draft: put back what they wrote before, then keep it as they type
+  const draftEl = form.querySelector('[data-role="draft"]');
+  const saved = readDraft();
+  if (hasDraft(saved)) { applyDraft(form, cfg, seo, saved); draftEl.hidden = false; }
+  const keep = () => { const v = draftOf(form, cfg, seo); if (hasDraft(v)) writeDraft(v); else clearDraft(); };
+  form.addEventListener("input", () => { keep(); syncProgress(); });
+  form.addEventListener("change", () => { keep(); syncProgress(); });
+  form.querySelector('[data-act="fresh"]').addEventListener("click", () => {
+    form.reset();   // back to blank (the board's picks come back too)
+    form.querySelectorAll("[data-tasks]").forEach((ta) => ta.dispatchEvent(new Event("input", { bubbles: true })));
+    clearDraft();
+    draftEl.hidden = true;
+    hideSeoCheck();
+    syncProgress();
   });
 
   form.addEventListener("submit", async (e) => {
@@ -476,6 +601,12 @@ function renderForm(dlg, staff, cfg, day, kit, lead = "", seo = null) {
     }
     const seoR = readSeo(form, seo);
     if (seoR && seoR.missing) { showErr("Say what happened to each SEO task.", seoR.missing.querySelector("input")); return; }
+    if (seoR && !okAnyway) {
+      const gaps = seoR.claims.filter((c) => c.said === "done")
+        .map((c) => seoTasks.find((t) => t.id === c.id))
+        .filter((t) => t && t.board && !t.board.finished);
+      if (gaps.length) { showSeoCheck(gaps, e.submitter); return; }
+    }
     if (seoR) {
       const t = seoText(seoR);
       if (t) answers.push({ id: "q_seo", label: "SEO tasks", type: "long", value: t, text: t });
@@ -485,6 +616,7 @@ function renderForm(dlg, staff, cfg, day, kit, lead = "", seo = null) {
     if (e.submitter) e.submitter.textContent = "Saving…";
     try {
       const r = await saveKitDayEnd({ items, answers }, staff);
+      clearDraft();
       setLabel(true, new Date());
       window.dispatchEvent(new Event("kitday:changed"));
       if (seoR) await sendSeo(seoR);
@@ -496,9 +628,11 @@ function renderForm(dlg, staff, cfg, day, kit, lead = "", seo = null) {
     }
   });
 
+  syncProgress();
   const first = form.querySelector('[data-f="units"], .eod-q input, .eod-q textarea');
   if (first) setTimeout(() => first.focus(), 50);
 }
+
 
 // Shown after saving: now the numbers can be seen
 function recapHtml(items, day) {

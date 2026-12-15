@@ -16,7 +16,8 @@ import { showSoapPanel } from "./soap-panel.js";
 import { parseRecordDate } from "./transcripts.js";
 import { callApi } from "./appointments.js";
 import { showToast } from "./utils.js";
-import { renderDayCard } from "./staff-days.js";
+import { renderDayCard, daysToReview, setDayView } from "./staff-days.js";
+import { myUnseenReviews, markReviewSeen } from "./eod-reviews.js";
 import { openStartOfDayKit, isStartOfDayOff } from "./start-of-day.js";
 import { mountMyNotes } from "./my-notes.js";
 import { mountRecordingJobs } from "./recording-bar.js";
@@ -388,6 +389,8 @@ export async function mountMyDashboard(container, { staff } = {}) {
     const hidden = readSet(hideKey(me0));
     const show = (k) => allowedCard(k) && !hidden.has(k);
     const todayKey = dayKey();
+    const reviewsP = safe(myUnseenReviews(me0), []);
+    const toReviewP = isAdmin() && show("days") ? safe(daysToReview(), null) : Promise.resolve(null);
     const [products, lots, kits, loans, rels, myReqs, usage, records, shorts, pos, allReqs, countsToday, appts, tasks, openCounts, allShorts, notes, formsT, invs, unrec, countCfg, myDay, myCreated, callBacks, refunds, sodOff] = await Promise.all([
       safe(listProducts(), []),
       safe(listAllLots(), []),
@@ -419,7 +422,8 @@ export async function mountMyDashboard(container, { staff } = {}) {
       safe(isStartOfDayOff(), false),
     ]);
     if (!root.isConnected) return;
-
+    const [reviewNotes, dayReview] = await Promise.all([reviewsP, toReviewP]);
+    if (!root.isConnected) return;
     const me = myUid();
     const now = Date.now();
     const today = new Date(); today.setHours(0, 0, 0, 0);
@@ -590,19 +594,31 @@ export async function mountMyDashboard(container, { staff } = {}) {
       tone: "warn", text: `Your request ${reqNumber(r)} was declined${r.response ? `: ${r.response}` : ""}`,
       href: "#/inventory/requests", act: "View",
     }));
+    // End of Day: an Admin's note on my day
+    reviewNotes.forEach((rv) => att.push({ tone: "info", reviewId: rv.id,
+      text: `${rv.reviewedBy || "An Admin"} on your day (${niceKey(rv.dayKey)}): “${rv.note}”`, act: "Got it" }));
+    // Admins: End of Day reports from the last working day not reviewed yet
+    if (dayReview && dayReview.count) att.push({ tone: dayReview.help ? "warn" : "info", dayView: "last",
+      text: `${dayReview.label}: ${dayReview.count} End of Day report${dayReview.count === 1 ? "" : "s"} to review${
+        dayReview.help ? ` (${dayReview.help} need${dayReview.help === 1 ? "s" : ""} a look)` : ""}`, act: "Review" });
+
     // Most urgent first (Start of Day stays on top); otherwise in the order they were added
     const RANK = { bad: 0, warn: 1, info: 2, ok: 3 };
     att.sort((a, b) => (a.sod ? -1 : RANK[a.tone] ?? 2) - (b.sod ? -1 : RANK[b.tone] ?? 2));
     const toneIcon = { bad: ICON.alert, warn: ICON.alert, info: ICON.info, ok: ICON.ok };
-    const attAct = (a) => (a.sod
-      ? `<button type="button" class="lh-btn is-primary" data-sod="1">${esc(a.act)}</button>`
+    const attAct = (a) => (a.reviewId
+      ? `<button type="button" class="lh-btn" data-review-seen="${esc(a.reviewId)}">${esc(a.act)}</button>`
+      : a.dayView
+        ? `<button type="button" class="lh-btn is-primary" data-days-view="${esc(a.dayView)}">${esc(a.act)}</button>`
+      : a.sod
+        ? `<button type="button" class="lh-btn is-primary" data-sod="1">${esc(a.act)}</button>`
       : a.notesId
         ? `<button type="button" class="lh-btn" data-notes="${esc(a.notesId)}">${esc(a.act)}</button>`
-        : a.gotoKit
-          ? `<button type="button" class="lh-btn is-primary" data-goto-card="kit">${esc(a.act)}</button>`
-        : a.ttab
-          ? `<button type="button" class="lh-btn" data-ttab="${esc(a.ttab)}" data-goto="tasks">${esc(a.act)}</button>`
-          : `<a class="lh-btn" href="${a.href}">${esc(a.act)}</a>`);
+      : a.gotoKit
+        ? `<button type="button" class="lh-btn is-primary" data-goto-card="kit">${esc(a.act)}</button>`
+      : a.ttab
+        ? `<button type="button" class="lh-btn" data-ttab="${esc(a.ttab)}" data-goto="tasks">${esc(a.act)}</button>`
+        : `<a class="lh-btn" href="${a.href}">${esc(a.act)}</a>`);
     const attentionHtml = !att.length
       ? quiet("Needs you now", "Nothing needs you right now ✓")
       : card("Needs you now", `<ul class="md-att">${att.map((a) => `<li class="is-${a.tone}">
@@ -949,7 +965,7 @@ export async function mountMyDashboard(container, { staff } = {}) {
     // Start & end of day fills itself in a moment later: give it its ⌄ button once its header appears
     const daysEl = body.querySelector('[data-role="days"]');
     if (daysEl && isAdmin() && !daysEl.innerHTML.trim()) daysEl.innerHTML = `<div class="md-ph-head"><h3>Start &amp; end of day</h3></div>${LOADING}`;
-    renderDayCard(daysEl); // Admins only; does nothing if the card is hidden
+    renderDayCard(daysEl, { staff }); // Admins only; does nothing if the card is hidden
     if (grid && daysEl) {
       if (daysEl.querySelector(".md-card-head")) {
         addFolds(grid, me);
@@ -1115,6 +1131,16 @@ export async function mountMyDashboard(container, { staff } = {}) {
       setFolded(fb.dataset.fold, !el.classList.contains("is-collapsed"));
       return;
     }
+    const dv = e.target.closest("[data-days-view]");
+    if (dv) { setDayView(dv.dataset.daysView); if (!goToCard("days")) location.hash = "#/home/days"; return; }
+    const rs = e.target.closest("[data-review-seen]");
+    if (rs) {
+      rs.disabled = true;
+      markReviewSeen(rs.dataset.reviewSeen)
+        .then(() => { showToast("Thanks 👍"); load(); })
+        .catch((err) => { console.error(err); showToast("Couldn't save. Try again."); rs.disabled = false; });
+      return;
+    }
     const gc = e.target.closest("[data-goto-card]");
     if (gc) { goToCard(gc.dataset.gotoCard); return; }
     if (e.target.closest('[data-act="new-note"]')) {
@@ -1243,4 +1269,10 @@ export async function mountMyDashboard(container, { staff } = {}) {
     console.error("Dashboard failed:", err);
     if (root.isConnected) body.innerHTML = '<div class="tm-empty is-error">Couldn\'t load your dashboard. Check your connection and try again.</div>';
   });
+  // A day reviewed in the Start & end of day window: Needs you now follows
+  const onReview = () => {
+    if (!root.isConnected) { window.removeEventListener("eodreview:changed", onReview); return; }
+    load();
+  };
+  window.addEventListener("eodreview:changed", onReview);
 }

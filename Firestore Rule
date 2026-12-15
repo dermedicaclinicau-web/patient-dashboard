@@ -26,6 +26,24 @@ service cloud.firestore {
     }
 
 
+    match /eod_reviews/{id} {
+    allow read: if isAdmin() || (request.auth != null && resource.data.staffUid == request.auth.uid);
+    allow create, update: if isAdmin()
+      && request.resource.data.keys().hasOnly(['dayKey','staffUid','staffName','note','reviewedBy','reviewedByUid','reviewedAt','seenAt'])
+      && id == request.resource.data.dayKey + '_' + request.resource.data.staffUid
+      && request.resource.data.note is string && request.resource.data.note.size() <= 1000
+      && request.resource.data.reviewedByUid == request.auth.uid
+      && request.resource.data.reviewedAt == request.time
+      && request.resource.data.seenAt == null;
+    // The person it's about can only mark it seen
+    allow update: if request.auth != null && resource.data.staffUid == request.auth.uid
+      && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['seenAt'])
+      && request.resource.data.seenAt == request.time;
+    allow delete: if isAdmin();
+  }
+
+
+
     match /session_settings/{id} {
       allow read: if isStaff();
       allow create, update: if isAdmin() && id == 'main'
