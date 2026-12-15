@@ -16,6 +16,8 @@ import { npath, pageStory, priorityOf, prioritySettings, titleOf, complianceWord
 import { contentIssues, contentClick, altBody, issueFixHtml, altIssueId, fixApi, fixErr, askConfirm, injectCss as fxCss }
   from "./seo-content.js";
 import { loadGbpProfile } from "./seo-gbp.js";
+import { listStaffDetails } from "./staff-details.js";
+import { mountSeoEodReview } from "./seo-eod-review.js";
 
 const GROUPS = {
   basics:  { order: 0, factor: 1,   title: () => "Fix what's holding it back" },
@@ -50,7 +52,7 @@ const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (ch) => ({ "&": "&amp;", 
 const uid = () => auth.currentUser?.uid || "";
 const myName = (c) => c.staff?.name || c.staff?.displayName || auth.currentUser?.displayName || "";
 const roleOf = (c) => String(c.staff?.role || c.staff?.staffRole || (c.isAdmin ? "Admin" : ""));
-const canDo = (c) => !!c.isAdmin || /^seo$/i.test(roleOf(c));
+const canDo = (c) => !!c.isAdmin || /^seo$/i.test(roleOf(c)) || (typeof c.can === "function" && c.can("seo.work"));
 const todayPerth = () => new Intl.DateTimeFormat("en-CA", { timeZone: "Australia/Perth" }).format(new Date());
 const addDays = (iso, n) => { const d = new Date(iso + "T00:00:00Z"); d.setUTCDate(d.getUTCDate() + n); return d.toISOString().slice(0, 10); };
 const fmtDay = (iso) => (iso ? new Date(iso + "T00:00:00Z").toLocaleDateString("en-AU", { weekday: "short", day: "numeric", month: "short", timeZone: "UTC" }) : "");
@@ -303,7 +305,69 @@ const priNum = (c, path) => {
   const i = prioritySettings(c.work).paths.findIndex((p) => npath(p) === npath(path));
   return i >= 0 ? i + 1 : 0;
 };
+/* ---------- Due dates, stages, and "my tasks" counts (Work menu badge, Start of Day) ---------- */
+const EFFORT_DAYS = { Quick: 2, Medium: 5, Bigger: 10 };
+// The task's biggest step decides how long it gets
+function effortOf(t) {
+  const e = (t.order || []).map((id) => t.steps && t.steps[id] && t.steps[id].effort).filter(Boolean);
+  return e.includes("Bigger") ? "Bigger" : e.includes("Medium") ? "Medium" : "Quick";
+}
+// A due date on a weekend moves to the Monday
+function onWeekday(iso) {
+  const d = new Date(iso + "T00:00:00Z").getUTCDay();
+  return d === 6 ? addDays(iso, 2) : d === 0 ? addDays(iso, 1) : iso;
+}
+const defaultDue = (t) => onWeekday(addDays(todayPerth(), EFFORT_DAYS[effortOf(t)] || 5));
+const daysLeft = (iso) => (/^\d{4}-\d{2}-\d{2}$/.test(iso || "")
+  ? Math.round((Date.parse(iso + "T00:00:00Z") - Date.parse(todayPerth() + "T00:00:00Z")) / 864e5) : null);
+const perthDay = (v) => {
+  const d = tsDate(v);
+  return d && !isNaN(d) ? new Intl.DateTimeFormat("en-CA", { timeZone: "Australia/Perth" }).format(d) : "";
+};
+// To do · Doing · Checking tonight (every step left is ticked) · Done
+function stageOf(t) {
+  if (t.status === "done") return "done";
+  const st = (t.order || []).map((id) => t.steps && t.steps[id]).filter((s) => s && s.text);
+  const left = st.filter((s) => s.status !== "confirmed" && s.status !== "done");
+  if (left.length && left.every((s) => s.status === "ticked")) return "checking";
+  return st.some((s) => s.status && s.status !== "todo") ? "doing" : "todo";
+}
+function dueChip(t) {
+  if (t.status === "done") {
+    const d = perthDay(t.doneAt);
+    return `<span class="tb-due is-done">Done${t.due && d ? (d <= t.due ? " on time" : " late") : ""}</span>`;
+  }
+  const n = daysLeft(t.due);
+  if (n === null) return t.assignee ? '<span class="tb-due">No due date</span>' : "";
+  if (n < 0) return `<span class="tb-due is-late">${-n} day${n === -1 ? "" : "s"} overdue</span>`;
+  if (n === 0) return '<span class="tb-due is-today">Due today</span>';
+  if (n === 1) return '<span class="tb-due">Due tomorrow</span>';
+  return `<span class="tb-due">Due ${esc(fmtDay(t.due))}</span>`;
+}
 
+// The logged-in person's open tasks. Used by the Work menu badge, and Start of Day next.
+let MINE = null;
+export const peekMyTasks = () => MINE;
+export async function myTaskCounts({ force = false } = {}) {
+  const me = uid();
+  if (!me) return null;
+  if (!force && MINE && MINE.uid === me && Date.now() - MINE.at < 60000) return MINE;
+  const snap = await getDocs(query(collection(db, "seo_tasks"), where("assignee", "==", me)));
+  setMine(snap.docs.map((d) => ({ id: d.id, ...d.data() })));
+  return MINE;
+}
+function setMine(list) {
+  const me = uid();
+  const open = list.filter((t) => t.assignee === me && t.status !== "done" && t.status !== "dismissed");
+  MINE = {
+    uid: me, at: Date.now(), open: open.length,
+    overdue: open.filter((t) => daysLeft(t.due) < 0).length,
+    today: open.filter((t) => daysLeft(t.due) === 0).length,
+    list: open.map((t) => ({ id: t.id, title: t.title || "", path: t.path, due: t.due || "" }))
+      .sort((a, b) => (a.due || "9999").localeCompare(b.due || "9999")),
+  };
+  document.dispatchEvent(new CustomEvent("seo:nav-counts"));
+}
 // Comments you haven't seen yet (remembered on this device)
 const seenKey = () => "dm.seo.seen." + uid();
 const seenMap = () => { try { return JSON.parse(localStorage.getItem(seenKey()) || "{}") || {}; } catch { return {}; } };
@@ -424,12 +488,22 @@ export async function renderTasks(body, c) {
   wrap.className = "seo-t";
   body.replaceChildren(wrap);
   wrap.innerHTML = `<div class="seo-empty">Loading tasks…</div>`;
-  const ui = c.work.tui || (c.work.tui = { view: "today", skip: "", expand: "" });
+  const ui = c.work.tui || (c.work.tui = { view: "", skip: "", expand: "" });
+  ui.open = "";   // no card open when the tab opens
   const S = { tasks: new Map(), log: [], day: null, canDo: canDo(c), trail: {} };
+  let TEAM = [];   // the board's columns: [{ id, name }]
   try {
     await load(S);
-    if (S.canDo) await syncTasks(c, S, true);   // new priority pages and plan steps show up straight away
-    await ensureToday(c, S);
+    if (S.canDo) {
+      // New priority pages and plan steps show up straight away. Once a day the click estimates are refreshed too.
+      const SYNC = "dm.seo.tasksync";
+      let full = false;
+      try { full = localStorage.getItem(SYNC) !== todayPerth(); } catch { full = false; }
+      await syncTasks(c, S, !full);
+      if (full) { try { localStorage.setItem(SYNC, todayPerth()); } catch { /* private mode */ } }
+    }
+    TEAM = (await listStaffDetails().catch((err) => { console.warn("Staff not loaded for the board:", err); return []; }))
+      .filter((s) => s.id && s.seo).map((s) => ({ id: s.id, name: s.name || "Staff" }));
   } catch (e) {
     console.error("Tasks not loaded:", e);
     wrap.innerHTML = `<div class="seo-empty seo-err">${esc(/permission/i.test(e.message || "")
@@ -562,7 +636,7 @@ export async function renderTasks(body, c) {
   // After an alt text or wording change: tick the steps it finished
   async function tickApplied() {
     const H = hStatus();
-    for (const t of todayTasks()) {
+    for (const t of [...S.tasks.values()].filter((x) => x.status !== "done" && x.status !== "dismissed")) {
       for (const s of stepsOf(t)) {
         if (s.status && s.status !== "todo") continue;
         const path = s.check?.page || t.path;
@@ -742,7 +816,7 @@ export async function renderTasks(body, c) {
           ${pid ? `<button class="seo-btn" type="button" data-open="${esc(pid)}">Open the page's plan</button>` : ""}
           <span class="seo-sp"></span>
           ${S.canDo && t.source === "ai" ? `<button class="seo-btn" type="button" data-t-dismiss="${t.id}">Dismiss</button>` : ""}
-          ${S.canDo ? `<button class="seo-btn" type="button" data-t-skip="${t.id}">Skip for today</button>` : ""}</div>`}
+          ${S.canDo ? `<button class="seo-btn" type="button" data-t-skip="${t.id}">Waiting on</button>` : ""}</div>`}
       ${ui.thread === t.id ? `<div class="seo-t-cwrap">
           <div class="seo-t-chead2"><strong>Comments on this page</strong><span class="seo-sp"></span>
             <button class="seo-w-link" type="button" data-t-cmts="${esc(t.path)}">See the page's full history</button></div>
@@ -903,7 +977,10 @@ export async function renderTasks(body, c) {
       untick: `undid the tick on ${q(l.text)}${l.note ? ": " + esc(l.note) : ""}`, confirm: `Website confirmed ${q(l.text)}`,
       missing: `Not found on the website: ${q(l.text)}`, skip: `skipped ${q(l.taskTitle)}: ${esc(l.note)}`,
       unskip: `brought back ${q(l.taskTitle)}`, add: `added ${q(l.taskTitle)} to the day's list`,
-      taskdone: `Task finished: ${q(l.taskTitle)}`, dismiss: `dismissed the AI task ${q(l.taskTitle)}: ${esc(l.note)}`,
+      taskdone: `Task finished: ${q(l.taskTitle)}`, 
+      dismiss: `dismissed the AI task ${q(l.taskTitle)}: ${esc(l.note)}`,
+      assign: `gave ${q(l.taskTitle)} ${esc(l.note)}`, unassign: `put ${q(l.taskTitle)} back in Unassigned`,
+      pickup: `took ${q(l.taskTitle)} · ${esc(l.note)}`, due: `changed ${q(l.taskTitle)}: ${esc(l.note)}`,
     }[l.action] || esc(l.action);
     const system = l.by === "website" || ["confirm", "missing", "taskdone"].includes(l.action);
     return `<div class="seo-t-ev"><span class="seo-note">${at}</span> ${system ? "" : `<strong>${esc(l.byName || "Someone")}</strong> `}${what}</div>`;
@@ -999,6 +1076,7 @@ export async function renderTasks(body, c) {
     const ICON = {
       tick: ["◷", "is-y"], done: ["✓", "is-b"], untick: ["↺", ""], confirm: ["✓", "is-g"], missing: ["⚠", "is-y"], skip: ["⏭", "is-r"],
       unskip: ["↩", ""], add: ["+", ""], plan: ["☰", ""], taskdone: ["★", "is-g"], dismiss: ["✕", "is-r"],
+      assign: ["→", "is-b"], unassign: ["↩", ""], pickup: ["✋", "is-b"], due: ["📅", ""],
     };
     const line = (l) => {
       const q = (s) => `“${esc(s)}”`;
@@ -1011,6 +1089,8 @@ export async function renderTasks(body, c) {
         add: l.taskTitle ? `${who} added ${q(l.taskTitle)} to today` : `${who} topped up today's list`,
         plan: `${who} made the day's list`, taskdone: `Task finished: ${q(l.taskTitle)}`,
         dismiss: `${who} dismissed the AI task ${q(l.taskTitle)}`,
+        assign: `${who} gave ${q(l.taskTitle)} ${esc(l.note)}`, unassign: `${who} put ${q(l.taskTitle)} back in Unassigned`,
+        pickup: `${who} took ${q(l.taskTitle)} · ${esc(l.note)}`, due: `${who} changed ${q(l.taskTitle)}: ${esc(l.note)}`,
       }[l.action] || esc(l.action);
     };
     const feed = S.log.slice(0, 80).map((l) => {
@@ -1020,7 +1100,7 @@ export async function renderTasks(body, c) {
           <div class="seo-note">${esc(when(l.at))}${l.note ? " · " + esc(l.note) : ""}</div></div></div>`;
     }).join("");
 
-    return `
+    return `${isAdm ? '<div data-eod-review></div>' : ""}${teamHtml()}
       <div class="seo-t-mets">
         <div><span>Ticked this week</span><strong>${cnt("tick", "done")}</strong></div>
         <div><span>Confirmed on the website</span><strong class="is-g">${cnt("confirm")}</strong></div>
@@ -1053,36 +1133,280 @@ export async function renderTasks(body, c) {
       <div class="seo-card"><h3>Activity</h3>${feed || `<p class="seo-note">Nothing yet.</p>`}</div>`;
   }
 
+   /* ---------- The board: who's doing what, and by when ---------- */
+  const me = uid();
+  const isAdm = !!c.isAdmin;
+  const onBoard = (t) => t.status !== "done" && t.status !== "dismissed" && (isLive(c, t) || !!t.assignee);
+  const nameOf = (id) => (TEAM.find((p) => p.id === id) || {}).name
+    || ([...S.tasks.values()].find((t) => t.assignee === id) || {}).assigneeName || "Someone";
+  // Columns: the team (you first), and anyone else who has a task
+  const people = () => {
+    const m = new Map(TEAM.map((p) => [p.id, p]));
+    for (const t of S.tasks.values()) {
+      if (onBoard(t) && t.assignee && !m.has(t.assignee)) m.set(t.assignee, { id: t.assignee, name: t.assigneeName || "Someone" });
+    }
+    return [...m.values()].sort((a, b) => (b.id === me) - (a.id === me) || a.name.localeCompare(b.name));
+  };
+  const assignable = () => { const L = people(); return !me || L.some((p) => p.id === me) ? L : [...L, { id: me, name: myName(c) || "Me" }]; };
+  const AV = ["#ede9fe|#5b21b6", "#ccfbf1|#115e59", "#ffedd5|#9a3412", "#dbeafe|#1e40af", "#fce7f3|#9d174d", "#dcfce7|#166534"];
+  function avatar(id, nm) {
+    if (!id) return '<span class="tb-av is-none" title="Not assigned">?</span>';
+    const name = nm || nameOf(id);
+    const [bg, fg] = AV[parseInt(hash(id), 36) % AV.length].split("|");
+    return `<span class="tb-av" style="background:${bg};color:${fg}" title="${esc(name)}">${esc(name.trim().charAt(0).toUpperCase() || "?")}</span>`;
+  }
+  const byDue = (a, b) => (a.due || "9999").localeCompare(b.due || "9999")
+    || ((b.priority === "high") - (a.priority === "high")) || rankOf(c)(a, b);
+
+  // Assign, unassign, change the due date or priority. Moving a date later keeps the reason.
+  async function assignTask(t, { to, due, priority, reason }, how) {
+    const changes = {};
+    const now = new Date().toISOString();
+    if (to !== undefined && to !== (t.assignee || "")) {
+      Object.assign(changes, { assignee: to, assigneeName: to ? nameOf(to) : "", assignedBy: uid(), assignedByName: myName(c), assignedAt: now });
+    }
+    if (due !== undefined && due !== (t.due || "")) {
+      changes.due = due;
+      if (t.due && due) {
+        changes.dueLog = [...(Array.isArray(t.dueLog) ? t.dueLog : []),
+          { from: t.due, to: due, reason: String(reason || "").slice(0, 200), by: myName(c), at: now }].slice(-30);
+      }
+    }
+    if (priority !== undefined && priority !== (t.priority || "normal")) changes.priority = priority;
+    if (!Object.keys(changes).length) return false;
+    const action = how || ("assignee" in changes ? (to ? "assign" : "unassign") : "due");
+    const note = ["assignee" in changes ? (to ? `to ${nameOf(to)}` : "back to Unassigned") : "",
+      "due" in changes ? `due ${due ? fmtDay(due) : "none"}` : "", changes.priority ? `${changes.priority} priority` : "",
+      reason ? `reason: ${reason}` : ""].filter(Boolean).join(" · ").slice(0, 500);
+    await act(c, S, t, changes, { action, note });
+    setMine([...S.tasks.values()]);
+    return true;
+  }
+
+  function boardCard(t, showWho) {
+    const st = stepsOf(t), n = st.filter(doneish).length;
+    const waiting = t.skipUntil && t.skipUntil > day;
+    const seen = seenMap();
+    const nw = commentsOf(t.path).filter((l) => isNew(l, seen)).length;
+    const pn = priNum(c, t.path);
+    return `<div class="tb-card${ui.open === t.id ? " is-on" : ""}${t.priority === "high" ? " is-high" : ""}" data-t-card="${t.id}"
+        tabindex="0" role="button" draggable="${isAdm}" aria-label="${esc(t.title || "Task")}">
+      <div class="tb-pg">${pn ? `<b>#${pn}</b> ` : ""}${esc(titleOf(c.work, c.data, t.path))}</div>
+      <div class="tb-tt">${t.source === "ai" ? '<span class="seo-t-ai">AI</span>' : ""}${esc(t.title || "Task")}</div>
+      <div class="tb-bar"><i style="width:${st.length ? (n / st.length) * 100 : 0}%"></i></div>
+      <div class="tb-foot">${waiting ? `<span class="tb-due is-wait">Waiting until ${esc(fmtDay(t.skipUntil))}</span>` : dueChip(t)}
+        <span class="seo-sp"></span>${nw ? '<span class="tb-cm" title="New comment">💬</span>' : ""}
+        <span class="seo-note">${n}/${st.length}</span>${showWho ? avatar(t.assignee, t.assigneeName) : ""}</div>
+      ${!t.assignee && S.canDo && t.status !== "done" ? `<button class="tb-take" type="button" data-t-take="${t.id}">Take it · due ${esc(fmtDay(t.due || defaultDue(t)))}</button>` : ""}
+    </div>`;
+  }
+
+  function boardTop(live) {
+    const since = addDays(day, -6);
+    const box = (cls, l, n) => `<div class="tb-met ${cls}"><span>${l}</span><strong>${n}</strong></div>`;
+    return `<div class="tb-mets">
+      ${box("is-late", "Overdue", live.filter((t) => t.assignee && daysLeft(t.due) < 0).length)}
+      ${box("is-today", "Due today", live.filter((t) => t.assignee && daysLeft(t.due) === 0).length)}
+      ${box("", "Steps checking tonight", [...S.tasks.values()].flatMap(stepsOf).filter((s) => s.status === "ticked").length)}
+      ${box("is-done", "Done this week", [...S.tasks.values()].filter((t) => t.status === "done" && perthDay(t.doneAt) >= since).length)}</div>`;
+  }
+
+  function col(head, sub, list, o = {}) {
+    return `<div class="tb-col${o.me ? " is-me" : ""}"${o.id !== undefined ? ` data-t-col="${esc(o.id)}"` : ""}>
+      <div class="tb-colh">${head}</div><div class="tb-cols${o.warn ? " is-late" : ""}">${sub}</div>
+      <div class="tb-list">${list.map((t) => boardCard(t, o.who)).join("") || `<p class="tb-empty">${o.empty || "Nothing here."}</p>`}</div>${o.more || ""}</div>`;
+  }
+
+  function boardHtml() {
+    const live = [...S.tasks.values()].filter(onBoard);
+    const un = live.filter((t) => !t.assignee).sort(rankOf(c));
+    const shown = un.slice(0, ui.unN || 12);
+    let h = col("<strong>Unassigned</strong>", `${un.length} waiting · priority pages first`, shown, {
+      id: "", empty: "Every task has someone on it.",
+      more: un.length > shown.length ? `<button class="seo-btn tb-more" type="button" data-t-more>Show ${Math.min(12, un.length - shown.length)} more</button>` : "",
+    });
+    for (const p of people()) {
+      const L = live.filter((t) => t.assignee === p.id).sort(byDue);
+      const late = L.filter((t) => daysLeft(t.due) < 0).length;
+      h += col(`${avatar(p.id, p.name)}<strong>${esc(p.id === me ? "You" : p.name)}</strong>`,
+        `${plural(L.length, "task")}${late ? ` · ${late} overdue` : ""}`, L,
+        { id: p.id, warn: late, me: p.id === me, empty: isAdm ? "Drag a task here, or open one and choose them." : "No tasks yet." });
+    }
+    return `${boardTop(live)}<div class="tb-board">${h}</div>`;
+  }
+
+  function mineHtml() {
+    const L = [...S.tasks.values()].filter((t) => onBoard(t) && t.assignee === me).sort(byDue);
+    const un = [...S.tasks.values()].filter((t) => onBoard(t) && !t.assignee).length;
+    if (!L.length) {
+      return `<div class="seo-empty">Nothing on your list.${S.canDo && un
+        ? ` <button class="seo-btn" type="button" data-t-view="board">Pick up a task (${un} waiting)</button>` : ""}</div>`;
+    }
+    const G = [["Overdue", (t) => daysLeft(t.due) < 0, "is-late"], ["Due today", (t) => daysLeft(t.due) === 0, "is-today"],
+      ["This week", (t) => { const n = daysLeft(t.due); return n > 0 && n <= 7; }, ""], ["Later", (t) => daysLeft(t.due) > 7, ""],
+      ["No due date", (t) => !t.due, ""]];
+    return G.map(([label, f, cls]) => {
+      const list = L.filter(f);
+      return list.length ? `<h3 class="tb-gh ${cls}">${label} <span class="seo-note">${list.length}</span></h3>
+        <div class="tb-grid">${list.map((t) => boardCard(t, false)).join("")}</div>` : "";
+    }).join("");
+  }
+
+  function statusHtml() {
+    const since = addDays(day, -6);
+    const all = [...S.tasks.values()].filter((t) => (onBoard(t) && t.assignee) || (t.status === "done" && perthDay(t.doneAt) >= since));
+    return `<div class="tb-board">${[["todo", "To do", ""], ["doing", "Doing", ""], ["checking", "Checking tonight", "Website check about 9pm"],
+      ["done", "Done this week", ""]].map(([k, l, sub]) => {
+      const L = all.filter((t) => stageOf(t) === k).sort(byDue);
+      return col(`<strong>${l}</strong>`, sub || plural(L.length, "task"), L.slice(0, 40), { who: true });
+    }).join("")}</div>`;
+  }
+
+  // Review: open, overdue and finished on time, per person (last 30 days)
+  function teamHtml() {
+    const since = addDays(day, -29);
+    const rows = people().map((p) => {
+      const L = [...S.tasks.values()].filter((t) => t.assignee === p.id);
+      const done = L.filter((t) => t.status === "done" && perthDay(t.doneAt) >= since);
+      const onTime = done.filter((t) => !t.due || perthDay(t.doneAt) <= t.due).length;
+      return { p, open: L.filter(onBoard).length, late: L.filter((t) => onBoard(t) && daysLeft(t.due) < 0).length,
+        done: done.length, pct: done.length ? Math.round((onTime / done.length) * 100) : null };
+    });
+    if (!rows.length) return "";
+    return `<div class="seo-card"><h3>Who's doing what <small class="seo-note">done in the last 30 days</small></h3>
+      <table class="seo-w-mini"><thead><tr><th>Person</th><th>Open</th><th>Overdue</th><th>Done</th><th>On time</th></tr></thead><tbody>${
+      rows.map((r) => `<tr><td>${avatar(r.p.id, r.p.name)} ${esc(r.p.name)}</td><td>${r.open}</td><td>${r.late ? `<b class="tb-late">${r.late}</b>` : "0"}</td>
+        <td>${r.done}</td><td>${r.pct == null ? "—" : r.pct + "%"}</td></tr>`).join("")}</tbody></table>
+      <p class="seo-note">A task is done when tonight's website check confirms every step. On time: done on or before its due date.</p></div>`;
+  }
+
+  // The open card: who has it, when it's due, then its steps, comments and buttons
+  function drawerHtml() {
+    const t = ui.open && S.tasks.get(ui.open);
+    if (!t) return "";
+    const box = isAdm ? `<div class="tb-assign">
+        <label>Assigned to<select class="seo-input" data-ta="to"><option value="">Unassigned</option>${assignable().map((p) =>
+          `<option value="${esc(p.id)}"${p.id === t.assignee ? " selected" : ""}>${esc(p.id === me ? `${p.name} (you)` : p.name)}</option>`).join("")}</select></label>
+        <label>Due date<input class="seo-input" type="date" data-ta="due" value="${esc(t.due || "")}"></label>
+        <label>Priority<select class="seo-input" data-ta="pri">${[["high", "High"], ["normal", "Normal"], ["low", "Low"]].map(([v, l]) =>
+          `<option value="${v}"${(t.priority || "normal") === v ? " selected" : ""}>${l}</option>`).join("")}</select></label>
+        <label data-ta-whybox hidden>Why later?<input class="seo-input" data-ta="why" maxlength="200" placeholder="Waiting for Dr Teh to check the wording"></label>
+        <button class="seo-btn on" type="button" data-t-asave="${t.id}">Save</button>
+        <div class="seo-t-err" data-ta-err></div>
+        <small class="seo-note" style="flex-basis:100%">No due date chosen: it's set from the task's size (Quick 2 days, Medium 5, Bigger 10).</small></div>`
+      : `<div class="tb-assign is-ro">${t.assignee ? `${avatar(t.assignee, t.assigneeName)}<strong>${esc(t.assignee === me ? "Yours" : t.assigneeName || "Someone")}</strong>` : '<span class="seo-note">Not assigned yet.</span>'}
+          ${dueChip(t)}${t.assignedByName ? `<span class="seo-note">Assigned by ${esc(t.assignedByName)}${t.assignedAt ? ` · ${esc(when(t.assignedAt))}` : ""}</span>` : ""}
+          ${!t.assignee && S.canDo ? `<button class="seo-btn on" type="button" data-t-take="${t.id}">Take it · due ${esc(fmtDay(t.due || defaultDue(t)))}</button>` : ""}
+          ${t.assignee === me && t.due ? '<span class="seo-note" style="flex-basis:100%">Need more time? Add a comment and an Admin can move the date.</span>' : ""}</div>`;
+    const dl = (Array.isArray(t.dueLog) ? t.dueLog : []).slice().reverse();
+    return `<div class="tb-dback" data-t-close></div>
+      <aside class="tb-drawer" role="dialog" aria-label="${esc(t.title || "Task")}">
+        <div class="tb-dhead"><span class="seo-sp"></span><button class="seo-btn" type="button" data-t-close>✕ Close</button></div>
+        ${box}
+        ${dl.length ? `<details class="tb-dlog"><summary>Due date moved ${plural(dl.length, "time")}</summary><ul>${dl.map((x) =>
+          `<li>${esc(fmtDay(x.from))} → ${esc(fmtDay(x.to))}${x.reason ? `: ${esc(x.reason)}` : ""} <span class="seo-note">· ${esc(x.by || "")} · ${esc(when(x.at))}</span></li>`).join("")}</ul></details>` : ""}
+        ${taskCard(t)}
+      </aside>`;
+  }
+  let EOD_EL = null;   // the End of Day review, kept across redraws
   function draw() {
-    const counts = {
-      today: todayTasks().filter((t) => t.status !== "done").length,
-      next: [...S.tasks.values()].filter((t) => isLive(c, t) && !(S.day?.ids || []).includes(t.id)).length,
-      checking: [...S.tasks.values()].flatMap(stepsOf).filter((s) => s.status === "ticked").length,
-      done: [...S.tasks.values()].filter((t) => t.status === "done").length,
-    };
+    const dr = wrap.querySelector(".tb-drawer");
+    const keepTop = dr ? dr.scrollTop : 0;
+    const all = [...S.tasks.values()];
+    const mine = all.filter((t) => onBoard(t) && t.assignee === me);
+    const mineLate = mine.filter((t) => daysLeft(t.due) < 0).length;
     const seen = seenMap();
     const newCm = S.log.filter((l) => isNew(l, seen) && isPri(c, l.path || "")).length;
-    const tabs = [["today", "Today", counts.today], ["pages", newCm ? `★ Pages <span class="seo-t-dot">${newCm} new</span>` : "★ Pages", null],
-      ["next", "Up next", counts.next], ["checking", "Checking", counts.checking],
-      ["done", "Done", counts.done], ["review", "Review", null], ["ideas", "All ideas", null]];
+    if (!ui.view || ["today", "next", "checking"].includes(ui.view)) ui.view = isAdm || !mine.length ? "board" : "mine";
+    const num = (v, late) => (v != null ? ` <span class="seo-w-n${late ? " is-late" : ""}">${v}</span>` : "");
+    const tabs = [["board", "Board"], ["mine", "My tasks", mine.length, mineLate], ["status", "By status"],
+      ["pages", newCm ? `★ Pages <span class="seo-t-dot">${newCm} new</span>` : "★ Pages"],
+      ["done", "Done", all.filter((t) => t.status === "done").length], ["review", "Review"], ["ideas", "All ideas"]];
+    const help = {
+      board: isAdm ? "Drag a task onto someone, or open it to choose who and set the due date."
+        : "Take a task from Unassigned when you're ready for more. Tick each step as you go: tonight's website check confirms it.",
+      mine: "Your tasks, soonest first. Tick each step as you go: tonight's website check confirms it.",
+      status: "Assigned tasks, by where they're up to.",
+    }[ui.view];
     wrap.innerHTML = `
       <div class="seo-row seo-t-head">
-        <h2 style="margin:0;font-size:18px">${ui.view === "today" ? `Today · ${esc(fmtDay(day))}` : "SEO tasks"}</h2>
-        <span class="seo-note">SEO team</span><span class="seo-sp"></span>
-        ${tabs.map(([k, l, n]) => `<button class="seo-w-stab ${ui.view === k ? "is-on" : ""}" type="button" data-t-view="${k}">${l}${n != null ? ` <span class="seo-w-n">${n}</span>` : ""}</button>`).join("")}
+        <h2 style="margin:0;font-size:18px">SEO tasks</h2><span class="seo-note">${esc(fmtDay(day))}</span><span class="seo-sp"></span>
+        ${tabs.map(([k, l, v, late]) => `<button class="seo-w-stab ${ui.view === k ? "is-on" : ""}" type="button" data-t-view="${k}">${l}${num(v, late)}</button>`).join("")}
       </div>
-      <div data-t-body>${ui.view === "pages" ? pagesHtml() : ui.view === "next" ? nextHtml() : ui.view === "checking" ? checkingHtml() : ui.view === "done" ? doneHtml()
-        : ui.view === "review" ? reviewHtml() : ui.view === "ideas" ? "" : todayHtml()}</div>`;
+      ${help ? `<p class="seo-note tb-help">${esc(help)}</p>` : ""}
+      <div data-t-body>${ui.view === "board" ? boardHtml() : ui.view === "mine" ? mineHtml() : ui.view === "status" ? statusHtml()
+        : ui.view === "pages" ? pagesHtml() : ui.view === "done" ? doneHtml() : ui.view === "review" ? reviewHtml() : ""}</div>
+      ${drawerHtml()}`;
     if (ui.view === "ideas") {
       const box = wrap.querySelector("[data-t-body]");
       box.innerHTML = `<p class="seo-note">Every opportunity from the search data, including pages that aren't priority pages. Star a page to turn its ideas into tasks.</p><div></div>`;
       renderOppsInto(box.lastElementChild, c);
     }
+    const eodBox = ui.view === "review" && wrap.querySelector("[data-eod-review]");
+    if (eodBox) {
+      if (!EOD_EL) { EOD_EL = document.createElement("div"); mountSeoEodReview(EOD_EL, { day: ui.eodDay || undefined }); }
+      eodBox.replaceWith(EOD_EL);
+    }
+    const dr2 = wrap.querySelector(".tb-drawer");
+    if (dr2 && keepTop) dr2.scrollTop = keepTop;
   }
+
+  // Admins: drag a card onto someone's column (or back to Unassigned)
+  if (isAdm) {
+    wrap.addEventListener("dragstart", (e) => {
+      const cd = e.target.closest && e.target.closest("[data-t-card]");
+      if (!cd) return;
+      e.dataTransfer.setData("text/plain", cd.dataset.tCard);
+      e.dataTransfer.effectAllowed = "move";
+      cd.classList.add("is-drag");
+    });
+    wrap.addEventListener("dragend", () => wrap.querySelectorAll(".is-drag, .is-drop").forEach((x) => x.classList.remove("is-drag", "is-drop")));
+    wrap.addEventListener("dragover", (e) => {
+      const cl = e.target.closest && e.target.closest("[data-t-col]");
+      if (!cl) return;
+      e.preventDefault();
+      wrap.querySelectorAll(".tb-col.is-drop").forEach((x) => { if (x !== cl) x.classList.remove("is-drop"); });
+      cl.classList.add("is-drop");
+    });
+    wrap.addEventListener("drop", async (e) => {
+      const cl = e.target.closest && e.target.closest("[data-t-col]");
+      if (!cl) return;
+      e.preventDefault();
+      const t = S.tasks.get(e.dataTransfer.getData("text/plain"));
+      const to = cl.dataset.tCol;
+      if (!t || to === (t.assignee || "")) { draw(); return; }
+      try {
+        await assignTask(t, { to, due: to ? t.due || defaultDue(t) : "" });
+        toast(to ? `Given to ${nameOf(to)}, due ${fmtDay(t.due)}` : "Back in Unassigned");
+      } catch (e2) { toast(errMsg(e2), true); }
+      draw();
+    });
+  }
+
+  // Moving a due date later shows the "Why later?" box
+  wrap.addEventListener("input", (e) => {
+    if (!e.target.dataset || e.target.dataset.ta !== "due") return;
+    const t = S.tasks.get(ui.open);
+    const why = e.target.closest(".tb-assign")?.querySelector("[data-ta-whybox]");
+    if (why) why.hidden = !(t && t.due && e.target.value && e.target.value > t.due);
+  });
+  wrap.addEventListener("keydown", (e) => {
+    const cd = e.target.closest && e.target.closest("[data-t-card]");
+    if (cd && e.target === cd && (e.key === "Enter" || e.key === " ")) { e.preventDefault(); ui.open = cd.dataset.tCard; draw(); }
+  });
+  document.addEventListener("keydown", function tbEsc(e) {
+    if (!wrap.isConnected) { document.removeEventListener("keydown", tbEsc); return; }
+    if (e.key === "Escape" && ui.open && !document.querySelector("dialog[open]")) { ui.open = ""; draw(); }
+  });
 
   wrap.addEventListener("click", async (e) => {
     if (await applyClick(e)) return;   // titles and descriptions
     if (await contentClick(e, c, ui, draw)) { await tickApplied(); return; }   // alt text, spelling, grammar and wording
+    // The board: close the open card, or open a card (not when a button inside it was pressed)
+    if (e.target.closest("[data-t-close]")) { ui.open = ""; draw(); return; }
+    const cardEl = e.target.closest("[data-t-card]");
+    const inner = e.target.closest("button, a, input, select, textarea, summary, label");
+    if (cardEl && !(inner && cardEl.contains(inner))) { ui.open = cardEl.dataset.tCard; ui.skip = ""; ui.thread = ""; draw(); return; }
     const t0 = e.target.closest("button");
     if (!t0) {
       const ph = e.target.closest("[data-t-page]");
@@ -1091,7 +1415,43 @@ export async function renderTasks(body, c) {
     }
     if (t0.dataset.open !== undefined) return;   // seo.js opens the page panel
     const d = t0.dataset;
-
+    if (d.tMore !== undefined) { ui.unN = (ui.unN || 12) + 12; draw(); return; }
+    if (d.tTake) {
+      const t = S.tasks.get(d.tTake);
+      if (!t || !S.canDo) return;
+      if (t.assignee) { toast(`${t.assigneeName || "Someone"} already has this one.`, true); return; }
+      t0.disabled = true;
+      try {
+        await assignTask(t, { to: me, due: t.due || defaultDue(t) }, "pickup");
+        toast(`It's yours. Due ${fmtDay(t.due)}.`);
+        draw();
+      } catch (e2) {
+        t0.disabled = false;
+        toast(/permission/i.test(e2?.message || "") ? "Someone else has just taken it. Press Refresh." : errMsg(e2), true);
+      }
+      return;
+    }
+    if (d.tAsave) {
+      const t = S.tasks.get(d.tAsave);
+      const box = t0.closest(".tb-assign");
+      if (!t || !box || !isAdm) return;
+      const v = (k) => (box.querySelector(`[data-ta="${k}"]`) || {}).value || "";
+      const to = v("to"), pick = v("due"), why = v("why").trim();
+      const err = box.querySelector("[data-ta-err]");
+      if (pick && !/^\d{4}-\d{2}-\d{2}$/.test(pick)) { err.textContent = "Choose a date."; return; }
+      if (t.due && pick && pick > t.due && why.length < 3) {
+        box.querySelector("[data-ta-whybox]").hidden = false;
+        err.textContent = "Moving the date later needs a short reason.";
+        return;
+      }
+      t0.disabled = true;
+      try {
+        const done = await assignTask(t, { to, due: to ? pick || defaultDue(t) : "", priority: v("pri") || "normal", reason: why });
+        toast(done ? "Saved" : "Nothing changed");
+        draw();
+      } catch (e2) { t0.disabled = false; err.textContent = errMsg(e2); }
+      return;
+    }
     if (d.tCmts) { ui.view = "pages"; ui.page = ""; ui.thread = ""; openPage(d.tCmts); return; }
     if (d.tAllacts !== undefined) { ui.allActs = !ui.allActs; draw(); return; }
     if (d.tThread) {
@@ -1285,7 +1645,8 @@ export async function renderTasks(body, c) {
   gbpAutoDone().then((n) => {
     if (n && wrap.isConnected) { toast(`${plural(n, "step")} found on the Google Business Profile ✓`); draw(); }
   });
-  
+
+  setMine([...S.tasks.values()]);   // the Work menu badge
   draw();
 }
 

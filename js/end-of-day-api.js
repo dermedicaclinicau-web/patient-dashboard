@@ -18,6 +18,7 @@ export const MOODS = [[1, "😞", "Rough"], [2, "🙁", "Not great"], [3, "😐"
 export const DEFAULT_EOD = {
   who: "all",
   kitCheck: true,
+  seoCheck: true,
   prompt: true,
   remindBefore: 15,
   finishTime: "17:30",
@@ -69,6 +70,7 @@ export function cleanEodSettings(s = {}) {
   return {
     who: "all",   // End of day is always for everyone
     kitCheck: s.kitCheck !== false,
+    seoCheck: s.seoCheck !== false,
     prompt: s.prompt !== false,
     remindBefore: [0, 5, 10, 15, 30, 45, 60].includes(Number(s.remindBefore)) ? Number(s.remindBefore) : 15,
     finishTime: /^([01]\d|2[0-3]):[0-5]\d$/.test(s.finishTime || "") ? s.finishTime : "17:30",

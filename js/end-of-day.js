@@ -260,13 +260,18 @@ export async function openEndOfDay({ prompted = false } = {}) {
   });
   dlg.showModal();
 
-  let cfg, day, kit = [];
+  let cfg, day, kit = [], seo = null;
   try {
     [cfg, day] = await Promise.all([getEndOfDaySettings(), getMyKitDay()]);
     cfg = { ...cfg, questions: questionsFor(cfg, staff) };   // their role's (or their own) question set
     setLabel(!!(day && day.end), day && day.end ? day.end.at : null); // also resets the label after midnight
     if (day && day.end) { if (dlg.open) summary(dlg, day); return; }
+    const seoP = cfg.seoCheck !== false && can("seo.work")
+      ? callApi({ action: "seoEod", op: "mine", for: "eod" }).catch((err) => { console.warn("SEO tasks not loaded:", err); return null; })
+      : Promise.resolve(null);
     if (cfg.kitCheck && staff.injector === true) kit = await kitForEnd(day);
+    seo = await seoP;
+    if (seo && !seo.team) seo = null;
   } catch (err) {
     console.error("End of day failed to load:", err);
     if (dlg.open) dlg.innerHTML = `<div class="lh-form"><div class="lh-dialog-head"><h3>End of day</h3></div>
@@ -275,7 +280,7 @@ export async function openEndOfDay({ prompted = false } = {}) {
     dlg.querySelector('[data-act="close"]')?.addEventListener("click", () => dlg.close());
     return;
   }
-  if (dlg.open) renderForm(dlg, staff, cfg, day, kit, lead);
+  if (dlg.open) renderForm(dlg, staff, cfg, day, kit, lead, seo);
 }
 
 // One row: batch and expiry (filled in, editable), and the counts (always empty)
@@ -299,6 +304,43 @@ function kitHtml(kit) {
 
 // "Challenging or need help": each task from the Task list question above it
 const TFLAGS = [["ok", "Fine"], ["hard", "Challenging"], ["help", "Need help"]];
+// SEO tasks: what happened to each one (compared with the Tasks board by Apps Script)
+const SEO_SAID = { done: "Done", some: "Worked on it", not: "Didn't get to it" };
+const SEO_TONE = { done: "ok", some: "hard", not: "help" };   // reuses the task-flag colours
+function seoHtml(seo) {
+  if (!seo) return "";
+  const list = seo.tasks || [];
+  return `<section class="eod-sec eod-seo"><h4>Your SEO tasks</h4>
+    <p class="muted">${list.length ? "What happened to each one today?" : "No SEO tasks were due today."}</p>
+    ${list.map((t, i) => `<div class="eod-seo-row" data-seo-i="${i}">
+      <div class="eod-seo-t"><b>${esc(t.title)}</b><small class="muted">${esc(t.when || "")}</small></div>
+      <div class="eod-tf-opts" role="radiogroup" aria-label="${esc(t.title)}">${Object.keys(SEO_SAID).map((v) =>
+        `<label class="eod-tf-opt is-${SEO_TONE[v]}"><input type="radio" name="seo-${i}" value="${v}" /><span>${SEO_SAID[v]}</span></label>`).join("")}</div>
+      <input class="fe-input eod-seo-note" data-seo-note="${i}" maxlength="300" placeholder="Note (optional)" />
+    </div>`).join("")}
+    <label class="lh-field"><span class="lh-label">Anything else you did on SEO today?</span>
+      <textarea class="fe-input" data-seo-extra rows="2" maxlength="1000"></textarea></label>
+  </section>`;
+}
+function readSeo(form, seo) {
+  if (!seo) return null;
+  const claims = [];
+  let missing = null;
+  (seo.tasks || []).forEach((t, i) => {
+    const c = form.querySelector(`input[name="seo-${i}"]:checked`);
+    if (!c) { missing = missing || form.querySelector(`[data-seo-i="${i}"]`); return; }
+    claims.push({ id: t.id, title: t.title, said: c.value,
+      note: (form.querySelector(`[data-seo-note="${i}"]`)?.value || "").trim().slice(0, 300) });
+  });
+  return { claims, missing, extra: (form.querySelector("[data-seo-extra]")?.value || "").trim().slice(0, 1000) };
+}
+const seoText = (r) => [...r.claims.map((c) => `${c.title}: ${SEO_SAID[c.said]}${c.note ? ` (${c.note})` : ""}`),
+  r.extra ? `Also: ${r.extra}` : ""].filter(Boolean).join("\n").slice(0, 2000);
+async function sendSeo(r) {
+  const p = callApi({ action: "seoEod", op: "submit", claims: r.claims, note: r.extra })
+    .catch((err) => console.warn("SEO end of day not sent:", err));
+  await Promise.race([p, new Promise((res) => setTimeout(res, 8000))]);   // never holds up logging out for long
+}
 const taskLines = (s) => [...new Set(String(s || "").split("\n").map((x) => x.trim()).filter(Boolean))].slice(0, 20);
 function readFlags(box) {
   const m = new Map();
@@ -369,15 +411,16 @@ function readAnswer(form, q, i) {
   return v;
 }
 
-function renderForm(dlg, staff, cfg, day, kit, lead = "") {
+function renderForm(dlg, staff, cfg, day, kit, lead = "", seo = null) {
   const editLink = can("eod.manage") ? '<a class="eod-edit" href="#/settings/eod">Edit these questions</a>' : "";
   dlg.innerHTML = `<form class="lh-form eod-form" novalidate>
     <div class="lh-dialog-head"><h3>End of day</h3><p>${esc(lead || `${todayText()} · Thanks for today, ${firstName(staff.name)}.`)}</p></div>
     ${staff.injector === true && day && day.start ? `<p class="eod-fix">Wrong count this morning?
       <button type="button" class="rc-link" data-act="sod-edit">Edit start of day</button></p>` : ""}
     ${kitHtml(kit)}
+    ${seoHtml(seo)}
     ${cfg.questions.length ? `<section class="eod-sec">${kit.length ? "<h4>Your day</h4>" : ""}${cfg.questions.map(questionHtml).join("")}</section>` : ""}
-    ${!kit.length && !cfg.questions.length ? '<p class="muted">Nothing to fill in. Just finish your day.</p>' : ""}
+    ${!kit.length && !cfg.questions.length && !seo ? '<p class="muted">Nothing to fill in. Just finish your day.</p>' : ""}
     <p class="lh-error" role="alert" hidden></p>
     <div class="lh-actions">
       ${editLink}
@@ -431,7 +474,12 @@ function renderForm(dlg, staff, cfg, day, kit, lead = "") {
       }
       answers.push({ id: q.id, label: q.label, type: q.type, value: v, text: answerText(q, v) });
     }
-
+    const seoR = readSeo(form, seo);
+    if (seoR && seoR.missing) { showErr("Say what happened to each SEO task.", seoR.missing.querySelector("input")); return; }
+    if (seoR) {
+      const t = seoText(seoR);
+      if (t) answers.push({ id: "q_seo", label: "SEO tasks", type: "long", value: t, text: t });
+    }
     const btns = form.querySelectorAll('button[type="submit"]');
     btns.forEach((b) => { b.disabled = true; });
     if (e.submitter) e.submitter.textContent = "Saving…";
@@ -439,6 +487,7 @@ function renderForm(dlg, staff, cfg, day, kit, lead = "") {
       const r = await saveKitDayEnd({ items, answers }, staff);
       setLabel(true, new Date());
       window.dispatchEvent(new Event("kitday:changed"));
+      if (seoR) await sendSeo(seoR);
       done(dlg, r, andLogout, day);
     } catch (ex) {
       console.error("End of day save failed:", ex);

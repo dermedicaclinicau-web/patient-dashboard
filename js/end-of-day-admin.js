@@ -201,6 +201,12 @@ export function mountEndOfDaySettings(container, { staff = null } = {}) {
           <small class="muted">Each person's finish time comes from their work schedule in Staff. The clinic finish time is for anyone
             without one. If a clinician's last appointment runs late, they're reminded before it ends instead.</small>
         </section>
+        <section class="tb-card eod-set">
+          <h4>SEO tasks</h4>
+          <label class="fe-check"><input type="checkbox" data-s="seoCheck"${c.seoCheck ? " checked" : ""} />
+            SEO team say what happened to each task that was due</label>
+          <small class="muted">Admins get an email comparing it with the Tasks board, and can review any day in SEO → Tasks.</small>
+        </section>
       </div>
 
       <section class="tb-card eod-qcard">
@@ -282,6 +288,7 @@ export function mountEndOfDaySettings(container, { staff = null } = {}) {
     const c = st.cfg;
     if (!c) return;
     if (el.dataset.s === "kitCheck") { c.kitCheck = el.checked; markDirty(); return; }
+    if (el.dataset.s === "seoCheck") { c.seoCheck = el.checked; markDirty(); return; }
     if (el.dataset.s === "prompt") { c.prompt = el.checked; markDirty(); return; }
     if (el.dataset.s === "remindBefore") { c.remindBefore = Number(el.value); markDirty(); return; }
     if (el.dataset.s === "finishTime") { c.finishTime = el.value; markDirty(); return; }

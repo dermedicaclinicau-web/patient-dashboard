@@ -1,4 +1,4 @@
-import { fetchDayAppointments } from "./appointments.js";
+import { fetchDayAppointments, callApi } from "./appointments.js";
 import { escapeHtml, getInitials, toDateKey, showToast } from "./utils.js";
 import { listProducts, isKitProduct, getMyKitDay, saveKitDayStart, saveDayStart, plural, unitPlural,
   getServiceLinks, serviceKey, listOpenContainers, listAllLots, listRequests, lowAt, batchText, locLabel,
@@ -691,6 +691,7 @@ const CARD_ICO = {
   links: svg('<path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/>'),
   message: svg('<path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/>'),
   followups: svg('<rect x="3" y="4" width="18" height="18" rx="2"/><line x1="16" y1="2" x2="16" y2="6"/><line x1="8" y1="2" x2="8" y2="6"/><line x1="3" y1="10" x2="21" y2="10"/><line x1="12" y1="14" x2="12" y2="19"/><line x1="9.5" y1="16.5" x2="14.5" y2="16.5"/>'),
+  seo: svg('<polyline points="22 7 13.5 15.5 8.5 10.5 2 17"/><polyline points="16 7 22 7 22 13"/>'),
 };
 const sodNone = (t) => `<p class="sod-c-none">${esc(t)}</p>`;
 const sodRow = (inner, href = "") => (href ? `<a class="sod-row" href="${href}">${inner}</a>` : `<div class="sod-row">${inner}</div>`);
@@ -764,7 +765,21 @@ function notesBody({ notes }) {
     ? `${notes.recent} consultation note${sodS(notes.recent)} from the last week` : "None from the last week"}${
     notes.older ? `<small>and ${notes.older} older</small>` : ""}</span>`, "#/home")}</div>`;
 }
-
+// SEO team: their tasks that are overdue, due today, or due in the next 3 days
+const SEO_TASKS_HASH = "#/seo/tasks";
+function seoBody(c, { seo, key }) {
+  const list = (seo && seo.tasks) || [];
+  if (!list.length) return "";
+  const max = Number(c.cfg && c.cfg.max) || 6;
+  const late = list.filter((t) => t.due < key).length;
+  const today = list.filter((t) => t.due === key).length;
+  const soon = list.length - late - today + Number(seo.more || 0);
+  const rows = list.slice(0, max).map((t) => sodRow(
+    `<span>${esc(t.title)}<small>${esc([t.when, t.group].filter(Boolean).join(" · "))}</small></span>${
+      t.due < key ? '<em class="is-bad">Overdue</em>' : t.due === key ? '<em class="is-warn">Today</em>' : ""}`, SEO_TASKS_HASH));
+  const head = [late ? `${late} overdue` : "", today ? `${today} due today` : "", soon > 0 ? `${soon} coming up` : ""].filter(Boolean).join(" · ");
+  return `<p class="sod-c-h">${esc(head)}</p><div class="sod-rows">${rows.join("")}</div>${sodMore(list.length - max, SEO_TASKS_HASH, "the Tasks board")}`;
+}
 function linksBody(c) {
   const list = c.cfg.links || [];
   if (!list.length) return "";
@@ -874,12 +889,13 @@ async function renderLayout(dlg, staff, { preview = false, recap = false } = {})
   const inv = cards.find((c) => c.type === "inventory");
   const tasksCard = cards.find((c) => c.type === "tasks");
   const key = toDateKey();
-  const [apR, tkR, ntR] = await Promise.allSettled([
+  const [apR, tkR, ntR, seR] = await Promise.allSettled([
     has("clinic") || has("appts") || (inv && inv.cfg.show.includes("today")) ? fetchDayAppointments(key) : Promise.resolve(null),
-    myOpenTasks(staff),   // the Tasks card, and follow-ups from billing sheets (shown even without a Tasks card)
+    myOpenTasks(staff),
     has("notes") ? myDraftNotes(staff) : Promise.resolve(null),
+    can("seo.work") ? callApi({ action: "seoEod", op: "mine", for: "sod" }) : Promise.resolve(null),
   ]);
-  [apR, tkR, ntR].forEach((r) => { if (r.status === "rejected") console.warn("Start of Day card failed:", r.reason); });
+  [apR, tkR, ntR, seR].forEach((r) => { if (r.status === "rejected") console.warn("Start of Day card failed:", r.reason); });
   const val = (r) => (r.status === "fulfilled" ? r.value : null);
   const appts = val(apR) ? val(apR).appointments || [] : null;
   const openTasks = val(tkR);
@@ -888,6 +904,10 @@ async function renderLayout(dlg, staff, { preview = false, recap = false } = {})
   // No Tasks card in their layout: the follow-ups get a card of their own (only when there are some)
   if (fus.length && !tasksCard) {
     cards = [{ id: "c_fu_day", type: "followups", title: "Follow-ups from billing sheets", col: 1, full: true, cfg: {} }, ...cards];
+  }
+    const seo = val(seR);
+  if (seo && seo.tasks && seo.tasks.length && !cards.some((c) => c.type === "seo")) {
+    cards = [{ id: "c_seo_day", type: "seo", title: "My SEO tasks", col: 1, full: true, cfg: { max: 6 } }, ...cards];
   }
   const invHtml = inv ? await inventoryBody(inv.cfg, appts) : "";
   // Announcements: still to confirm always show, then the newest up to the card's limit
@@ -922,6 +942,7 @@ async function renderLayout(dlg, staff, { preview = false, recap = false } = {})
       case "message": return messageBody(c);
       case "announcements": return annHtml;
       case "followups": return followUpsHtml(ctx, 6, true);
+      case "seo": return seoBody(c, ctx);
       default: return "";
     }
   };

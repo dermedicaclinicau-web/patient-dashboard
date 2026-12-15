@@ -12,6 +12,8 @@ export async function listStaffDetails({ force = false } = {}) {
     id: String(s.id || ""), name: String(s.name || ""), role: String(s.role || ""),
     providerNo: String(s.providerNo || ""), prescriberNo: String(s.prescriberNo || ""),
     ahpraNo: String(s.ahpraNo || ""), quals: String(s.quals || ""),
+    // On the SEO task board: the SEO role, or given SEO work access (s.seo, sent by Apps Script)
+    seo: s.seo === true || /^seo$/i.test(String(s.role || "")),
   }));
   cachedAt = Date.now();
   return cache;

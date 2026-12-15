@@ -1802,9 +1802,9 @@ match /inv_count_drafts/{id} {
     // Search data, Site health, audience and the WordPress page list are written by Apps Script only
     // (the service account bypasses these rules). Staff with the SEO menu read them.
 
-    // The SEO team: anyone with the SEO role, and Admins
+    // The SEO team: the SEO role, anyone given SEO work access, and Admins
     function seoTeam() {
-      return isAdmin() || (isStaff() && request.auth.token.staffRole.lower() == 'seo');
+      return isAdmin() || (isStaff() && (request.auth.token.staffRole.lower() == 'seo' || can('seo.work')));
     }
 
     match /seo_state/{id}    { allow read: if can('menu.seo'); allow write: if false; }
@@ -1873,8 +1873,20 @@ match /inv_count_drafts/{id} {
       allow delete: if false;
     }
 
-    // Tasks: one job on one priority page, with its steps. Only the nightly website check finishes a task.
+    // Tasks: one job on one page, with its steps. Only the nightly website check finishes a task.
+    // Admins assign tasks, set due dates and priority. Anyone in the SEO team can take an unassigned task for themselves.
     match /seo_tasks/{id} {
+      function okAssign(d) {
+        return d.get('assignee', '') is string && d.get('assignee', '').size() <= 128
+          && d.get('assigneeName', '') is string && d.get('assigneeName', '').size() <= 120
+          && d.get('due', '') is string
+          && (d.get('due', '') == '' || d.get('due', '').matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$'))
+          && d.get('priority', 'normal') in ['low', 'normal', 'high']
+          && d.get('dueLog', []) is list && d.get('dueLog', []).size() <= 30;
+      }
+      function assignKeys() {
+        return ['assignee', 'assigneeName', 'due', 'priority', 'dueLog', 'assignedBy', 'assignedByName', 'assignedAt', 'updatedAt'];
+      }
       allow read: if can('menu.seo');
       allow create: if seoTeam() && id.matches('t_[a-z0-9]+')
         && request.resource.data.status == 'open'
@@ -1898,6 +1910,19 @@ match /inv_count_drafts/{id} {
             && request.resource.data.dismissNote is string
             && request.resource.data.dismissNote.size() >= 3 && request.resource.data.dismissNote.size() <= 300
             && request.resource.data.dismissBy == request.auth.uid)
+          // Admins: who it's for, the due date and the priority
+          || (isAdmin()
+            && request.resource.data.status == resource.data.status
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(assignKeys())
+            && okAssign(request.resource.data))
+          // Anyone in the team: take an unassigned task for themselves (only while nobody has it)
+          || (resource.data.get('assignee', '') == ''
+            && request.resource.data.assignee == request.auth.uid
+            && request.resource.data.assignedBy == request.auth.uid
+            && request.resource.data.status == resource.data.status
+            && request.resource.data.get('priority', 'normal') == resource.data.get('priority', 'normal')
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(assignKeys())
+            && okAssign(request.resource.data))
         );
       allow delete: if false;
     }
@@ -1929,7 +1954,8 @@ match /inv_count_drafts/{id} {
       allow read: if can('menu.seo');
       allow create: if seoTeam()
         && request.resource.data.keys().hasOnly(['taskId','path','taskTitle','stepId','text','note','action','by','byName','role','day','at'])
-        && request.resource.data.action in ['tick', 'done', 'untick', 'skip', 'unskip', 'add', 'plan', 'dismiss', 'comment', 'priority']
+        && request.resource.data.action in ['tick', 'done', 'untick', 'skip', 'unskip', 'add', 'plan', 'dismiss', 'comment', 'priority',
+                                            'assign', 'unassign', 'pickup', 'due']
         && request.resource.data.by == request.auth.uid
         && request.resource.data.at == request.time
         && request.resource.data.text is string && request.resource.data.text.size() <= 1000

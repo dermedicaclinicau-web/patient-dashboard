@@ -5,7 +5,7 @@
 import { db } from "./firebase-config.js";
 import { doc, getDoc, collection, query, where, getDocs } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
 import { loadWork, renderWorkTab, pagePanelExtras, logMarks, makeCan, titleOf } from "./seo-work.js";
-import { renderTasks } from "./seo-tasks.js";
+import { renderTasks, myTaskCounts, peekMyTasks } from "./seo-tasks.js";
 import { renderClusters } from "./seo-clusters.js";
 import { renderAdvisor } from "./seo-advisor.js";
 import { drillHtml, loadWindows } from "./seo-drill.js";
@@ -614,7 +614,9 @@ export async function mountSeo(el, opts = {}) {
     .filter((t) => t.id !== "social" || socialOk)
     .filter((t) => !t.admin || isAdmin);
   let work = null;
-  const [param0, ...paramRest] = String(param || "").split("/");
+  const [rawTab, ...paramRest] = String(param || "").split("/");
+  const param0 = rawTab === "tasks" ? "opps" : rawTab;            // #/seo/tasks (Start of Day, emails) is the Tasks tab
+  let tasksParam = param0 === "opps" ? paramRest.slice(0, 2) : []; // #/seo/tasks/review/2026-12-15
   let tab = tabs.some((t) => t.id === param0) ? param0 : seoAll ? "overview" : "social";
   let siteParam = tab === "website" ? paramRest.join("/") : "";   // which page the Website tab opens
   let writeParam = tab === "write" ? paramRest.join("/") : "";    // "new": a draft from the Advisor
@@ -738,7 +740,10 @@ export async function mountSeo(el, opts = {}) {
     const today = new Intl.DateTimeFormat("en-CA", { timeZone: "Australia/Perth" }).format(new Date());
     const worse = (work?.tracks || []).filter((T) => T.status === "final" && T.verdict === "worse" && daysBetween(T.date, today) <= 75).length;
     const reviews = gbpReplyCount(isAdmin);
+    const mt = peekMyTasks();
+    const due = mt ? mt.overdue + mt.today : 0;
     return {
+      opps: due ? { n: due, tip: [mt.overdue ? `${mt.overdue} of your tasks overdue` : "", mt.today ? `${mt.today} due today` : ""].filter(Boolean).join(", ") } : null,
       results: worse ? { n: worse, tip: `${worse} change${worse === 1 ? "" : "s"} made things worse in the last 10 weeks` } : null,
       gbp: reviews ? { n: reviews, tip: `${reviews} review${reviews === 1 ? "" : "s"} without a reply` } : null,
     };
@@ -827,6 +832,7 @@ export async function mountSeo(el, opts = {}) {
       if (force) { W = null; wForce = true; clearAds(); clearLeads(); clearGbp(); clearTasks(); }
       renderMeta();
       render();
+      myTaskCounts().catch(() => { /* the badge just doesn't show */ });
       // The Ads numbers load in the background, then the Overview and Keywords show them
       if (!peekAds()) {
         loadAds().then(() => { if (root.isConnected && (tab === "overview" || tab === "keywords")) render(); })
@@ -884,7 +890,14 @@ export async function mountSeo(el, opts = {}) {
     if (tab === "gbp") { renderGbp(body, ctx()); return; }
     if (tab === "website") { const sp = siteParam; siteParam = ""; mountSeoSite(body, { param: sp }); return; }
     if (tab === "write") { const wp = writeParam; writeParam = ""; mountNewContent(body, { param: wp }); return; }
-    if (tab === "opps") { renderTasks(body, ctx()); return; }
+    if (tab === "opps") {
+      if (tasksParam.length && work) {
+        work.tui = { ...(work.tui || { view: "", skip: "", expand: "" }), view: tasksParam[0] || "", eodDay: tasksParam[1] || "" };
+        tasksParam = [];
+      }
+      renderTasks(body, ctx());
+      return;
+    }
     if (tab === "results") { renderResults(body, ctx()); return; }
     if (tab === "reports") { renderTeamReport(body, ctx()); return; }
     if (tab === "pages" && ui.pview === "clusters") { renderClusters(body, ctx()); return; }
