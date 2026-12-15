@@ -1611,7 +1611,11 @@ function watchRegen(id, startedAt = Date.now()) {
     if (!current || current.id !== id || !current.regenWait) { stopRegenWatch(); return; }
     if (!snap.exists()) return;
     const d = snap.data();
-    if (d["Regen State"] === "running") return;
+    if (d["Regen State"] === "running") {   // still going: show which step it's on
+      const step = String(d["Regen Step"] || "write");
+      if (current.regenWait.step !== step) { current.regenWait.step = step; drawRegenBanner(); }
+      return;
+    }
     if (String(d["Last Regenerated"] || "") !== was.regen) { finishRegen(id, null); return; }
     if (d["Regen State"] === "failed" && String(d["Regen Ended"] || "") !== was.ended) {
       const code = String(d["Regen Code"] || "");
@@ -1640,27 +1644,67 @@ async function finishRegen(id, error) {
   notifySaved(id);   // the patient's page updates its Summary badge
 }
 
-// The strip at the top: rewriting, or why the last Regenerate didn't work. Nothing else on the page is redrawn.
+// The strip at the top: rewriting (with the time and step), or why the last Regenerate didn't work.
+// Nothing else on the page is redrawn.
+let regenTick = 0;
 function drawRegenBanner() {
   if (!panel || !current || !current.data) return;
+  const waiting = !!current.regenWait;
   const box = panel.querySelector('[data-role="regen"]');
   if (box) box.innerHTML = regenBannerHtml();
   const none = panel.querySelector('[data-role="nonotes"]');
-  if (none) none.hidden = !!(current.regenWait || current.regenError);
-  panel.querySelectorAll('[data-sp="regenerate"]').forEach((b) => { b.disabled = !!current.regenWait; });
+  if (none) none.hidden = !!(waiting || current.regenError);
+  const grid = panel.querySelector(".sp-grid");
+  if (grid) grid.classList.toggle("is-regen", waiting);   // faded: these are about to be replaced
+  panel.querySelectorAll('[data-sp="regenerate"]').forEach((b) => { b.disabled = waiting; });
+  const fb = panel.querySelector('.sp-foot [data-sp="regenerate"]');
+  if (fb) fb.innerHTML = waiting ? `${ICONS.regen}Regenerating… ${regenClock(current.regenWait.at)}` : `${ICONS.regen}Regenerate`;
+  clearInterval(regenTick);
+  if (waiting) regenTick = setInterval(tickRegen, 1000);
   updateTab();
   if (mode === "page" && !document.body.classList.contains("is-consult")) {
     const reviewed = /^reviewed$/i.test(String(current.data.Status || ""));
-    setStateTab(current.regenWait ? "writing" : reviewed ? "notesReviewed" : "notesDraft",
+    setStateTab(waiting ? "writing" : reviewed ? "notesReviewed" : "notesDraft",
       { patient: current.data["Patient Name"] || "Patient" });
   }
 }
 
+// Every second while it runs: the time on the strip and the button (stops by itself when it's done or closed)
+function tickRegen() {
+  if (!panel || !panel.isConnected || !current || !current.regenWait) { clearInterval(regenTick); return; }
+  const at = current.regenWait.at;
+  const t = panel.querySelector('[data-role="regen-time"]');
+  if (t) t.textContent = regenClock(at);
+  const n = panel.querySelector('[data-role="regen-note"]');
+  if (n) n.textContent = regenNote(at);
+  const fb = panel.querySelector('.sp-foot [data-sp="regenerate"]');
+  if (fb) fb.innerHTML = `${ICONS.regen}Regenerating… ${regenClock(at)}`;
+}
+
+// 0:42
+function regenClock(at) {
+  const s = Math.max(0, Math.round((Date.now() - (at || Date.now())) / 1000));
+  return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
+}
+function regenNote(at) {
+  return Date.now() - (at || Date.now()) < 120000
+    ? "Usually 30 seconds to 2 minutes. Keep working, minimise this or close the tab: the new notes are saved by themselves."
+    : "Taking longer than usual. It can run for up to 6 minutes. You can leave this and come back: the notes are saved by themselves.";
+}
+
 function regenBannerHtml() {
-  if (current.regenWait) {
+  const w = current.regenWait;
+  if (w) {
+    const now = w.step === "save" ? 2 : 1;   // reading the transcript is done as soon as it starts
+    const steps = ["Reading the transcript",
+      w.step === "claude" ? "Writing the notes (Gemini didn't finish, so Claude is writing them)" : "Writing the notes", "Saving them"];
     return `<div class="sp-banner info sp-regen-wait" role="status"><span class="sp-regen-spin" aria-hidden="true"></span>
-      <span><strong>Rewriting the notes…</strong> Usually about a minute. Keep working, minimise this or close the tab:
-        the new notes are saved by themselves and appear here when they're ready. Edits made here before then are replaced.</span></div>`;
+      <div class="sp-regen-main">
+        <p><strong>Regenerating the notes…</strong><span class="sp-regen-time" data-role="regen-time">${regenClock(w.at)}</span></p>
+        <ol class="sp-regen-steps">${steps.map((t, i) =>
+          `<li class="${i < now ? "is-done" : i === now ? "is-now" : ""}">${i < now ? "✓ " : ""}${escapeHtml(t)}</li>`).join("")}</ol>
+        <p class="sp-regen-note" data-role="regen-note">${escapeHtml(regenNote(w.at))}</p>
+      </div></div>`;
   }
   const e = current.regenError;
   if (!e) return "";
@@ -1668,7 +1712,6 @@ function regenBannerHtml() {
     ${escapeHtml(e.msg)}${e.code || e.detail ? ` <small class="muted">${escapeHtml([e.code, e.detail].filter(Boolean).join(" · "))}</small>` : ""}
     <button type="button" class="sp-link" data-sp="regenerate">Try again</button></div>`;
 }
-
 async function undoRegenerate() {
   if (!current || !current.data) return;
   const prev = current.data["Previous Gemini SOAP"];

@@ -18608,3 +18608,19 @@ dialog.lh-dialog.cmv-dlg { width: min(500px, calc(100vw - 2rem)); }
   border-right-color: transparent; border-radius: 50%; animation: sp-regen-spin .8s linear infinite; }
 @keyframes sp-regen-spin { to { transform: rotate(360deg); } }
 @media (prefers-reduced-motion: reduce) { .sp-regen-spin { animation-duration: 2.4s; } }
+
+/* Notes: Regenerating, with the time and the step */
+.sp-regen-main { flex: 1; min-width: 0; }
+.sp-regen-main p { margin: 0; }
+.sp-regen-time { margin-left: 8px; font-weight: 700; font-variant-numeric: tabular-nums; opacity: .75; }
+.sp-regen-steps { display: flex; flex-wrap: wrap; gap: 4px 18px; margin: 8px 0 6px; padding: 0; list-style: none; font-size: 13px; }
+.sp-regen-steps li { color: #64748b; }
+.sp-regen-steps li.is-done { color: #0f766e; }
+.sp-regen-steps li.is-now { color: inherit; font-weight: 700; }
+.sp-regen-steps li.is-now::after { content: "…"; }
+.sp-regen-note { font-size: 13px; opacity: .85; }
+/* The sections underneath fade while they're being rewritten (they can't be edited until it's done) */
+.sp-grid.is-regen { opacity: .5; pointer-events: none; transition: opacity .2s; }
+.sp-grid.is-regen .sp-card > header { animation: sp-regen-pulse 1.6s ease-in-out infinite; }
+@keyframes sp-regen-pulse { 50% { opacity: .45; } }
+@media (prefers-reduced-motion: reduce) { .sp-grid.is-regen .sp-card > header { animation: none; } }
