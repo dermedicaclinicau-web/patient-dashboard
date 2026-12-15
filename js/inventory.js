@@ -445,10 +445,14 @@ export function mountInventory(container, { param = "", staff = null } = {}) {
   const canKit = isInjector();
   const canJt = can("inventory.jt");
   const showKits = canKit || canJt || canManage;
-  const showInv = canMove || can("menu.reports") || (can("inventory.count") && canSee);
+  // Investigations and Billing check: the ordering team, or people who can see stock and count or review it
+  const showInv = canMove || (can("inventory.view") && (can("menu.reports") || can("inventory.count")));
   const TAB_OK = {
-    stock: canSee, kits: showKits, investigations: showInv, billing: showInv, requests: canRequest || canMove, receive: canReceive,
-    orders: canMove, dockets: canSee || canReceive, products: canSee, places: canSee,
+    stock: canSee, kits: showKits, investigations: showInv, billing: showInv,
+    // Requests and Dockets: the ordering team, or people who can see stock.
+    // Someone who only receives gets Pending delivery, which shows the scanned dockets beside each order.
+    requests: canMove || (canRequest && canSee), receive: canReceive,
+    orders: canMove, dockets: canSee, products: canSee, places: canSee,
     topups: canMove || (canPlaceMove && canSee), roomuse: canSee, services: canManage, suppliers: canSee,
     activity: canSee, notifications: canManage,
   };
