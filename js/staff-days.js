@@ -1,12 +1,14 @@
 // My dashboard → Start & end of day (Admins only).
 // The card: today, or the last day people worked, with whoever needs a look first.
 // The window: one person's whole day (mood, SEO tasks, answers, kit), next / previous,
-// and Mark as reviewed with a note back to them. The full report is at #/home/days.
+// and Mark as reviewed with a note back to them (also marks their SEO day reviewed).
+// The full report is at #/home/days.
 import { listKitDays } from "./inventory-api.js";
 import { MOODS } from "./end-of-day-api.js";
 import { isAdmin } from "./perms.js";
 import { mountDayReport } from "./reports.js";
 import { showToast } from "./utils.js";
+import { callApi } from "./appointments.js";
 import { listReviewsOn, saveReview, removeReview } from "./eod-reviews.js";
 
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -31,7 +33,8 @@ const initials = (n) => String(n || "?").trim().split(/\s+/).map((w) => w[0]).sl
 const hue = (s) => [...String(s || "")].reduce((a, c) => (a * 31 + c.charCodeAt(0)) % 360, 7);
 const avatar = (n) => `<span class="tk-av" style="--h:${hue(n)}">${esc(initials(n))}</span>`;
 const dayOf = (d) => d.dateKey || keyOf(toDate((d.start && d.start.at) || (d.end && d.end.at)));
-const uidOf = (d) => String(d.staffUid || d.uid || "");
+// Kit day records are saved as <uid>__<day>: the ID gives the staff ID if the field isn't there
+const uidOf = (d) => String(d.staffUid || d.uid || String(d.id || "").split("__")[0] || "");
 const answersOf = (e) => (e && Array.isArray(e.answers) ? e.answers : []);
 const seoAnswer = (e) => answersOf(e).find((a) => a.id === "q_seo" && String(a.text || "").trim()) || null;
 const SEO_REVIEW = (key) => `#/seo/tasks/review/${encodeURIComponent(key)}`;   // the same page as the Admin email's link
@@ -86,7 +89,22 @@ function loadDays() {
   return p;
 }
 
-function rowOf(d, reviews) {
+// The SEO comparison for a day (Apps Script, Admins): per person, how many lines to check. Loaded after the card shows.
+const seoCache = new Map();   // day → { at, p }
+function loadSeo(key) {
+  const c = seoCache.get(key);
+  if (c && Date.now() - c.at < 60000) return c.p;
+  const p = callApi({ action: "seoEod", op: "day", day: key })
+    .then((r) => new Map((r.people || []).map((x) => {
+      const n = (x.report && x.report.counts) || {};
+      return [String(x.uid), { flags: Number(n.flags) || 0, warns: Number(n.warns) || 0, saved: !!x.saved }];
+    })))
+    .catch((err) => { console.warn("SEO end of day not loaded:", err); seoCache.delete(key); return null; });
+  seoCache.set(key, { at: Date.now(), p });
+  return p;
+}
+
+function rowOf(d, reviews, seoMap = null) {
   const s = d.start || null, e = d.end || null;
   const sItems = (s && s.items) || [];
   const items = [...((s && !s.notInjecting && s.items) || []), ...((e && e.items) || [])];
@@ -101,17 +119,22 @@ function rowOf(d, reviews) {
     : diff || unknown ? ["warn", "Kit difference"]
     : items.length ? ["ok", "Kit matched"] : null;
   const uid = uidOf(d);
+  const si = uid && seoMap ? seoMap.get(uid) || null : null;
   return {
     d, uid, name: d.staffName || "—", start: s ? toDate(s.at) : null, end: e ? toDate(e.at) : null,
     mood, low: mood !== null && mood <= 2, kit, overnight,
     help: answers.some((a) => a.type === "taskflags" && /need help/i.test(String(a.text || ""))),
-    seo: !!seoAnswer(e), rev: uid ? reviews.get(uid) || null : null,
+    seo: !!seoAnswer(e), seoInfo: si, seoFlags: si ? si.flags : 0, seoWarns: si ? si.warns : 0,
+    rev: uid ? reviews.get(uid) || null : null,
   };
 }
-// Needs a look first: overnight difference, asked for help, a rough day, then not reviewed yet
-const need = (r) => (r.overnight ? 0 : r.help ? 1 : r.low ? 2 : r.end && !r.rev ? 3 : !r.end ? 4 : 5);
+// Needs a look first: overnight difference, asked for help or SEO doesn't match, a rough day, then not reviewed yet
+const need = (r) => (r.overnight ? 0 : r.help || r.seoFlags ? 1 : r.low ? 2 : r.end && !r.rev ? 3 : !r.end ? 4 : 5);
 const byNeed = (a, b) => need(a) - need(b) || a.name.localeCompare(b.name, "en-AU");
 const openCount = (v) => v.days.map((d) => rowOf(d, v.reviews)).filter((r) => r.end && r.uid && !r.rev).length;
+const seoTag = (r) => (r.seoFlags ? `<span class="inv-flag is-bad">SEO: ${r.seoFlags} to check</span>`
+  : r.seoWarns ? `<span class="inv-flag is-warn">SEO: ${r.seoWarns} to look at</span>`
+  : r.seo ? `<span class="inv-flag ${r.seoInfo ? "is-ok" : "is-info"}">SEO${r.seoInfo ? " ✓" : ""}</span>` : "");
 
 // For Needs you now: the last working day's reports not reviewed yet
 export async function daysToReview() {
@@ -164,8 +187,16 @@ function draw(host) {
   if (!sd || !body) return;
   const v = sd.views[sd.view];
   const last = sd.views.last;
-  const rows = v.days.map((d) => rowOf(d, v.reviews)).sort(byNeed);
+  const rows = v.days.map((d) => rowOf(d, v.reviews, v.seo)).sort(byNeed);
   sd.rows = rows;
+
+  // The SEO comparison follows a moment later (only when someone answered about SEO tasks)
+  if (v.key && v.seo === undefined && !v.seoP && rows.some((r) => r.seo)) {
+    v.seoP = loadSeo(v.key).then((m) => {
+      v.seo = m || null;
+      if (host.isConnected && host._sd && host._sd.views[host._sd.view] === v) draw(host);
+    });
+  }
 
   const tab = (k, label, n, dis = false) => `<button type="button" role="tab" class="sdv-tab${sd.view === k ? " is-on" : ""}"
     data-sd-view="${k}" aria-selected="${sd.view === k}"${dis ? " disabled" : ""}>${esc(label)}${n ? `<em title="${n} to review">${n}</em>` : ""}</button>`;
@@ -196,13 +227,13 @@ function draw(host) {
     const tags = [
       r.kit ? `<span class="inv-flag is-${r.kit[0]}">${esc(r.kit[1])}</span>` : "",
       r.help ? '<span class="inv-flag is-bad">Needs help</span>' : "",
-      r.seo ? '<span class="inv-flag is-info">SEO</span>' : "",
+      seoTag(r),
     ].join("");
     const status = !r.end ? '<span class="sdv-status">Still working</span>'
       : r.rev ? '<span class="sdv-status is-done">Reviewed ✓</span>'
       : r.uid ? '<span class="sdv-status is-todo">Review ›</span>' : '<span class="sdv-status">View ›</span>';
     const times = `${r.start ? timeOf(r.start) : "No start"} → ${r.end ? timeOf(r.end) : "not ended"}`;
-    const cls = r.overnight || r.help ? " is-alert" : r.low ? " is-low" : "";
+    const cls = r.overnight || r.help || r.seoFlags ? " is-alert" : r.low ? " is-low" : "";
     return `<li><button type="button" class="sdv-row${cls}" data-day-i="${i}" aria-label="Open ${esc(r.name)}'s day">
       ${avatar(r.name)}
       <span class="sdv-who"><strong>${esc(r.name)}</strong><small>${esc(times)}</small></span>
@@ -275,6 +306,16 @@ function seoList(text) {
   }).join("")}</ul>${also ? `<p class="sdv-seo-also"><b>Also:</b> ${esc(also)}</p>` : ""}`;
 }
 
+// The line under the SEO tasks: what the comparison with the board found
+function seoSummary(r) {
+  if (!r.seoInfo) return "";
+  const bits = [];
+  if (r.seoFlags) bits.push(`${r.seoFlags} to check`);
+  if (r.seoWarns) bits.push(`${r.seoWarns} to look at`);
+  return `<p class="sdv-seo-sum ${bits.length ? "is-warn" : "is-ok"}">${bits.length
+    ? `Compared with the board: ${esc(bits.join(" · "))}` : "✓ Everything matches the board"}</p>`;
+}
+
 function reviewHtml(r, first, showForm) {
   if (!r.d.end) return `<p class="muted">Once ${esc(first)} ends this day, you can mark it reviewed.</p>`;
   if (!r.uid) return '<p class="muted">This day can\'t be marked reviewed (the record has no staff ID).</p>';
@@ -291,6 +332,13 @@ function reviewHtml(r, first, showForm) {
       ? `${esc(first)} has seen your note.` : `${esc(first)} will see this on their dashboard.`}</small>` : ""}
     <div class="sdv-rev-acts"><button type="button" class="rc-link" data-sd="edit">${rv.note ? "Change note" : "Add a note"}</button>
       <button type="button" class="rc-link" data-sd="undo">Undo review</button></div></div>`;
+}
+
+// Keeps SEO → Tasks → Review in step with the dashboard (never holds anything up)
+function syncSeoReview(r, key, extra) {
+  if (!r.seo && !r.seoInfo) return;
+  callApi({ action: "seoEod", op: "review", uid: r.uid, day: key, ...extra })
+    .catch((err) => console.warn("SEO review not updated:", err));
 }
 
 function openDayDetail(host, startAt) {
@@ -321,6 +369,7 @@ function openDayDetail(host, startAt) {
     const tags = [
       r.kit ? `<span class="inv-flag is-${r.kit[0]}">${esc(r.kit[1])}</span>` : "",
       r.help ? '<span class="inv-flag is-bad">Needs help</span>' : "",
+      seoTag(r),
     ].join("");
     dlg.innerHTML = `<div class="lh-form">
       <div class="lh-dialog-head sdv-head">${avatar(r.name)}
@@ -332,8 +381,8 @@ function openDayDetail(host, startAt) {
       ${tags ? `<div class="sdv-tags sdv-dtags">${tags}</div>` : ""}
       ${r.mood !== null ? `<div class="sdv-moodbig${r.low ? " is-low" : ""}"><span aria-hidden="true">${face(r.mood)}</span>
         <div><b>${esc(moodLabel(r.mood))}</b><small>How ${esc(first)}'s day went</small></div></div>` : ""}
-      ${seoA ? `<section class="eod-sec"><h4>SEO tasks</h4>${seoList(seoA.text)}
-        <a class="lh-btn" href="${SEO_REVIEW(v.key)}" data-close>Compare with the SEO board →</a></section>` : ""}
+      ${seoA ? `<section class="eod-sec"><h4>SEO tasks</h4>${seoList(seoA.text)}${seoSummary(r)}
+        <a class="lh-btn" href="${SEO_REVIEW(v.key)}" data-close>${r.seoFlags || r.seoWarns ? "See what doesn't match →" : "Compare with the SEO board →"}</a></section>` : ""}
       <section class="eod-sec"><h4>Answers</h4>${answers.length
         ? `<dl class="eod-answers">${answers.map((a) => `<dt>${esc(a.label)}</dt><dd${
           a.type === "taskflags" && /need help/i.test(a.text) ? ' class="sdv-help"' : ""}>${esc(a.text)}</dd>`).join("")}</dl>`
@@ -374,6 +423,7 @@ function openDayDetail(host, startAt) {
     b.textContent = "Saving…";
     if (act === "undo") {
       try { await removeReview(v.key, r.uid); } catch (ex) { fail(ex); return; }
+      syncSeoReview(r, v.key, { clear: true });
       r.rev = null;
       v.reviews.delete(r.uid);
       editing = false;
@@ -387,6 +437,7 @@ function openDayDetail(host, startAt) {
       const wasEditing = editing;
       let rec;
       try { rec = await saveReview({ key: v.key, uid: r.uid, name: r.name, note }, sd.staff); } catch (ex) { fail(ex); return; }
+      syncSeoReview(r, v.key, { note });
       r.rev = rec;
       v.reviews.set(r.uid, rec);
       editing = false;

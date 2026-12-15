@@ -18855,3 +18855,6 @@ dialog.lh-dialog.cmv-dlg { width: min(500px, calc(100vw - 2rem)); }
 .eod-seo-check ul{margin:6px 0;padding-left:18px}
 .eod-seo-check-acts{display:flex;gap:8px;flex-wrap:wrap;margin-top:8px}
 @media (max-width:600px){.sdv-status{margin-left:0;width:100%}.sdv-nav span{display:none}}
+
+.sdv-seo-sum{margin:0 0 10px;font-size:.9rem;font-weight:600}
+.sdv-seo-sum.is-ok{color:#15803d}.sdv-seo-sum.is-warn{color:#b45309}
