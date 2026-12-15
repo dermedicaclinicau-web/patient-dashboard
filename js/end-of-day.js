@@ -483,7 +483,7 @@ function readAnswer(form, q, i) {
   return v;
 }
 
-function renderForm(dlg, staff, cfg, day, kit, lead = "", seo = null) {function renderForm(dlg, staff, cfg, day, kit, lead = "", seo = null) {
+function renderForm(dlg, staff, cfg, day, kit, lead = "", seo = null) {
   const editLink = can("eod.manage") ? '<a class="eod-edit" href="#/settings/eod">Edit these questions</a>' : "";
   const seoTasks = (seo && seo.tasks) || [];
   dlg.innerHTML = `<form class="lh-form eod-form" novalidate>
