@@ -210,7 +210,7 @@ export function mountConsultPage(container, param = "", { staff = null } = {}) {
     }
     if (v.kind === "live") {
       return `${joinHtml(v.L)}${v.L.status === "paused" ? `<div class="cs-paused" role="status"><strong>Paused.</strong>
-          Nothing is being recorded. Press <strong>Resume</strong> to carry on.</div>` : ""}${replaced ? `<div class="cs-switch">Stopped recording of <strong>${esc(replaced)}</strong>. It's saved, and its notes
+          Nothing is being recorded. Press <strong>Resume</strong> to carry on.</div>` : ""}${replaced ? `<div class="cs-switch"><strong>${esc(replaced)}</strong>'s appointment is complete, and the notes
           are being written in its own tab. <strong>${esc((patient && patient.name) || "This patient")}</strong>'s recording is now running.</div>` : ""}
         <p class="cs-note">Talk as normal. When the appointment ends, press <strong>Complete appointment</strong>.
           The notes are written and appear in this tab.</p>${grid("Writes itself when you press Complete appointment.", false)}`;
@@ -300,7 +300,7 @@ export function mountConsultPage(container, param = "", { staff = null } = {}) {
       recId = (res && res.recId) || getState().live.recId;
       if (res && res.stopped) {
         replaced = res.stopped.name || "the other patient";
-        showToast(`Stopped recording of ${replaced}. ${patient.name}'s recording is now starting.`);
+        showToast(`${replaced}'s appointment is complete. ${patient.name}'s recording is now starting.`);
       }
       history.replaceState(null, "", `#/consult/${encodeURIComponent(recId)}`);   // a refresh won't start a second one
     } catch (err) {

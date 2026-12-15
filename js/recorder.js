@@ -143,7 +143,7 @@ if (bc) {
         }
         recLog("stop-request-from-other-tab", { by: m.patient && m.patient.name, fromTab: m.tab });
         const stopped = live.patient;
-        completeRecording({ park: true })
+        completeRecording({ park: true, kind: "done" })
           .then(() => window.dispatchEvent(new CustomEvent("recording-taken-over", { detail: { stopped, by: m.patient || null } })))
           .catch((err) => console.error("Couldn't stop this recording for the new one:", err));
       }
@@ -263,20 +263,27 @@ function readParkedAll() {
 function writeParkedAll(list) {
   try { localStorage.setItem(PARK_KEY, JSON.stringify(list.slice(-30))); } catch { /* not essential */ }
 }
-function parkedMine() {
+// This person's recordings today that can be resumed (both kinds)
+function recentMine() {
   const me = myUid();
   const today = toDateKey();
   return readParkedAll().filter((p) => p && p.uid === me && p.day === today && p.patient && p.patient.id);
 }
+// Shown as paused with Continue: only recordings the microphone stopped.
+// Older entries (no kind) were all completed, so they're hidden too.
+function parkedMine() { return recentMine().filter((p) => p.kind === "mic"); }
 
-function park(meta) {
+// kind "mic": the microphone was lost, so it shows as paused with Continue.
+// kind "done": completed because another patient started. Not shown anywhere; only remembered so Resume appointment
+// can find it before the server has it (still uploading or being written).
+function park(meta, kind = "mic") {
   const me = myUid();
   if (!me || !meta || !meta.patient) return;
   const today = toDateKey();
   const all = readParkedAll().filter((p) => p && p.day === today);   // yesterday's are tidied away
   const i = all.findIndex((p) => p.uid === me && p.patient && p.patient.id === meta.patient.id);
   const entry = {
-    uid: me, day: today, patient: meta.patient, at: Date.now(),
+    uid: me, day: today, patient: meta.patient, at: Date.now(), kind,
     recId: meta.continuesId || meta.recId,                      // the first part: the notes every part joins
     elapsedMs: (meta.priorMs || 0) + (meta.elapsedMs || 0),     // the whole appointment so far
   };
@@ -284,7 +291,6 @@ function park(meta) {
   writeParkedAll(all);
   emit();
 }
-
 // No longer paused: being recorded again, or hidden with ×. Returns what was there.
 export function unpark(patientId) {
   const me = myUid();
@@ -308,7 +314,7 @@ function localContinuation(patientId) {
     && ["uploading", "processing", "ready"].includes(j.status))
     .sort((a, b) => (a.at || 0) - (b.at || 0));
   const uploading = mine.some((j) => j.status === "uploading");
-  const p = parkedMine().find((x) => x.patient.id === patientId);
+  const p = recentMine().find((x) => x.patient.id === patientId);
   if (p && REC_ID_RE.test(String(p.recId || ""))) {
     return { id: p.recId, ms: p.elapsedMs || 0, pending: uploading || Date.now() - (p.at || 0) < 15 * 60000 };
   }
@@ -495,7 +501,7 @@ export async function startRecording(patient, staff, { takeOver = false, continu
       throw new Error(`The recording for ${live.patient ? live.patient.name : "another patient"} is still going. Complete or cancel it first.`);
     }
     stopped = live.patient;
-    await completeRecording({ park: true });   // saved and uploading now, and it can be continued later
+    await completeRecording({ park: true, kind: "done" });   // completed: uploads and becomes notes. Resume appointment can join it later
   }
   if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia || typeof MediaRecorder === "undefined") {
     throw new Error("This browser can't record audio. Please use Chrome, Edge or Safari.");
@@ -645,16 +651,16 @@ export function resumeRecording() {
 }
 // Saves the last seconds, frees the microphone, and sends the recording on in the background.
 // park: stopped for another patient, so it shows as paused and can be continued
-export async function completeRecording({ park: parkIt = false } = {}) {
+export async function completeRecording({ park: parkIt = false, kind = "mic" } = {}) {
   if (live.status !== "recording" && live.status !== "paused") return;
-  recLog(parkIt ? "complete-parked" : "complete", { elapsedMs: Math.round(elapsed()) });
+  recLog(parkIt ? `complete-${kind}` : "complete", { elapsedMs: Math.round(elapsed()) });
   if (live.status === "recording") live.elapsedMs += performance.now() - runStart;
   live.status = "stopping";
   emit();
 
   await stopRecorder();
   const meta = metaFromLive();
-  if (parkIt) park(meta);      // noted BEFORE the microphone is free, so the tab taking over always sees it
+  if (parkIt) park(meta, kind);   // noted BEFORE the microphone is free, so the tab taking over always sees it
   dropLock(MIC_LOCK);          // the microphone is free; the recording itself stays this tab's until uploaded
   await putMeta(meta).catch(() => {});
   lastUnparked = null;

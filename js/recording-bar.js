@@ -145,9 +145,9 @@ export function initRecordingBar(currentStaff) {
     subscribe(render);
     // This tab's recording was paused because another one started
     window.addEventListener("recording-taken-over", (e) => {
-      const { stopped, by } = e.detail || {};
-      showToast(`${stopped ? `${stopped.name}'s` : "The last"} recording is paused and saved${
-        by && by.name ? ` while ${by.name} is recorded` : ""}. Continue it from the recording bar when you're ready.`);
+      const { stopped } = e.detail || {};
+      const who = stopped && stopped.name ? stopped.name : "The last patient";
+      showToast(`${who}'s appointment is complete and the notes are being written. To carry on with them later today, open their page and press Resume appointment.`);
     });
 
     window.addEventListener("recording-mic-recovered", (e) => {
@@ -225,15 +225,24 @@ function liveParts(L, remote) {
     if (!context) return { cls: "", html: "", top: "" };
     const other = remote && remote.patient ? remote.patient.name : "";
     const ci = contFor(context);
-    const cont = !!(ci && ci.id);
     const name = escapeHtml(context.name);
-    const joins = cont ? (ci.time ? `the ${escapeHtml(ci.time)} recording` : "today's recording") : "";
+    const first = other ? ` ${escapeHtml(other)}'s appointment is completed first, and its notes are written.` : "";
+    // Recorded earlier today by this clinician, notes not signed off: Resume, or separate new notes
+    if (ci && ci.id) {
+      const at = escapeHtml([ci.time, ci.ms ? fmt(ci.ms) : ""].filter(Boolean).join(" · "));
+      return { cls: "", html: "", top: `<span class="tb-rec-pair">
+        <button type="button" class="tb-rec-btn is-resume" data-rec="resume-appt"
+          title="Carry on with ${name}'s appointment from earlier today${at ? ` (${at})` : ""}. It joins the same notes.${first}">${
+          ICONS.play}<span>Resume appointment</span>${at ? `<em class="tb-rec-note">${at}</em>` : ""}</button>
+        <button type="button" class="tb-rec-new" data-rec="start-new"
+          title="A separate appointment with its own notes. The earlier notes stay as they are.${first}">New notes</button>
+      </span>` };
+    }
     const title = other
-      ? `Pauses ${escapeHtml(other)}'s recording (it's saved and can be continued), then records ${name}`
-      : cont ? `${name} was recorded earlier today (${joins}, ${fmt(ci.ms)}). You'll choose whether this continues it or starts new notes.`
+      ? `Completes ${escapeHtml(other)}'s appointment (its notes are written), then records ${name}`
       : ci && ci.reviewed ? `Today's notes for ${name} are signed off, so this makes a new set of notes.`
       : `Opens a new tab to record ${name}'s appointment`;
-    const note = other ? `${escapeHtml(firstName(other))} continues later` : cont ? "recorded earlier today" : "";
+    const note = other ? `completes ${escapeHtml(firstName(other))}` : "";
     return { cls: "", html: "", top: `<button type="button" class="tb-rec-btn" data-rec="start" title="${title}">${
       ICONS.mic}<span>Start appointment</span>${note ? `<em class="tb-rec-note">${note}</em>` : ""}</button>` };
   }
@@ -440,7 +449,7 @@ function openConsult(patient, choice, btn) {
     takeOver: true, continuesId: join ? o.id : "", priorMs: join ? o.ms || 0 : 0, separate: !join, offer: o || null,
   }).then((res) => {
     showToast(res && res.stopped
-      ? `${res.stopped.name}'s recording is paused and saved. ${patient.name}'s is recording now.`
+      ? `${res.stopped.name}'s appointment is complete and the notes are being written. ${patient.name}'s is recording now.`
       : join ? `Continuing ${patient.name}'s appointment in this tab (pop-ups are blocked).`
       : "Pop-ups are blocked, so this appointment is recording in this tab.");
   }).catch((err) => {
@@ -543,7 +552,13 @@ async function onClick(e) {
       if (confirm(`Delete ${job && job.patient ? `${job.patient.name}'s` : "this"} recording permanently? It hasn't been uploaded, so this can't be undone.`)) {
         await discardJob(id);
       }
+    } else if (action === "resume-appt") {
+      if (context) startFor(context, btn, { direct: true });
+    } else if (action === "start-new") {
+      const ci = context && contKnown(context);
+      if (context) openConsult(context, ci && ci.id ? { join: false, offer: ci } : null, btn);
     }
+    
   } catch (err) {
     console.error("Recording action failed:", err);
     const msg = err.name === "NotAllowedError"
