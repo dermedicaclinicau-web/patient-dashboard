@@ -75,7 +75,22 @@ const statLink = (label, val, help, f) => `<button type="button" class="mc-stat 
   `<small>${esc(label)}</small><strong>${val}</strong>${help ? `<em>${esc(help)}</em>` : ""}</button>`;
 
 /* ---------- Who it goes to ---------- */
-const audMode = (m) => (m === "rules" || m === "list" ? m : "all");
+// "pick" (a Concierge list) only counts when the campaign itself has the patients (normC). A copy without them
+// becomes "Patients who match rules" with none, so it can't be sent until someone chooses (same as Code.gs).
+const audMode = (m) => (m === "rules" || m === "pick" ? "rules" : m === "list" ? "list" : "all");
+// A Concierge list kept on the campaign (Code.gs → mktDraftFromList_). Only Apps Script reads the IDs.
+const cleanPick = (p) => {
+  const n = p && Array.isArray(p.ids) ? p.ids.length : 0;
+  return n ? { n, noRecord: Number(p.noRecord) || 0, title: String(p.title || "").slice(0, 150),
+    by: String(p.by || "").slice(0, 120), at: toDate(p.at) } : null;
+};
+const pickText = (p) => `From the Concierge: ${n0(p.n)} patient${p.n === 1 ? "" : "s"}${p.title ? ` from “${p.title}”` : ""}`;
+const pickNote = (p) => [
+  p.by || p.at ? `Made${p.by ? ` by ${p.by}` : ""}${p.at ? ` on ${p.at.toLocaleDateString("en-AU", { day: "numeric", month: "short" })}` : ""}.` : "",
+  "It goes only to these patients.",
+  p.noRecord ? `${n0(p.noRecord)} on the list had no patient record, so they aren't included.` : "",
+  "To email different people, start a new campaign.",
+].filter(Boolean).join(" ");
 const cleanList = (l) => {
   const x = l || {};
   return { campaignId: String(x.campaignId || ""), kind: String(x.kind || "opened"), link: Number(x.link) || 0,
@@ -106,7 +121,8 @@ function listText(l) {
 
 function audText(c) {
   const a = c.audience;
-  const base = a.mode === "rules" ? describeGroup(a.rules)
+  const base = a.mode === "pick" && c.pick ? pickText(c.pick)
+    : a.mode === "rules" ? describeGroup(a.rules)
     : a.mode === "list" ? listText(a.list) + (a.rules.rules.length ? ` · and ${describeGroup(a.rules)}` : "")
     : "Everyone who can receive marketing emails";
   return base + skipText(a);
@@ -135,7 +151,8 @@ function normC(snap) {
     smsStats: x.stats && typeof x.stats === "object" ? x.stats : {},
     templateId: String(x.templateId || ""), templateName: String(x.templateName || ""),
     subject: String(x.subject || ""), fromName: String(x.fromName || "Dermedica Clinic"), replyTo: String(x.replyTo || ""),
-    audience: { mode: audMode(a.mode), rules: cleanGroup(a.rules || blankGroup()), list: cleanList(a.list), exclude: cleanExclude(a.exclude),
+    pick: cleanPick(x.pick),
+    audience: { mode: cleanPick(x.pick) ? "pick" : audMode(a.mode), rules: cleanGroup(a.rules || blankGroup()), list: cleanList(a.list), exclude: cleanExclude(a.exclude),
       skip: cleanSkip(a.skip) },
     // Drafts track by default; a scheduled campaign shows what it was actually sent with
     track: status === "draft" ? x.track !== false : x.track === true,
@@ -407,7 +424,7 @@ function mountDraft(page, c, staff) {
   const stepHead = (key, title) => `<div class="mc-step-h"><span class="mc-tick" data-tick="${key}" aria-hidden="true"></span>
     <div><h4>${title}</h4><small class="muted" data-sum="${key}"></small></div></div>`;
   const hasList = !!c.audience.list.campaignId;
-
+  const isPick = c.audience.mode === "pick";
   root.innerHTML = `
     ${BACK}
     <div class="mc-head">
@@ -420,7 +437,10 @@ function mountDraft(page, c, staff) {
 
     <section class="tb-card mc-step">
       ${stepHead("to", "To")}
-      <div class="mc-opts">
+      ${isPick ? `<div class="mc-opts">
+        <label class="mc-opt is-locked"><input type="radio" name="mc-aud" value="pick" checked disabled />
+          <span><strong>${esc(pickText(c.pick))}</strong><small>${esc(pickNote(c.pick))}</small></span></label>
+      </div>` : `<div class="mc-opts">
         ${hasList ? `<label class="mc-opt"><input type="radio" name="mc-aud" value="list"${c.audience.mode === "list" ? " checked" : ""} />
           <span><strong>${esc(listText(c.audience.list))}</strong><small>Worked out when it sends, from that campaign's results so far</small></span></label>` : ""}
         <label class="mc-opt"><input type="radio" name="mc-aud" value="all"${c.audience.mode === "all" ? " checked" : ""} />
@@ -430,7 +450,7 @@ function mountDraft(page, c, staff) {
       </div>
       <p class="fe-note mc-rules-hint" data-role="ruleshint"${c.audience.mode === "list" ? "" : " hidden"}>
         Optional: only those on the list who also match these rules.</p>
-      <div class="mc-rules" data-role="rules"${c.audience.mode === "all" ? " hidden" : ""}><p class="muted">Loading…</p></div>
+      <div class="mc-rules" data-role="rules"${c.audience.mode === "all" ? " hidden" : ""}><p class="muted">Loading…</p></div>`}
       <div class="mc-skip" data-role="skip"></div>
       <div class="mc-count"><button type="button" class="lh-btn" data-act="count">Count patients</button><span data-role="count"></span></div>
       <div data-role="excl"></div>
@@ -540,7 +560,7 @@ function mountDraft(page, c, staff) {
   /* ---------- What's done, and what's still needed ---------- */
   function problems() {
     const out = [];
-    if (c.audience.mode !== "all") {
+    if (c.audience.mode !== "all" && c.audience.mode !== "pick") {
       const p = groupProblem(c.audience.rules, c.audience.mode === "rules");
       if (p) out.push(`To: ${p}.`);
     }
@@ -615,7 +635,7 @@ function mountDraft(page, c, staff) {
 
   /* ---------- Who it goes to ---------- */
   loadProductNames().catch(() => []).then((names) => {
-    if (!root.isConnected) return;
+    if (!root.isConnected || isPick) return;
     mountRuleBuilder(rulesHost, c.audience.rules, {
       names, only: CAMPAIGN_FIELDS, presets: true, email: true,
       empty: c.audience.mode === "list" ? "No extra rules: the whole list." : "Add a rule, or start from a common audience.",
@@ -665,12 +685,31 @@ function mountDraft(page, c, staff) {
       <small>${esc([x.email, x.last ? `last visit ${niceIso(x.last)}` : ""].filter(Boolean).join(" · "))}</small></span>
     <button type="button" class="lh-btn${out ? "" : " is-quiet"}" data-${out ? "incl" : "excl"}="${esc(x.id)}">${out ? "Include again" : "Leave out"}</button></li>`;
 
+  // What wasn't counted, and why. A Concierge list says it about the people on the list, not the whole clinic.
+  function notIncluded(res) {
+    const x = res.excluded || {};
+    if (res.mode === "pick") {
+      const noRec = Number(x.noRecord || 0) + Number(x.gone || 0);
+      const bits = [
+        x.noEmail ? `${n0(x.noEmail)} with no email address` : "",
+        x.optedOut ? `${n0(x.optedOut)} on the do-not-contact list` : "",
+        x.alreadySent ? `${n0(x.alreadySent)} already sent an earlier campaign you chose` : "",
+        x.shared ? `${n0(x.shared)} sharing an email address or merged with another patient` : "",
+        noRec ? `${n0(noRec)} with no patient record` : "",
+      ].filter(Boolean);
+      return `Of the ${n0(Number(x.patients || 0) + Number(x.noRecord || 0))} on the Concierge list: ${
+        bits.length ? `not included, ${bits.join(", ")}` : "everyone can get it"}.`;
+    }
+    return `Not included: ${n0(x.optedOut)} on the do-not-contact list, ${n0(x.noEmail)} with no email address${
+      x.shared ? `, ${n0(x.shared)} sharing an address with another patient` : ""}${
+      x.alreadySent ? `, ${n0(x.alreadySent)} already sent an earlier campaign you chose` : ""}.`;
+  }
+
   function drawCount() {
     const out = $("count");
     const ex = c.audience.exclude;
     if (lastCount) {
       const res = lastCount;
-      const x = res.excluded || {};
       const left = leftOutOf();
       const send = sendCount();
       const p = people();
@@ -678,9 +717,7 @@ function mountDraft(page, c, staff) {
         (left ? ` <span class="muted">· ${n0(res.count)} match, ${n0(left)} left out by you</span>` : "") +
         (res.partial ? ` <span class="muted">(checked ${n0(res.checked)} of ${n0(res.total)}; the full list is worked out when it sends)</span>` : "") +
         (p ? ` <button type="button" class="lh-btn is-quiet" data-act="who">${showWho ? "Hide the list" : "See who"}</button>` : "") +
-        `<small class="muted mc-excl">Not included: ${n0(x.optedOut)} on the do-not-contact list, ${n0(x.noEmail)} with no email address${
-          x.shared ? `, ${n0(x.shared)} sharing an address with another patient` : ""}${
-          x.alreadySent ? `, ${n0(x.alreadySent)} already sent an earlier campaign you chose` : ""}.${
+        `<small class="muted mc-excl">${esc(notIncluded(res))}${
           !p && res.sample && res.sample.length ? ` For example: ${esc(res.sample.slice(0, 6).join(", "))}.` : ""}${
           !p ? " (Seeing everyone by name needs the latest Apps Script version.)" : ""}</small>`;
     } else {
@@ -743,7 +780,7 @@ function mountDraft(page, c, staff) {
   }
 
   async function count() {
-    const p = c.audience.mode !== "all" ? groupProblem(c.audience.rules, c.audience.mode === "rules") : "";
+    const p = c.audience.mode !== "all" && c.audience.mode !== "pick" ? groupProblem(c.audience.rules, c.audience.mode === "rules") : "";
     if (p) { showToast(p); return; }
     const btn = root.querySelector('[data-act="count"]');
     const out = $("count");
@@ -941,6 +978,7 @@ function mountDraft(page, c, staff) {
         await save();
         const nid = await createCampaign({ ...c, name: `Copy of ${c.name}`.slice(0, 120) }, staff);
         location.hash = `${LIST_HREF}/${encodeURIComponent(nid)}`;
+        if (c.pick) showToast("The copy doesn't keep the Concierge list. Choose who it goes to.");
       } catch (err) { showToast(errText(err, "Couldn't duplicate it.")); }
       return;
     }
