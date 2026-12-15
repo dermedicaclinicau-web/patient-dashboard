@@ -163,7 +163,18 @@ export function mountStaffManager(container, { staff: me = null } = {}) {
   const isNotify = (key) => /^notify\./.test(key);
   const savedHas = (role, key) => (/^admin$/i.test(role) && !isNotify(key)) || (savedTicks[role] || []).includes(key);
 
-  const groups = () => [...new Set(catalogue.map((p) => p.group))];
+  // A "tabs" group sits straight under the group it belongs to
+  const GROUP_AFTER = { "Inventory tabs": "Inventory" };
+  const groups = () => {
+    const out = [...new Set(catalogue.map((p) => p.group))];
+    Object.keys(GROUP_AFTER).forEach((g) => {
+      const i = out.indexOf(g);
+      if (i === -1 || out.indexOf(GROUP_AFTER[g]) === -1) return;
+      out.splice(i, 1);
+      out.splice(out.indexOf(GROUP_AFTER[g]) + 1, 0, g);
+    });
+    return out;
+  };
   const roleHas = (role, key) => (/^admin$/i.test(role) && !isNotify(key)) || (roleTicks[role] || []).includes(key);
 
   function renderLock(locked) {
@@ -455,6 +466,7 @@ export function mountStaffManager(container, { staff: me = null } = {}) {
       <p class="fe-note st-adminnote" data-role="adminnote" hidden></p>
       <div class="st-acc-list">${groups().map((g) => `
         <div class="st-acc-group">${esc(g)}</div>
+        ${g === "Inventory tabs" ? '<p class="fe-note">Tick only the tabs they should see. None ticked: every tab their access opens.</p>' : ""}
         ${catalogue.filter((p) => p.group === g).map((p) => `
           <label class="st-acc-row" data-accrow="${esc(p.key)}">
             <span>${esc(p.label)} <small class="muted" data-def="${esc(p.key)}"></small></span>
