@@ -1,6 +1,7 @@
 // Reporting → Patient visits: who came in between two dates, for chosen services, and whether they're booked again
 import { callApi } from "./appointments.js";
 import { showToast } from "./utils.js";
+import { auth } from "./firebase-config.js";
 
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 const pad = (n) => String(n).padStart(2, "0");
@@ -12,6 +13,7 @@ const plural = (n, w) => `${n} ${w}${n === 1 ? "" : "s"}`;
 const PRESETS = [["30", "Last 30 days"], ["90", "Last 90 days"], ["180", "Last 6 months"], ["365", "Last 12 months"],
   ["year", "This year"], ["custom", "Choose dates"]];
 const SENT_HOW = { email: "Emailed", text: "Texted", call: "Called" };
+const MAX_PICK = 250;   // patients in one campaign draft (the same limit as Apps Script)
 const SKELETON = '<div class="skeleton" style="height:320px;border-radius:14px"></div>';
 
 export function mountVisitsReport(body, { csv } = {}) {
@@ -22,6 +24,7 @@ export function mountVisitsReport(body, { csv } = {}) {
     svcs: new Set(), svcQ: "", panel: false, staff: -1, next: "all", q: "", hideDnc: false,
     sort: "lastDay", dir: -1, show: 300,
     typedFrom: "", typedTo: "",   // Choose dates: what's in the boxes, used when Show is pressed
+    picked: new Set(), making: "",   // ticked patients (kept while filtering), and the draft being made
   };
   const MIN_DAY = "2015-01-01";
   // "" when the typed dates can be used, otherwise why not
@@ -34,7 +37,9 @@ export function mountVisitsReport(body, { csv } = {}) {
     return "";
   }
 
-  body.innerHTML = `<div data-role="tools"></div><div data-role="panel"></div><div data-role="out">${SKELETON}</div>`;
+  body.innerHTML = `<div data-role="tools"></div><div data-role="panel"></div><div data-role="out">${SKELETON}</div>
+    <div class="vr-pickbar" data-role="pick" hidden></div>`;
+  const pickEl = body.querySelector('[data-role="pick"]');
   const toolsEl = body.querySelector('[data-role="tools"]');
   const panelEl = body.querySelector('[data-role="panel"]');
   const out = body.querySelector('[data-role="out"]');
@@ -103,6 +108,8 @@ function setPreset(v) {
     st.svcQ = ""; st.staff = -1; st.next = "all"; st.q = ""; st.hideDnc = false; st.panel = false;
     st.show = 300;
     setPreset("90");
+    st.picked.clear();
+    drawPick();
     st.typedFrom = st.from;
     st.typedTo = st.to;
     drawTools();
@@ -281,9 +288,9 @@ function drawTools() {
         ${card("no", base.length - withNext ? "is-warn" : "", base.length - withNext, "No upcoming visit")}
       </div>
       ${rows.length ? `<section class="tb-card"><div class="rp-scroll"><table class="inv-table rp-table vr-table">
-        <thead><tr>${th("name", "Patient")}${th("n", "Visits")}${th("lastDay", "Last matching visit")}${th("last", "Last visit (any)")}${
+        <thead><tr>${canMkt ? '<th class="vr-tick"><input type="checkbox" data-f="pickall" aria-label="Tick everyone in this list" title="Tick everyone in this list" /></th>' : ""}${th("name", "Patient")}${th("n", "Visits")}${th("lastDay", "Last matching visit")}${th("last", "Last visit (any)")}${
           th("next", "Next booked")}<th>Contact</th></tr></thead>
-        <tbody>${rows.slice(0, st.show).map((r) => `<tr>
+        <tbody>${rows.slice(0, st.show).map((r) => `<tr${canMkt && st.picked.has(r.p.id) ? ' class="is-picked"' : ""}>${canMkt ? tickCell(r.p) : ""}
           <td>${r.p.id ? `<a href="#/patient/${encodeURIComponent(r.p.id)}" target="_blank" rel="noopener">${esc(r.p.name || "Patient")}</a>` : esc(r.p.name || "—")}${
             r.p.dnc ? ' <span class="inv-flag is-warn">Do not contact</span>' : ""}</td>
           <td>${r.n}</td>
@@ -297,6 +304,92 @@ function drawTools() {
       ${rows.length > st.show ? `<p class="rp-note"><button type="button" class="lh-btn" data-act="more">Show ${Math.min(300, rows.length - st.show)} more</button>
         <span class="muted">of ${rows.length}</span></p>` : ""}</section>`
       : `<div class="tm-empty">${st.data.pts.length ? "Nobody matches these filters." : "No visits in these dates."}</div>`}`;
+    drawPick();
+  }
+
+  /* ---------- Ticking patients, and making a campaign draft ---------- */
+
+  // Tick boxes only show with Marketing access (checked again by Apps Script)
+  let canMkt = false;
+  (async () => {
+    try {
+      const c = (await auth.currentUser.getIdTokenResult()).claims || {};
+      canMkt = String(c.staffRole || "").toLowerCase() === "admin"
+        || (Array.isArray(c.perms) && c.perms.includes("marketing.manage"));
+    } catch { canMkt = false; }
+    if (canMkt && st.data && out.isConnected) draw();
+  })();
+
+  const canPick = (p) => !!p.id && !p.dnc;
+  function tickCell(p) {
+    const why = !p.id ? "Not linked to a patient record" : p.dnc ? "Do not contact" : "";
+    return `<td class="vr-tick"><input type="checkbox" aria-label="Tick ${esc(p.name || "patient")}" ${
+      why ? `disabled title="${esc(why)}"` : `data-pick="${esc(p.id)}"${st.picked.has(p.id) ? " checked" : ""}`} /></td>`;
+  }
+
+  function drawPick() {
+    const n = st.picked.size;
+    const list = st.data ? matches(true).map((r) => r.p).filter(canPick) : [];
+    const here = list.filter((p) => st.picked.has(p.id)).length;
+    const all = out.querySelector('[data-f="pickall"]');
+    if (all) {
+      all.checked = here > 0 && here === list.length;
+      all.indeterminate = here > 0 && here < list.length;
+      all.disabled = !list.length;
+    }
+    pickEl.hidden = !canMkt || !n;
+    if (pickEl.hidden) { pickEl.innerHTML = ""; return; }
+    const off = st.making ? " disabled" : "";
+    pickEl.innerHTML = `<strong>${plural(n, "patient")} ticked</strong>
+      ${n > here ? `<span class="muted">${n - here} not in the list above (hidden by your filters or dates)</span>` : ""}
+      <span class="vr-spacer"></span>
+      <button type="button" class="lh-btn is-quiet" data-act="pick-clear"${off}>Clear ticks</button>
+      <button type="button" class="lh-btn is-primary" data-act="mk-email"${off}>${st.making === "email" ? "Making the draft…" : "Email campaign"}</button>
+      <button type="button" class="lh-btn is-primary" data-act="mk-sms"${off}>${st.making === "sms" ? "Making the draft…" : "SMS campaign"}</button>`;
+  }
+
+  function pickAll(on) {
+    let full = false;
+    sorted(matches(true)).map((r) => r.p).filter(canPick).forEach((p) => {
+      if (!on) st.picked.delete(p.id);
+      else if (st.picked.has(p.id)) return;
+      else if (st.picked.size < MAX_PICK) st.picked.add(p.id);
+      else full = true;
+    });
+    if (full) showToast(`Only the first ${MAX_PICK} were ticked. That's the most for one campaign.`);
+    draw();
+  }
+
+  function pickTitle() {
+    const svc = [...st.svcs].map((i) => st.data.services[i]).slice(0, 2).join(", ");
+    return `Patient visits${svc ? `: ${svc}` : ""}, ${nice(st.from)} to ${nice(st.to)}`;
+  }
+
+  // A draft with only the ticked patients. Nothing is sent from here.
+  // The tab opens first, before saving, so the browser doesn't block it.
+  async function makeDraft(kind) {
+    if (st.making || !st.picked.size) return;
+    const word = kind === "sms" ? "SMS" : "Email";
+    const tab = window.open("", "_blank");
+    st.making = kind;
+    drawPick();
+    try {
+      const r = await callApi({ action: "marketing", op: kind === "sms" ? "smsDraftFromList" : "emailDraftFromList",
+        patientIds: [...st.picked], title: pickTitle() });
+      if (r.problem) throw new Error(r.problem);
+      const url = new URL(`#/tasks/marketing/campaigns/${encodeURIComponent(r.campaignId)}`, location.href).href;
+      if (tab) { tab.opener = null; tab.location.href = url; } else location.href = url;
+      showToast(`${word} draft made for ${plural(r.count, "patient")}. Nothing has been sent yet.`);
+    } catch (err) {
+      console.error(`${word} draft not made:`, err);
+      if (tab) tab.close();
+      showToast(err.code === "FORBIDDEN" ? "Making campaigns needs Marketing access."
+        : err.code === "BAD_REQUEST" ? "The server hasn't been updated yet. In Apps Script, deploy a new version."
+        : err.message || "Couldn't make the draft. Try again.");
+    } finally {
+      st.making = "";
+      drawPick();
+    }
   }
 
   function exportCsv() {
@@ -319,6 +412,18 @@ function drawTools() {
   body.addEventListener("change", (e) => {
     const t = e.target;
     const f = t.dataset.f;
+    if (f === "pickall") { pickAll(t.checked); return; }
+    if (t.dataset.pick !== undefined) {
+      if (t.checked && st.picked.size >= MAX_PICK) {
+        t.checked = false;
+        showToast(`You can tick up to ${MAX_PICK} patients at a time.`);
+        return;
+      }
+      if (t.checked) st.picked.add(t.dataset.pick); else st.picked.delete(t.dataset.pick);
+      t.closest("tr").classList.toggle("is-picked", t.checked);
+      drawPick();
+      return;
+    }
     if (t.dataset.svc !== undefined) {
       const i = Number(t.dataset.svc);
       if (t.checked) st.svcs.add(i); else st.svcs.delete(i);
@@ -381,6 +486,9 @@ function drawTools() {
     else if (act === "more") { st.show += 300; draw(); }
     else if (act === "refresh") load(true);
     else if (act === "csv") exportCsv();
+    else if (act === "pick-clear") { st.picked.clear(); draw(); }
+    else if (act === "mk-email") makeDraft("email");
+    else if (act === "mk-sms") makeDraft("sms");
   });
 
   body.addEventListener("keydown", (e) => {
