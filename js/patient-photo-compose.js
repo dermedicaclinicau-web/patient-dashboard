@@ -78,7 +78,7 @@ export function composeBeforeAfter() {
       <p class="lh-error" role="alert" hidden></p>
       <div class="pc-foot"><span class="ib-sp"></span>
         <button type="button" class="lh-btn is-quiet" data-pc="cancel">Cancel</button>
-        <button type="button" class="lh-btn is-primary" data-pc="next" disabled>Next: who it's for</button></div>`;
+        <button type="button" class="lh-btn is-primary" data-pc="next" disabled>Next: photo details</button></div>`;
     const $ = (q) => dlg.querySelector(q);
     const canvas = $(".pc-canvas");
     const ctx = canvas.getContext("2d");

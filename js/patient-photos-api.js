@@ -91,7 +91,7 @@ async function listWhere(field, op, value) {
   return snap.docs.map((d) => toPhoto(d.id, d.data() || {})).filter((p) => !p.trashed).sort(newest);
 }
 export const photosInFolder = (folderId) => listWhere("folderId", "==", folderId || "");
-export const photosOnDate = (dateKey) => listWhere("apptDate", "==", dateKey);
+export const photosOnDate = (dateKey) => listWhere("apptDate", "==", dateKey).then((l) => l.filter((p) => p.patientId));
 
 // A patient's photos (their ids, PttID and any merged ids, up to 10). Read again at most every 30 seconds,
 // or straight away after a photo is added or changed.
@@ -171,11 +171,11 @@ async function prepare(file) {
 // patient: { id (patient_list id), name, pttId }. Dates are "YYYY-MM-DD".
 export async function photoUpload({ file, folderId, patient, apptDate, takenDate, treatment = "", treatments, areas, concerns,
   area = "", concern = "", marketingOk, layout }) {
-  if (!patient || !patient.id) throw fail("NO_PATIENT");
+  const pt = patient && patient.id ? patient : { id: "", name: "", pttId: "" };   // no patient: Image Bank and gallery only
   const tags = tagFields({ treatments: treatments || [treatment], areas: areas || splitAreas(area), concerns: concerns || [concern] });
   if (!tags.treatment) throw fail("NO_TREATMENT");
   // The rules only accept a photo linked to a record in the patient list: checked first, so nothing is uploaded for nothing
-  const rec = await getDoc(doc(db, "patient_list", patient.id)).catch(() => null);
+  const rec = pt.id ? await getDoc(doc(db, "patient_list", pt.id)).catch(() => null) : null;
   if (rec && !rec.exists()) throw fail("NO_RECORD");
   const p = await prepare(file);
   const me = await who();
@@ -187,7 +187,7 @@ export async function photoUpload({ file, folderId, patient, apptDate, takenDate
   await uploadBytes(sref(storage, thumbPath), p.thumb, { ...meta, contentType: p.thumb.type || "image/jpeg" }).catch(step("file"));
   const now = new Date().toISOString();
   const data = {
-    patientId: patient.id, patientName: clean(patient.name, 120), pttId: clean(patient.pttId, 60),
+    patientId: pt.id, patientName: clean(pt.name, 120), pttId: clean(pt.pttId, 60),
     apptDate, takenDate: takenDate || apptDate, marketingOk: !!marketingOk, ...tags,
     layout: LAYOUTS.includes(layout) ? layout : "single",
     marketingBy: marketingOk ? me.name : "", marketingAt: marketingOk ? now : "",

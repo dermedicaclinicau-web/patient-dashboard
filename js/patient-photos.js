@@ -214,8 +214,8 @@ export function photoDetailsDialog({ file = null, photo = null, last = null, cou
     const was = photo || last || {};
     const lay0 = (photo && photo.layout) || hint || (last && last.layout) || "single";
     const hide0 = last ? last.hide !== false : true;
-    let pick = photo ? { id: photo.patientId, name: photo.patientName, pttId: photo.pttId }
-      : last && last.patient ? { ...last.patient } : patient ? { ...patient } : null;
+    let pick = photo ? (photo.patientId ? { id: photo.patientId, name: photo.patientName, pttId: photo.pttId } : null)
+      : last && last.patient ? (last.patient.id ? { ...last.patient } : null) : patient ? { ...patient } : null;
     let day = [];        // that day's bookings: [{ pid, name, time, staff, services }]
     let found = [];      // patients found by the search
     let foundFor = "";   // what those results were searched for
@@ -229,7 +229,7 @@ export function photoDetailsDialog({ file = null, photo = null, last = null, cou
     dlg.className = "lh-dialog pp-dlg";
     dlg.innerHTML = `
       <form class="lh-form" novalidate>
-        <div class="lh-dialog-head"><h3>${photo ? "Photo details" : "Who is this photo for?"}</h3>${count ? `<p>${esc(count)}</p>` : ""}</div>
+        <div class="lh-dialog-head"><h3>Photo details</h3>${count ? `<p>${esc(count)}</p>` : ""}</div>
         <div class="pp-grid">
           <div class="pp-prev" data-role="pic"><div class="skeleton" style="height:180px;width:100%"></div></div>
           <div class="pp-fields">
@@ -241,7 +241,7 @@ export function photoDetailsDialog({ file = null, photo = null, last = null, cou
               </div></div>
             <label class="lh-field"><span class="lh-label">Treatment date (the appointment)</span>
               <input type="date" name="apptDate" max="${today}" value="${esc(was.apptDate || today)}" /></label>
-            <div class="lh-field"><span class="lh-label">Patient</span>
+            <div class="lh-field"><span class="lh-label">Patient${patient ? "" : ' <small class="muted">(optional: leave blank to show it only in the Image Bank and Before/After Gallery)</small>'}</span>
               <div class="pp-pick" data-role="chosen" hidden></div>
               <div class="pp-combo" data-role="ptbox">
                 <input class="fe-input" type="search" data-role="q" autocomplete="off" aria-label="Patient"
@@ -483,10 +483,21 @@ export function photoDetailsDialog({ file = null, photo = null, last = null, cou
       if (f.area.value.trim()) { addTag("ar", f.area.value); f.area.value = ""; }
       if (!parseDateKey(apptDate)) { fail("Choose the treatment date."); return; }
       if (apptDate > today || takenDate > today) { fail("Dates can't be in the future."); return; }
-      if (!pick) { fail("Choose the patient."); qIn.focus(); return; }
+      if (!pick && qIn.value.trim()) {   // typed but not chosen: never saved without the patient by accident
+        fail("Choose the patient from the list, or clear the box to save without a patient.");
+        qIn.focus();
+        return;
+      }
+      if (!pick && patient) { fail("Choose the patient."); qIn.focus(); return; }   // added from a patient's page
       if (!tags.tx.length) { fail("Add the treatment."); f.treatment.focus(); return; }
       if (!tags.ar.length) { fail("Add the area, e.g. Frown, Lips or Full face. It's shown instead of the patient's name."); f.area.focus(); return; }
-      let pt = pick.id ? { id: pick.id, name: pick.name, pttId: pick.pttId || "" } : null;
+      if (!pick && photo && photo.patientId && !(await confirmDialog({
+        title: "Remove the patient from this photo?",
+        message: "It won't show on their page any more. It stays in the Image Bank and Before/After Gallery.",
+        confirmLabel: "Remove patient", tone: "warning",
+      }))) return;
+      let pt = !pick ? { id: "", name: "", pttId: "" }
+        : pick.id ? { id: pick.id, name: pick.name, pttId: pick.pttId || "" } : null;
       if (!pt) {
         // A booking's patient: find their patient record
         okBtn.disabled = true;
@@ -711,7 +722,7 @@ export function openPhoto(p, { onChange = () => {}, showName = false, showcase =
     dlg.innerHTML = `
       <div class="ib-prev-head"><strong>${esc(photoTitle(p))}</strong>
         <div class="ib-prev-acts">
-          ${named ? `<a class="lh-btn" href="#/patient/${encodeURIComponent(p.patientId)}" target="_blank" rel="noopener">Open patient</a>` : ""}
+          ${named && p.patientId ? `<a class="lh-btn" href="#/patient/${encodeURIComponent(p.patientId)}" target="_blank" rel="noopener">Open patient</a>` : ""}
           <button type="button" class="lh-btn" data-act="edit">Edit details</button>
           <button type="button" class="lh-btn" data-act="mask">${hid ? "Edit privacy copy" : "Hide identifying features"}</button>
           ${hid ? '<button type="button" class="lh-btn" data-act="download">Download privacy copy</button>' : ""}
@@ -726,7 +737,7 @@ export function openPhoto(p, { onChange = () => {}, showName = false, showcase =
       <div class="pp-view-body">
         <div class="ib-prev-body" data-role="pic"><div class="skeleton" style="height:320px;width:100%;border-radius:10px"></div></div>
         <dl class="ib-info-dl pp-dl">
-          <dt>Patient</dt><dd>${named
+          <dt>Patient</dt><dd>${!p.patientId ? '<span class="muted">Not linked to a patient</span>' : named
             ? `${esc(p.patientName)}${p.pttId ? ` <small class="muted">${esc(p.pttId)}</small>` : ""}${
               showName ? "" : ' <button type="button" class="lh-btn is-quiet" data-act="who">Hide</button>'}`
             : '<span class="muted">Hidden</span> <button type="button" class="lh-btn is-quiet" data-act="who">Show</button>'}</dd>
@@ -827,7 +838,8 @@ export function openPhoto(p, { onChange = () => {}, showName = false, showcase =
         await photoUpdate(p, {
           patientId: r.patient.id, patientName: r.patient.name, pttId: r.patient.pttId,
           apptDate: r.apptDate, takenDate: r.takenDate, ...tagFields(r), marketingOk: r.marketingOk, layout: r.layout,
-        }, "Details changed");
+        }, p.patientId && !r.patient.id ? `Patient removed${p.pttId ? ` (was ${p.pttId})` : ""}` : "Details changed");
+        if (!p.patientId) named = false;
         if (dlg.isConnected) draw();
         showToast("Photo details saved");
         onChange();
