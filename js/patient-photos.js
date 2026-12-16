@@ -83,6 +83,7 @@ export function agoText(k) {
 // The short line on an Image Bank tile: "Tx 3 Mar 2027 · 6 weeks after"
 export function photoWhen(p) {
   const d = daysBetween(p.apptDate, p.takenDate);
+  if (!p.apptDate) return p.takenDate ? `Photo ${dayText(p.takenDate)}` : "";
   return `Tx ${dayText(p.apptDate)}${d ? ` · ${spanText(d)} ${d > 0 ? "after" : "before"}` : ""}`;
 }
 
@@ -214,6 +215,7 @@ export function photoDetailsDialog({ file = null, photo = null, last = null, cou
     const was = photo || last || {};
     const lay0 = (photo && photo.layout) || hint || (last && last.layout) || "single";
     const hide0 = last ? last.hide !== false : true;
+    const noDate0 = !!(photo || last) && !was.apptDate;   // saved without a treatment date
     let pick = photo ? (photo.patientId ? { id: photo.patientId, name: photo.patientName, pttId: photo.pttId } : null)
       : last && last.patient ? (last.patient.id ? { ...last.patient } : null) : patient ? { ...patient } : null;
     let day = [];        // that day's bookings: [{ pid, name, time, staff, services }]
@@ -240,7 +242,9 @@ export function photoDetailsDialog({ file = null, photo = null, last = null, cou
                   <span class="pp-lay-t">${a}${b ? `<small>${b}</small>` : ""}</span></label>`).join("")}
               </div></div>
             <label class="lh-field"><span class="lh-label">Treatment date (the appointment)</span>
-              <input type="date" name="apptDate" max="${today}" value="${esc(was.apptDate || today)}" /></label>
+              <input type="date" name="apptDate" max="${today}" value="${noDate0 ? "" : esc(was.apptDate || today)}"${noDate0 ? " disabled" : ""} /></label>
+            <label class="pp-mkt"><input type="checkbox" name="noDate"${noDate0 ? " checked" : ""} />
+              <span>I don't know the treatment date</span></label>
             <div class="lh-field"><span class="lh-label">Patient${patient ? "" : ' <small class="muted">(optional: leave blank to show it only in the Image Bank and Before/After Gallery)</small>'}</span>
               <div class="pp-pick" data-role="chosen" hidden></div>
               <div class="pp-combo" data-role="ptbox">
@@ -271,7 +275,7 @@ export function photoDetailsDialog({ file = null, photo = null, last = null, cou
               <div class="pp-cons" data-role="cons"></div>
             </div>
             <label class="lh-field"><span class="lh-label">Photo taken</span>
-              <input type="date" name="takenDate" max="${today}" value="${esc(was.takenDate || today)}" />
+              <input type="date" name="takenDate" max="${today}" value="${esc(was.takenDate || (noDate0 ? "" : today))}" />
               <small class="muted">For a before-and-after, the day the after photo was taken.</small></label>
             <p class="pp-result" data-role="result"></p>
             <label class="pp-mkt"><input type="checkbox" name="mkt"${photo && photo.marketingOk ? " checked" : ""} />
@@ -456,6 +460,16 @@ export function photoDetailsDialog({ file = null, photo = null, last = null, cou
     }
 
     f.apptDate.addEventListener("change", () => { showResult(); loadDay(); });
+    f.noDate.addEventListener("change", () => {
+      const on = f.noDate.checked;
+      f.apptDate.disabled = on;
+      f.apptDate.value = on ? "" : (was.apptDate || today);
+      // "Photo taken" starts on today: cleared too, unless it was already saved with the photo
+      if (on && f.takenDate.value === today && !(photo && photo.takenDate)) f.takenDate.value = "";
+      else if (!on && !f.takenDate.value) f.takenDate.value = was.takenDate || today;
+      showResult();
+      loadDay();
+    });
     f.takenDate.addEventListener("input", showResult);
     dlg.addEventListener("click", (e) => {
       if (e.target.closest('[data-act="change"]')) {
@@ -476,12 +490,13 @@ export function photoDetailsDialog({ file = null, photo = null, last = null, cou
     form.addEventListener("submit", async (e) => {
       e.preventDefault();
       err.hidden = true;
-      const apptDate = f.apptDate.value;
-      const takenDate = f.takenDate.value || today;
+      const noDate = f.noDate.checked;
+      const apptDate = noDate ? "" : f.apptDate.value;
+      const takenDate = f.takenDate.value || (noDate ? "" : today);
       // Typed but not added yet: it still counts
       if (f.treatment.value.trim()) { addTag("tx", f.treatment.value); f.treatment.value = ""; }
       if (f.area.value.trim()) { addTag("ar", f.area.value); f.area.value = ""; }
-      if (!parseDateKey(apptDate)) { fail("Choose the treatment date."); return; }
+      if (!noDate && !parseDateKey(apptDate)) { fail("Choose the treatment date, or tick that you don't know it."); return; }
       if (apptDate > today || takenDate > today) { fail("Dates can't be in the future."); return; }
       if (!pick && qIn.value.trim()) {   // typed but not chosen: never saved without the patient by accident
         fail("Choose the patient from the list, or clear the box to save without a patient.");
@@ -745,8 +760,8 @@ export function openPhoto(p, { onChange = () => {}, showName = false, showcase =
           ${p.areas.length ? `<dt>${p.areas.length > 1 ? "Areas" : "Area"}</dt><dd>${esc(p.areas.join(", "))}</dd>` : ""}
           ${p.concerns.length ? `<dt>${p.concerns.length > 1 ? "Concerns" : "Concern"}</dt><dd>${esc(p.concerns.join(", "))}</dd>` : ""}
           ${BA[p.layout] ? `<dt>Type</dt><dd>${esc(BA[p.layout])}</dd>` : ""}
-          <dt>Treatment date</dt><dd>${esc(dayText(p.apptDate))} <small class="muted">${esc(agoText(p.apptDate))}</small></dd>
-          <dt>Photo taken</dt><dd>${esc(dayText(p.takenDate))} <small class="muted">${esc(resultText(p))}</small></dd>
+          <dt>Treatment date</dt><dd>${esc(dayText(p.apptDate) || "Not recorded")} <small class="muted">${esc(agoText(p.apptDate))}</small></dd>
+          <dt>Photo taken</dt><dd>${esc(dayText(p.takenDate) || "Not recorded")} <small class="muted">${esc(resultText(p))}</small></dd>
           <dt>Marketing</dt><dd>${p.marketingOk
             ? `Patient agreed${p.marketingBy ? ` (recorded by ${esc(p.marketingBy)}${p.marketingAt ? `, ${esc(stamp(p.marketingAt))}` : ""})` : ""}`
             : "Not agreed: clinical record only"}</dd>
@@ -1006,8 +1021,8 @@ export function mountPatientPhotos(root, patient, { onChange = () => {} } = {}) 
     shown.forEach((p) => { if (!groups.has(p.apptDate)) groups.set(p.apptDate, []); groups.get(p.apptDate).push(p); });
     body.innerHTML = chips + [...groups.entries()].sort((a, b) => b[0].localeCompare(a[0])).map(([k, ps]) => `
       <div class="ph-group">
-        <p class="ph-date"><b>${esc(dayText(k))}</b> · ${esc([...new Set(ps.map((p) => p.treatment))].join(", "))}
-          <span class="muted">· ${esc(agoText(k))}</span></p>
+        <p class="ph-date"><b>${esc(dayText(k) || "Treatment date not recorded")}</b> · ${esc([...new Set(ps.map((p) => p.treatment))].join(", "))}
+          ${k ? `<span class="muted">· ${esc(agoText(k))}</span>` : ""}</p>
         <div class="ph-grid">${ps.map(tileHtml).join("")}</div>
       </div>`).join("");
     watchThumbs(body, list);
