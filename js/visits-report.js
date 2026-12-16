@@ -12,7 +12,7 @@ const nice = (k) => { const d = parse(k); return d ? d.toLocaleDateString("en-AU
 const plural = (n, w) => `${n} ${w}${n === 1 ? "" : "s"}`;
 const PRESETS = [["30", "Last 30 days"], ["90", "Last 90 days"], ["180", "Last 6 months"], ["365", "Last 12 months"],
   ["year", "This year"], ["custom", "Choose dates"]];
-const SENT_HOW = { email: "Emailed", text: "Texted", call: "Called" };
+const SENT_HOW = { email: "Emailed", text: "Texted", call: "Called", chat: "Chatted", reply: "Replied" };
 const MAX_PICK = 250;   // patients in one campaign draft (the same limit as Apps Script)
 const SKELETON = '<div class="skeleton" style="height:320px;border-radius:14px"></div>';
 
@@ -268,8 +268,11 @@ function drawTools() {
     return rows.sort((a, b) => { const x = val(a), y = val(b); return (x < y ? -1 : x > y ? 1 : 0) * dir || a.p.name.localeCompare(b.p.name); });
   }
 
-  function draw() {
+  // keep: stay at the same place in the list (Show more, ticking everyone)
+  function draw(keep = false) {
     if (!st.data) return;
+    const oldBox = out.querySelector(".vr-scroll");
+    const at = keep && oldBox ? oldBox.scrollTop : 0;
     const base = matches(false);
     const rows = sorted(matches(true));
     const withNext = base.filter((r) => r.p.next).length;
@@ -277,7 +280,11 @@ function drawTools() {
     const card = (v, cls, num, label) => `<div class="inv-stat ${cls}${st.next === v ? " is-active" : ""}" data-next="${v}"
       role="button" tabindex="0"><strong>${num}</strong><span>${esc(label)}</span></div>`;
     const th = (k, l) => `<th data-sort="${k}" class="vr-sort${st.sort === k ? " is-on" : ""}">${esc(l)}${st.sort === k ? (st.dir < 0 ? " ↓" : " ↑") : ""}</th>`;
-    const sentText = (s) => (s ? `${SENT_HOW[s.how] || "Contacted"} ${esc(nice(String(s.at).slice(0, 10)))}${s.src ? ` · ${esc(s.src)}` : ""}` : "");
+    const logLine = (l) => `<span class="vr-log is-${esc(l.k)}"><b>${SENT_HOW[l.k] || "Contacted"}</b> ${
+      esc(new Date(l.a).toLocaleDateString("en-AU", { day: "numeric", month: "short" }))}${l.w ? ` · ${esc(l.w)}` : ""}${l.b ? ` · ${esc(l.b)}` : ""}</span>`;
+    const logHtml = (list) => (!list || !list.length ? '<small class="muted">Nothing in 90 days</small>'
+      : list.slice(0, 3).map(logLine).join("") + (list.length > 3
+        ? `<details class="vr-logmore"><summary>${list.length - 3} more</summary>${list.slice(3).map(logLine).join("")}</details>` : ""));
     out.innerHTML = `
       <p class="muted rp-range">${esc(nice(st.from))} – ${esc(nice(st.to))} · ${plural(rows.length, "patient")} · ${plural(visits, "visit")}${
         st.svcs.size ? ` for ${esc([...st.svcs].map((i) => st.data.services[i]).slice(0, 3).join(", "))}${st.svcs.size > 3 ? ` and ${st.svcs.size - 3} more` : ""}` : ""}${
@@ -287,9 +294,9 @@ function drawTools() {
         ${card("yes", "", withNext, "Have an upcoming visit")}
         ${card("no", base.length - withNext ? "is-warn" : "", base.length - withNext, "No upcoming visit")}
       </div>
-      ${rows.length ? `<section class="tb-card"><div class="rp-scroll"><table class="inv-table rp-table vr-table">
+      ${rows.length ? `<section class="tb-card"><div class="rp-scroll vr-scroll"><table class="inv-table rp-table vr-table">
         <thead><tr>${canMkt ? '<th class="vr-tick"><input type="checkbox" data-f="pickall" aria-label="Tick everyone in this list" title="Tick everyone in this list" /></th>' : ""}${th("name", "Patient")}${th("n", "Visits")}${th("lastDay", "Last matching visit")}${th("last", "Last visit (any)")}${
-          th("next", "Next booked")}<th>Contact</th></tr></thead>
+          th("next", "Next booked")}<th>Contact</th><th>Recent contact</th></tr></thead>
         <tbody>${rows.slice(0, st.show).map((r) => `<tr${canMkt && st.picked.has(r.p.id) ? ' class="is-picked"' : ""}>${canMkt ? tickCell(r.p) : ""}
           <td>${r.p.id ? `<a href="#/patient/${encodeURIComponent(r.p.id)}" target="_blank" rel="noopener">${esc(r.p.name || "Patient")}</a>` : esc(r.p.name || "—")}${
             r.p.dnc ? ' <span class="inv-flag is-warn">Do not contact</span>' : ""}</td>
@@ -298,14 +305,35 @@ function drawTools() {
           <td>${r.p.last && r.p.last !== r.lastDay ? esc(nice(r.p.last)) : '<span class="muted">same</span>'}</td>
           <td>${r.p.next ? `<strong>${esc(nice(r.p.next))}</strong><small class="muted">${esc(r.p.nextSvc.join(", "))}</small>`
             : '<span class="inv-flag">None booked</span>'}</td>
-          <td><small>${esc(r.p.mobile || "")}${r.p.mobile && r.p.email ? "<br>" : ""}${esc(r.p.email || "")}</small>${
-            r.p.sent ? `<small class="muted">${sentText(r.p.sent)}</small>` : ""}</td></tr>`).join("")}</tbody>
+          <td><small>${esc(r.p.mobile || "")}${r.p.mobile && r.p.email ? "<br>" : ""}${esc(r.p.email || "")}</small></td>
+          <td class="vr-logs">${logHtml(r.p.log)}</td></tr>`).join("")}</tbody>
       </table></div>
       ${rows.length > st.show ? `<p class="rp-note"><button type="button" class="lh-btn" data-act="more">Show ${Math.min(300, rows.length - st.show)} more</button>
         <span class="muted">of ${rows.length}</span></p>` : ""}</section>`
       : `<div class="tm-empty">${st.data.pts.length ? "Nobody matches these filters." : "No visits in these dates."}</div>`}`;
+    fitBox();
     drawPick();
+    const box = out.querySelector(".vr-scroll");
+    if (box && at) box.scrollTop = at;
   }
+
+  // The list scrolls in its own box, sized so the three boxes, the headings and the tick bar all fit on the screen
+  function fitBox() {
+    const box = out.querySelector(".vr-scroll");
+    const stats = out.querySelector(".inv-stats");
+    if (!box || !stats) return;
+    const tb = document.querySelector(".topbar");
+    const top = tb && getComputedStyle(tb).position !== "static" ? Math.max(0, tb.getBoundingClientRect().bottom) : 0;
+    const around = out.getBoundingClientRect().bottom - stats.getBoundingClientRect().top - box.offsetHeight;
+    const bar = pickEl.hidden ? 0 : pickEl.offsetHeight + 24;
+    box.style.maxHeight = `${Math.max(320, Math.round(window.innerHeight - top - around - bar - 24))}px`;
+  }
+  new ResizeObserver(fitBox).observe(pickEl);   // the tick bar appearing or going
+  const onSize = () => {
+    if (!out.isConnected) { window.removeEventListener("resize", onSize); return; }
+    fitBox();
+  };
+  window.addEventListener("resize", onSize);
 
   /* ---------- Ticking patients, and making a campaign draft ---------- */
 
@@ -357,7 +385,7 @@ function drawTools() {
       else full = true;
     });
     if (full) showToast(`Only the first ${MAX_PICK} were ticked. That's the most for one campaign.`);
-    draw();
+    draw(true);
   }
 
   function pickTitle() {
@@ -400,10 +428,10 @@ function drawTools() {
       .map(([d, s]) => `${d}: ${s.map((i) => st.data.services[i]).join(", ")}`).join(" | ");
     csv(`patient-visits-${st.from}-to-${st.to}.csv`, [
       ["Patient", "Mobile", "Email", "Do not contact", "Matching visits", "First matching visit", "Last matching visit",
-        "Last matching services", "Clinician", "Last visit (any)", "Next booked", "Next services", "Contacted (last 30 days)", "All matching visits"],
+        "Last matching services", "Clinician", "Last visit (any)", "Next booked", "Next services", "Recent contact (last 90 days)", "All matching visits"],
       ...rows.map((r) => [r.p.name, r.p.mobile, r.p.email, r.p.dnc ? "Yes" : "", r.n, r.firstDay, r.lastDay, r.lastSvcs.join(", "),
         r.lastStaff, r.p.last, r.p.next || "", r.p.nextSvc.join(", "),
-        r.p.sent ? `${SENT_HOW[r.p.sent.how] || "Contacted"} ${String(r.p.sent.at).slice(0, 10)}` : "", names(r)]),
+        (r.p.log || []).map((l) => `${SENT_HOW[l.k] || "Contacted"} ${String(l.a).slice(0, 10)}${l.w ? ` (${l.w})` : ""}`).join(" | "), names(r)]),
     ]);
   }
 
@@ -483,10 +511,10 @@ function drawTools() {
       st.data.services.forEach((s, i) => { if (s.toLowerCase().includes(q)) st.svcs.add(i); });
       st.show = 300; drawTools(); drawPanel(); draw();
     } else if (act === "svc-none") { st.svcs.clear(); drawTools(); drawPanel(); draw(); }
-    else if (act === "more") { st.show += 300; draw(); }
+    else if (act === "more") { st.show += 300; draw(true); }
     else if (act === "refresh") load(true);
     else if (act === "csv") exportCsv();
-    else if (act === "pick-clear") { st.picked.clear(); draw(); }
+    else if (act === "pick-clear") { st.picked.clear(); draw(true); }
     else if (act === "mk-email") makeDraft("email");
     else if (act === "mk-sms") makeDraft("sms");
   });
