@@ -106,8 +106,9 @@ export function emailTimelineFrom(plan) {
       .map((s) => s.replace(/^\s*[-•*]\s*/, "").trim()).filter(Boolean);
     if (!treatments.length) return;
     const date = str(t.date);
-    out.visits.push({ date, treatments });
-    String(t.pretreatment_instructions || "").split(/\n\s*\n/).map(str).filter(Boolean).forEach((text) => {
+    const notes = String(t.pretreatment_instructions || "").split(/\n\s*\n/).map(str).filter(Boolean);
+    out.visits.push({ date, treatments, notes });   // notes: shown under this step's treatment
+    notes.forEach((text) => {
       let n = out.instructions.find((x) => x.text === text);
       if (!n) { n = { text, dates: [] }; out.instructions.push(n); }
       if (date && !n.dates.includes(date)) n.dates.push(date);
@@ -217,21 +218,28 @@ function treatmentBlocksHtml({ items, links, accent = "#0284c7" }) {
   }).join("");
 }
 
-// The suggested timeline: month | treatments, then each pre-treatment instruction once
+// The suggested timeline: month | treatments, with each pre-treatment instruction under the treatment it's for
 function timelineBlockHtml({ timeline, accent = "#0284c7" }) {
   if (!timeline || !timeline.visits.length) return "";
   const cell = "padding:9px 0;vertical-align:top;border-bottom:1px solid #e5e7eb;";
-  const rows = timeline.visits.map((v) => `<tr>
+  const noteBox = (heading, text, margin) => `
+    <p style="margin:${margin};padding:10px 12px;background:#fff7ed;border-left:3px solid #f59e0b;">
+      <strong>${escapeHtml(heading)}</strong><br>${escapeHtml(text).replace(/\n/g, "<br>")}</p>`;
+  const rows = timeline.visits.map((v) => {
+    const heading = v.treatments.length > 1 ? "Before these treatments:" : "Before this treatment:";
+    return `<tr>
       <td style="${cell}padding-right:16px;white-space:nowrap;font-weight:bold;color:${accent};">${escapeHtml(v.date || "To be booked")}</td>
-      <td style="${cell}">${v.treatments.map(escapeHtml).join("<br>")}</td>
-    </tr>`).join("");
-  const notes = timeline.instructions.map((n) => `
-    <p style="margin:0 0 12px;padding:10px 12px;background:#fff7ed;border-left:3px solid #f59e0b;">
-      <strong>Before your treatment${n.dates.length ? ` (${escapeHtml(n.dates.join(", "))})` : ""}:</strong><br>${escapeHtml(n.text).replace(/\n/g, "<br>")}</p>`).join("");
+      <td style="${cell}">${v.treatments.map((t) => escapeHtml(t)).join("<br>")}${
+        (v.notes || []).map((text) => noteBox(heading, text, "8px 0 4px")).join("")}</td>
+    </tr>`;
+  }).join("");
+  // A draft opened before this update has no notes per step: show its instructions underneath, so none are lost
+  const older = timeline.visits.some((v) => Array.isArray(v.notes)) ? "" : (timeline.instructions || []).map((n) =>
+    noteBox(`Before your treatment${n.dates.length ? ` (${n.dates.join(", ")})` : ""}:`, n.text, "0 0 12px")).join("");
   return `
     <p style="margin:0 0 8px;font-weight:bold;font-size:16px;">Your suggested treatment timeline</p>
     <table role="presentation" cellpadding="0" cellspacing="0" style="border-collapse:collapse;width:100%;margin:0 0 16px;">${rows}</table>
-    ${notes}
+    ${older}
     <p style="margin:0 0 18px;color:#6b7280;font-size:13px;">These dates are a guide. We'll confirm each appointment with you when you book.</p>`;
 }
 

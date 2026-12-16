@@ -757,7 +757,7 @@ const FIELD_META = {
   discussion_notes: { ph: "Summary of the review…" },
   tl_date: { cls: "pe-tl-date", ph: "Month Year" },
   tl_treatment: { cls: "pe-strong", ph: "Treatment…" },
-  tl_pretreatment_instructions: { cls: "pe-tl-note", ph: "Pre-treatment instructions…" },
+  tl_pretreatment_instructions: { cls: "pe-tl-note", ph: "+ Add pre-treatment instructions" },
 };
 
 function linesHtml(v) {
@@ -788,7 +788,9 @@ export function fieldHtml(ref, value, inherit = "") {
     : from
       ? `<span class="pe-ph is-inherit" title="Click to change this treatment's area">${escapeHtml(from)}</span>`
       : `<span class="pe-ph">${escapeHtml(meta.ph || "Add…")}</span>`;
-  return `<div class="pe-field ${meta.cls || ""}" ${attrs} tabindex="0" role="button" title="Click to edit">${inner}</div>`;
+  // An empty pre-treatment instruction is a plain "+ Add" line, not a styled note
+  const cls = metaKey === "tl_pretreatment_instructions" && !v ? "" : meta.cls || "";
+  return `<div class="pe-field ${cls}" ${attrs} tabindex="0" role="button" title="Click to edit">${inner}</div>`;
 }
 
 // One field drawn from the plan as it is now (an empty treatment Area shows the concern's area)
@@ -847,7 +849,7 @@ function timelineHtml(timeline) {
       <div class="pe-tl-main">
         ${fieldHtml({ pf: "date", ti: i }, t.date)}
         ${fieldHtml({ pf: "treatment", ti: i }, t.treatment)}
-        ${t.pretreatment_instructions ? fieldHtml({ pf: "pretreatment_instructions", ti: i }, t.pretreatment_instructions) : ""}
+        ${fieldHtml({ pf: "pretreatment_instructions", ti: i }, t.pretreatment_instructions)}
       </div>
       <button type="button" class="pe-x" data-pe="remove-step" data-ti="${i}" title="Remove this step" aria-label="Remove step">${I.x}</button>
     </li>`).join("");
