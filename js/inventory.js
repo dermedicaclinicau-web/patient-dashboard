@@ -6545,7 +6545,11 @@ export async function mountInventory(container, { param = "", staff = null } = {
     const kset = e.target.closest("[data-ktset]");
     if (kset) { openSetKit(kset.dataset.ktset); return; }
     const kdays = e.target.closest("[data-ktdays]");
-    if (kdays) { openKitDays({ staff, products: st.products, uid: kdays.dataset.ktdays }); return; }
+    if (kdays) {
+      const person = (st.kitList || []).find((x) => x.uid === kdays.dataset.ktdays);
+      openKitDays({ staff, canAll: true, staffUid: kdays.dataset.ktdays, name: person ? person.name : "" });
+      return;
+    }
     const ts = e.target.closest("[data-tustep]");
     if (ts) {
       const inp = ts.parentElement.querySelector("input");

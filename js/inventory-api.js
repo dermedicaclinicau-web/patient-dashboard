@@ -6253,91 +6253,104 @@ export async function listReturns({ productId = "" } = {}) {
 // treatment record with a kit product, with the patient. units: + into the kit, − out of it.
 // Opened vials in JT storage (Dr Teh) are listed with countsInKit: false.
 export async function kitDayLedger(staffUid, key) {
-  const inDay = (d) => !!d && dayKey(d) === key;
-  const [daySnap, byThem, forThem, loans, useSnap, products] = await Promise.all([
-    getDoc(doc(db, "inv_kitdays", kitDayId(staffUid, key))),
+  return (await kitDaysLedger(staffUid, key, key)).get(key);
+}
+
+// The same for a run of days, read once. → Map(dateKey → { day, events })
+// adjust: true = only the portal's record was corrected, nothing physically moved.
+export async function kitDaysLedger(staffUid, fromKey, toKey) {
+  if (!KEY_RE.test(fromKey || "") || !KEY_RE.test(toKey || "") || toKey < fromKey) throw new Error("Choose the days to show.");
+  const keys = [];
+  for (let k = fromKey; k <= toKey && keys.length < 62; k = addDaysKey(k, 1)) keys.push(k);
+  const out = new Map(keys.map((k) => [k, { day: null, events: [] }]));
+
+  const [daySnaps, byThem, forThem, loans, useSnap, products] = await Promise.all([
+    Promise.all(keys.map((k) => getDoc(doc(db, "inv_kitdays", kitDayId(staffUid, k))))),
     getDocs(query(collection(db, "inv_moves"), where("byUid", "==", staffUid))),
     getDocs(query(collection(db, "inv_moves"), where("staffUid", "==", staffUid))).catch(() => ({ docs: [] })),
     listAllLoans().catch(() => []),
     getDocs(query(collection(db, "inv_usage"), where("byUid", "==", staffUid))),
     listProducts(),
   ]);
+  daySnaps.forEach((s, i) => { if (s.exists()) out.get(keys[i]).day = normaliseKitDay(s); });
   const per = new Map(products.map((p) => [p.id, Number(p.dosePer) || 0]));
-  const day = daySnap.exists() ? normaliseKitDay(daySnap) : null;
-  const events = [];
+  const useIds = new Set(useSnap.docs.map((d) => d.id));   // their own records (listed from the usage below)
   const seen = new Set();
-  const useIds = new Set(useSnap.docs.map((d) => d.id));   // their own records (already listed below)
 
   [...byThem.docs, ...forThem.docs].forEach((d) => {
     if (seen.has(d.id)) return;
     seen.add(d.id);
     const m = d.data() || {};
+    if (String(m.staffUid || m.byUid || "") !== staffUid) return;   // done by them, but for someone else's kit
     const at = toDate(m.at);
-    const k = KEY_RE.test(m.effectiveDate || "") ? m.effectiveDate : at ? dayKey(at) : "";
-    if (k !== key) return;
+    const slot = out.get(KEY_RE.test(m.effectiveDate || "") ? m.effectiveDate : at ? dayKey(at) : "");
+    if (!slot) return;
     const kitLines = (Array.isArray(m.lines) ? m.lines : []).filter((l) => l.loc === "kit");
     const kd = kitLines.reduce((a, l) => a + (Number(l.delta) || 0), 0);
     const each = per.get(m.productId) || 0;
-    let units = 0, text = "";
-    if (m.type === "kit-take") { units = kd * each; text = "Restock: taken from the Shelf"; }
-    else if (m.type === "kit-return") { units = kd * each; text = "Returned to the Shelf"; }
+    const otherRecord = m.staffUid === staffUid && !useIds.has(String(m.ref || ""));
+    let units = 0, text = "", adjust = false;
+    if (m.type === "kit-take") {
+      units = kd * each;
+      adjust = m.reason === "Already in kit";
+      text = adjust ? "Taken off the Shelf later (it was already in the kit)" : "Restock: taken from the Shelf";
+    } else if (m.type === "kit-return") { units = kd * each; text = "Returned to the Shelf"; }
     else if (m.type === "kit-discard") {
       const du = Number(m.discardUnits);
       units = -(Number.isFinite(du) ? du : Math.abs(kd) * each);
       text = `Discarded${m.reason ? `: ${m.reason}` : ""}`;
     } else if (m.type === "kit-count" && m.staffUid === staffUid) {
       units = Number(m.deltaUnits) || 0;
+      adjust = true;
       text = m.reason === "Kit set by admin" ? `Kit set by ${m.by || "an admin"}` : `Count difference accepted by ${m.by || "an admin"}`;
-    } else if (m.type === "kit-correct" && m.staffUid === staffUid && !useIds.has(String(m.ref || ""))) {
-      // Their own records already show the corrected amount; this is for a record under someone else, from this kit
-      units = kd; text = `Usage corrected by ${m.by || "an admin"}`;
-    }
-    else if (m.type === "kit-use" && m.staffUid === staffUid && !useIds.has(String(m.ref || ""))) {
-      units = kd;   // a paper record for another clinician, taken from this kit
+    } else if (m.type === "kit-correct" && otherRecord) {
+      units = kd;
+      text = `Usage corrected by ${m.by || "an admin"}`;
+    } else if (m.type === "kit-use" && otherRecord) {
+      units = kd;
       text = `Used on another clinician's paper record (entered by ${m.by || "an admin"})`;
-    }
-    else return;
+    } else return;
     if (!units) return;
-    events.push({ at, productId: m.productId, units: round1(units), kind: m.type, text,
+    slot.events.push({ at, productId: m.productId, units: round1(units), kind: m.type, text, adjust,
       batch: (kitLines[0] || {}).batch || "", note: String(m.note || ""), countsInKit: true });
   });
 
   loans.forEach((l) => {
-    if (!inDay(l.createdAt)) return;
+    const slot = l.createdAt ? out.get(dayKey(l.createdAt)) : null;
     const u = round1(l.units);
-    if (!u) return;
-    if (l.toUid === staffUid) events.push({ at: l.createdAt, productId: l.productId, units: u, kind: "take-in",
-      text: `Taken from ${l.fromName || "a colleague"}'s opened vial`, status: l.status, batch: l.batch || "", countsInKit: true });
-    if (l.fromUid === staffUid) events.push({ at: l.createdAt, productId: l.productId, units: -u, kind: "take-out",
-      text: `Taken by ${l.toName || "a colleague"}`, status: l.status, batch: l.batch || "", countsInKit: true });
+    if (!slot || !u) return;
+    const base = { at: l.createdAt, productId: l.productId, status: l.status, batch: l.batch || "", countsInKit: true };
+    if (l.toUid === staffUid) slot.events.push({ ...base, units: u, kind: "take-in", text: `Taken from ${l.fromName || "a colleague"}'s opened vial` });
+    if (l.fromUid === staffUid) slot.events.push({ ...base, units: -u, kind: "take-out", text: `Taken by ${l.toName || "a colleague"}` });
   });
 
   useSnap.docs.forEach((d) => {
     const u = d.data() || {};
     const at = toDate(u.at);
-    const k = KEY_RE.test(u.recordDate || "") ? u.recordDate : at ? dayKey(at) : "";
-    if (k !== key) return;
+    const slot = out.get(KEY_RE.test(u.recordDate || "") ? u.recordDate : at ? dayKey(at) : "");
+    if (!slot) return;
     (Array.isArray(u.lines) ? u.lines : []).forEach((l) => {
       if (l.kind !== "kit" && l.kind !== "vial") return;
       const total = round1(l.total);
       if (!total) return;
-      const batches = [...new Set((l.rows || []).map((r) => r.batch).filter(Boolean))];
-      events.push({
+      slot.events.push({
         at, productId: l.productId, units: -total, kind: "use",
-        // From a colleague's kit (paper record): shown here, but it came out of their kit, not this one
+        // From a colleague's kit (paper record): shown, but it came out of their kit, not this one
         countsInKit: l.kind === "kit" && (!l.kitUid || l.kitUid === staffUid),
         fromOtherKit: l.kind === "kit" && !!l.kitUid && l.kitUid !== staffUid,
         from: l.kind === "vial" ? ((l.rows || [])[0] || {}).from || "jt" : "kit",
         patientName: String(u.patientName || ""), patientId: String(u.patientId || ""),
         formName: String(u.formName || ""), submissionId: String(u.submissionId || ""),
-        paper: u.source === "paper", short: round1(l.short), batch: batches.join(", "),
+        paper: u.source === "paper", short: round1(l.short),
+        batch: [...new Set((l.rows || []).map((r) => r.batch).filter(Boolean))].join(", "),
       });
     });
   });
 
-  events.sort((a, b) => (a.at ? a.at.getTime() : 0) - (b.at ? b.at.getTime() : 0));
-  return { day, events };
+  out.forEach((x) => x.events.sort((a, b) => (a.at ? a.at.getTime() : 0) - (b.at ? b.at.getTime() : 0)));
+  return out;
 }
+
 
 /* ===================== Reporting → Kit reconciliation → History ===================== */
 // Every treatment record one injector saved (newest and oldest), for the kit ledger

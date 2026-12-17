@@ -137,6 +137,15 @@ function investKey(s) {
   if (/^(never|no)$/.test(n)) return "never";
   return null;
 }
+function freqKey(s) {
+  const n = norm(s);
+  if (/^(never|no|none|notcounted)$/.test(n)) return "never";
+  if (/^(daily|day|everyday)$/.test(n)) return "daily";
+  if (/^(weekly|week|onceaweek)$/.test(n)) return "weekly";
+  if (/^(monthly|month|onceamonth)$/.test(n)) return "monthly";
+  return null;
+}
+
 function whereKey(s) {
   const n = norm(s);
   if (/^(both|shelfandjt|shelfandjtstorage|all)$/.test(n)) return "both";

@@ -1,219 +1,323 @@
-// Inventory → Kits → Kit days: one injector's day, from the start count to the end count.
-// Everything that went into and out of their kit, who each unit was used on, and whether it adds up.
-// The portal's records and the old app's (StartOfDayLog sheet + wr_treatment_record) are shown together.
-import { listProducts, isKitProduct, kitDayLedger, dayKey } from "./inventory-api.js";
+// Inventory → Kits → Kit days: one injector's kit, day by day. Start count + units in − used − other out = should be left,
+// checked against the End of Day count and the next Start of Day count. Open a day to see every line, with the balance.
+import { listProducts, isKitProduct, kitDaysLedger, dayKey } from "./inventory-api.js";
 import { callApi } from "./appointments.js";
 
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 const r1 = (n) => Math.round((Number(n) || 0) * 10) / 10;
 const fmt = (n) => String(r1(n));
 const signed = (n) => `${n > 0 ? "+" : n < 0 ? "−" : ""}${fmt(Math.abs(n))}`;
-const keyDate = (k) => { const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(k || ""); return m ? new Date(+m[1], +m[2] - 1, +m[3]) : null; };
+const sum = (list) => r1(list.reduce((a, e) => a + e.units, 0));
+const isOff = (n) => n !== null && Math.abs(n) >= 0.05;
+const keyDate = (k) => { const [y, m, d] = k.split("-").map(Number); return new Date(y, m - 1, d); };
 const addDays = (k, n) => { const d = keyDate(k); d.setDate(d.getDate() + n); return dayKey(d); };
-const niceDay = (k) => { const d = keyDate(k); return d ? d.toLocaleDateString("en-AU", { weekday: "short", day: "numeric", month: "short", year: "numeric" }) : ""; };
+const shortDay = (k) => keyDate(k).toLocaleDateString("en-AU", { day: "numeric", month: "short" });
+const rowDay = (k) => (k === dayKey() ? "Today" : keyDate(k).toLocaleDateString("en-AU", { weekday: "short", day: "numeric", month: "short" }));
 const timeOf = (d) => (d instanceof Date && !isNaN(d) ? d.toLocaleTimeString("en-AU", { hour: "numeric", minute: "2-digit" }) : "");
-const atTime = (key, hhmm) => { if (!/^\d{2}:\d{2}$/.test(hhmm || "")) return null; const d = new Date(`${key}T${hhmm}:00`); return isNaN(d) ? null : d; };
-const OLD = '<span class="kd-tag">Old app</span>';
+const LOOK_BACK = 7;   // days read before the first one shown, to find the count it carries on from
+
+// Does this line change what's physically in the kit?
+const inKit = (e) => e.countsInKit !== false && !e.adjust;
+
+const countOf = (part, pid) => {
+  const it = part && (part.items || []).find((x) => x.productId === pid);
+  return it ? { value: r1(it.counted), at: part.at, batches: [...new Set((it.rows || []).map((r) => r.batch).filter(Boolean))] } : null;
+};
+
+// Every day for one product, oldest first, with the balance carried from day to day. Each count resets the balance,
+// so a difference shows once, on the count that found it.
+function buildDays(pid, data) {
+  let bal = null;
+  return [...data].map(([key, { day, events }]) => {
+    const list = events.filter((e) => e.productId === pid);
+    const start = countOf(day && day.start, pid);
+    const end = countOf(day && day.end, pid);
+    const notInjecting = !!(day && day.start && day.start.notInjecting);
+    // A time only counts when it's from that day. Paper records have no real time.
+    const ms = (d) => (d instanceof Date && !isNaN(d) && dayKey(d) === key ? d.getTime() : null);
+    const tOf = (e) => (e.paper ? null : ms(e.at));
+    const tS = start ? ms(start.at) : null, tE = end ? ms(end.at) : null;
+    const pre = list.filter((e) => tS !== null && tOf(e) !== null && tOf(e) < tS);
+    // A treatment saved after the end count was still used before it
+    const post = list.filter((e) => !pre.includes(e) && e.kind !== "use" && tE !== null && tOf(e) !== null && tOf(e) > tE);
+    const mid = list.filter((e) => !pre.includes(e) && !post.includes(e));
+    const seq = [];
+    const walk = (l) => l.forEach((e) => {
+      if (inKit(e) && bal !== null) bal = r1(bal + e.units);
+      seq.push({ e, bal: inKit(e) ? bal : null });
+    });
+
+    walk(pre);
+    const startDiff = start && bal !== null ? r1(start.value - bal) : null;
+    if (start) { bal = start.value; seq.push({ count: "Start of day count", c: start, diff: startDiff, bal }); }
+    walk(mid);
+    const should = bal;
+    const endDiff = end && should !== null ? r1(end.value - should) : null;
+    if (end) { bal = end.value; seq.push({ count: "End of day count", c: end, diff: endDiff, bal }); }
+    walk(post);
+
+    const kit = list.filter(inKit);
+    const uses = kit.filter((e) => e.kind === "use");
+    const moves = kit.filter((e) => e.kind !== "use");
+    const past = key < dayKey();
+    const noStart = !start && !notInjecting && kit.length > 0;
+    const noEnd = past && !end && (!!start || kit.length > 0);
+    return {
+      key, start, end, startDiff, endDiff, should, left: bal, notInjecting, seq, moves, uses, past, noStart, noEnd,
+      used: r1(-sum(uses)), patients: new Set(uses.map((e) => e.patientId || e.patientName)).size,
+      offKit: r1(-sum(list.filter((e) => e.kind === "use" && e.countsInKit === false))),
+      unitsIn: sum(moves.filter((e) => e.units > 0)), unitsOut: sum(moves.filter((e) => e.units < 0)),
+      quiet: !list.length && !start && !end && !notInjecting,
+      check: isOff(startDiff) || isOff(endDiff) || noStart || noEnd || (notInjecting && uses.length > 0),
+    };
+  });
+}
 
 // canAll: choose any injector (Admins and JT approvers). Otherwise only the person logged in.
-export async function openKitDays({ staff, canAll = false, staffUid = "", date = "" } = {}) {
-  const st = { uid: staffUid || staff.uid, key: date || dayKey(), products: null, seq: 0 };
+export async function openKitDays({ staff, canAll = false, staffUid = "", name = "", date = "" } = {}) {
+  injectCss();
+  const today = dayKey();
+  const from0 = date && date <= today ? date : "";
+  const st = {
+    uid: staffUid || staff.uid, name: name || (!staffUid || staffUid === staff.uid ? staff.name || "" : ""),
+    range: 14, to: from0 || today, quiet: false, open: new Set(from0 ? [from0] : []), products: null, data: null, seq: 0,
+  };
   const dlg = document.createElement("dialog");
-  dlg.className = "lh-dialog kd-dlg";
+  dlg.className = "lh-dialog kdx";
   dlg.innerHTML = `
-    <div class="kd-head"><h3>Kit days</h3><span class="inv-spacer"></span>
+    <div class="kdx-head"><div><h3>Kit days</h3><p data-role="who"></p></div>
       <button type="button" class="hx-x" data-act="close" aria-label="Close">×</button></div>
-    <div class="kd-tools">
-      ${canAll ? '<select class="fb-select" data-f="who" aria-label="Injector"><option>Loading staff…</option></select>' : ""}
-      <button type="button" class="lh-btn is-quiet" data-act="prev" aria-label="Previous day">‹</button>
-      <input type="date" class="fe-input" data-f="date" max="${dayKey()}" value="${st.key}" aria-label="Day" />
-      <button type="button" class="lh-btn is-quiet" data-act="next" aria-label="Next day">›</button>
-      <button type="button" class="rc-link" data-act="today">Today</button>
+    <div class="kdx-tools">
+      ${canAll ? `<select class="fb-select" data-f="who" aria-label="Injector"><option value="${esc(st.uid)}">${esc(st.name || "Loading staff…")}</option></select>` : ""}
+      <span class="kdx-seg">${[7, 14, 30].map((n) => `<button type="button" data-range="${n}">${n} days</button>`).join("")}</span>
+      <span class="kdx-nav"><button type="button" class="lh-btn is-quiet" data-act="prev" aria-label="Earlier">‹</button>
+        <strong data-role="span"></strong>
+        <button type="button" class="lh-btn is-quiet" data-act="next" aria-label="Later">›</button></span>
+      <label class="fe-check"><input type="checkbox" data-f="quiet" /> Show days with nothing recorded</label>
     </div>
-    <div data-role="body"><div class="skeleton sm"></div></div>`;
+    <div data-role="body"></div>`;
   document.body.appendChild(dlg);
   dlg.addEventListener("close", () => dlg.remove());
   dlg.showModal();
-  const body = dlg.querySelector('[data-role="body"]');
-  const dateIn = dlg.querySelector('[data-f="date"]');
+  const $ = (r) => dlg.querySelector(`[data-role="${r}"]`);
+  const firstDay = () => addDays(st.to, -(st.range - 1));
+
+  function syncTools() {
+    $("who").textContent = `${st.name ? `${st.name}: ` : ""}what went in, what was used, and whether it adds up each day.`;
+    $("span").textContent = `${shortDay(firstDay())} to ${st.to === today ? "today" : shortDay(st.to)}`;
+    dlg.querySelectorAll("[data-range]").forEach((b) => b.classList.toggle("is-on", Number(b.dataset.range) === st.range));
+    dlg.querySelector('[data-act="next"]').disabled = st.to >= today;
+  }
 
   if (canAll) {
     callApi({ action: "staffList" }).then((r) => {
       const list = (r && Array.isArray(r.staff) ? r.staff : []).filter((s) => s.name);
+      const me = list.find((s) => s.id === st.uid);
+      if (me) st.name = me.name;
       const opt = (s) => `<option value="${esc(s.id)}"${s.id === st.uid ? " selected" : ""}>${esc(s.name)}</option>`;
       const inj = list.filter((s) => s.injector), rest = list.filter((s) => !s.injector);
-      dlg.querySelector('[data-f="who"]').innerHTML =
-        `${inj.length ? `<optgroup label="Injectors">${inj.map(opt).join("")}</optgroup>` : ""}${
-          rest.length ? `<optgroup label="Everyone else">${rest.map(opt).join("")}</optgroup>` : ""}`;
-    }).catch(() => {});
+      dlg.querySelector('[data-f="who"]').innerHTML = (me ? "" : opt({ id: st.uid, name: st.name || "This person" }))
+        + (inj.length ? `<optgroup label="Injectors">${inj.map(opt).join("")}</optgroup>` : "")
+        + (rest.length ? `<optgroup label="Everyone else">${rest.map(opt).join("")}</optgroup>` : "");
+      syncTools();
+    }).catch((err) => console.warn("Staff list not loaded:", err));
   }
 
-  function go(key) {
-    if (!key || key > dayKey()) return;
-    st.key = key;
-    dateIn.value = key;
-    load();
-  }
   dlg.addEventListener("click", (e) => {
+    const rg = e.target.closest("[data-range]");
+    if (rg) { st.range = Number(rg.dataset.range); load(); return; }
     const a = e.target.closest("[data-act]");
-    if (!a) return;
-    if (a.dataset.act === "close") dlg.close();
-    if (a.dataset.act === "prev") go(addDays(st.key, -1));
-    if (a.dataset.act === "next") go(addDays(st.key, 1));
-    if (a.dataset.act === "today") go(dayKey());
+    if (a) {
+      if (a.dataset.act === "close") { dlg.close(); return; }
+      const to = addDays(st.to, a.dataset.act === "prev" ? -st.range : st.range);
+      st.to = to > today ? today : to;
+      load();
+      return;
+    }
+    if (e.target.closest("a")) return;
+    const row = e.target.closest("[data-day]");
+    if (!row) return;
+    const k = row.dataset.day;
+    if (st.open.has(k)) st.open.delete(k); else st.open.add(k);
+    draw();
   });
   dlg.addEventListener("change", (e) => {
-    if (e.target.dataset.f === "date") go(e.target.value);
-    if (e.target.dataset.f === "who") { st.uid = e.target.value; load(); }
+    if (e.target.dataset.f === "quiet") { st.quiet = e.target.checked; draw(); }
+    if (e.target.dataset.f === "who") {
+      st.uid = e.target.value;
+      st.name = e.target.options[e.target.selectedIndex].text;
+      st.open.clear();
+      load();
+    }
   });
 
   async function load() {
     const my = ++st.seq;
-    body.innerHTML = '<div class="skeleton sm"></div>';
+    syncTools();
+    st.data = null;
+    $("body").innerHTML = '<div class="skeleton" style="height:260px;border-radius:14px"></div>';
     try {
-      if (!st.products) st.products = (await listProducts()).filter((p) => isKitProduct(p));
-      const [mine, old] = await Promise.all([
-        kitDayLedger(st.uid, st.key),
-        callApi({ action: "inventory", op: "kitDay", staffUid: st.uid, date: st.key })
-          .catch((e) => ({ problem: (e && e.message) || "The old app's records couldn't be read." })),
+      const [products, data] = await Promise.all([
+        st.products || listProducts(), kitDaysLedger(st.uid, addDays(firstDay(), -LOOK_BACK), st.to),
       ]);
       if (my !== st.seq || !dlg.isConnected) return;
-      body.innerHTML = draw(mine, old || {});
+      st.products = products;
+      st.data = data;
+      draw();
     } catch (err) {
-      console.error("Kit day failed:", err);
-      if (my === st.seq) {
-        body.innerHTML = `<div class="tm-empty is-error">${esc(err && err.code === "permission-denied"
-          ? "Your access doesn't include this injector's kit." : "Couldn't load this day. Try again.")}</div>`;
-      }
+      console.error("Kit days failed:", err);
+      if (my !== st.seq || !dlg.isConnected) return;
+      $("body").innerHTML = `<div class="tm-empty is-error">${esc(err && err.code === "permission-denied"
+        ? "Your access doesn't include this injector's kit." : "Couldn't load these days. Try again.")}</div>`;
     }
   }
 
-  function draw(mine, old) {
-    const kitPs = st.products || [];
-    const legacyP = kitPs.find((p) => /xeomin/i.test(p.name)) || kitPs[0] || null;
-    const groups = new Map();
-    const g = (pid) => {
-      if (!groups.has(pid)) {
-        groups.set(pid, { p: kitPs.find((x) => x.id === pid) || { id: pid, name: "Product", doseUnit: "units" },
-          lines: [], start: null, end: null });
-      }
-      return groups.get(pid);
-    };
-
-    // The portal: Start / End of Day counts, and everything in between
-    const day = mine.day;
-    if (day && day.start) (day.start.items || []).forEach((it) => {
-      g(it.productId).start = { value: Number(it.counted) || 0, at: day.start.at, batches: (it.rows || []).map((x) => x.batch).filter(Boolean) };
-    });
-    if (day && day.end) (day.end.items || []).forEach((it) => {
-      g(it.productId).end = { value: Number(it.counted) || 0, at: day.end.at };
-    });
-    (mine.events || []).forEach((e) => g(e.productId).lines.push(e));
-
-    // The old app: StartOfDayLog and its Wrinkle Relaxer records
-    const sheet = Array.isArray(old.sheet) ? old.sheet : [];
-    const wr = Array.isArray(old.wr) ? old.wr : [];
-    if (legacyP && (sheet.length || wr.length)) {
-      const L = g(legacyP.id);
-      const sod = sheet.filter((r) => r.kind === "SOD");
-      if (!L.start && sod.length) {
-        L.start = { value: sod.reduce((a, r) => a + r.count, 0), old: true,
-          batches: [...new Set(sod.map((r) => r.batch).filter((b) => b && b !== "N/A"))] };
-      }
-      sheet.forEach((r) => {
-        const at = r.at ? new Date(r.at) : null;
-        const base = { at, batch: r.batch && r.batch !== "N/A" ? r.batch : "", old: true, countsInKit: true };
-        if (r.kind === "RESTOCK") L.lines.push({ ...base, units: r.count, text: "Restock: new vial" });
-        else if (r.kind === "BORROW-IN") L.lines.push({ ...base, units: r.count, text: `Taken from a colleague${r.note ? ` (${r.note})` : ""}` });
-        else if (r.kind === "BORROW-OUT") L.lines.push({ ...base, units: -r.count, text: `Taken by a colleague${r.note ? ` (${r.note})` : ""}` });
-        else if (r.kind === "VOID") L.lines.push({ ...base, units: 0, info: true, text: r.note || "A restock was voided" });
-      });
-      wr.forEach((w) => L.lines.push({
-        at: atTime(st.key, w.time), units: -w.units, kind: "use", old: true, countsInKit: true,
-        patientName: w.patientName, formName: "Wrinkle Relaxer record",
-        areas: w.lines.map((d) => `${d.area} ${fmt(d.units)}`).join(", "),
-        batch: [...new Set(w.lines.map((d) => d.batch).filter(Boolean))].join(", "),
-      }));
-      if (!L.end && old.next) L.end = { value: old.next.count, old: true, nextDate: old.next.date };
-    }
-
-    const name = old.staffName || "This injector";
-    const notes = [
-      day && day.start && day.start.notInjecting ? `<p class="kd-note">${esc(name)} said they weren't injecting today.</p>` : "",
-      old.problem ? `<p class="kd-note is-warn">Old app: ${esc(old.problem)}</p>` : "",
-    ].join("");
-    if (!groups.size) {
-      return `${notes}<div class="tm-empty">Nothing recorded for ${esc(name)} on ${esc(niceDay(st.key))}.</div>`;
-    }
-    return notes + [...groups.values()].map((G) => section(G, name)).join("");
+  function draw() {
+    if (!st.data) return;
+    const html = st.products.filter(isKitProduct).map(productHtml).join("");
+    $("body").innerHTML = html || `<div class="tm-empty">Nothing recorded for ${esc(st.name || "this injector")} on these days.</div>`;
   }
 
-  function lineHtml(x, u) {
-    const tags = [
-      x.old ? OLD : "", x.paper ? '<span class="kd-tag">Paper</span>' : "",
-      x.batch ? `<span class="kd-tag">Batch ${esc(x.batch)}</span>` : "",
-      x.status ? `<span class="kd-tag">${esc(x.status === "unconfirmed" ? "Waiting for confirmation" : x.status === "disputed" ? "Disputed" : "Confirmed")}</span>` : "",
-      x.short > 0 ? `<span class="kd-tag is-warn">Saved short by ${fmt(x.short)}</span>` : "",
-      x.fromOtherKit ? '<span class="kd-tag">From a colleague\'s kit, not this one</span>'
-        : x.countsInKit === false ? `<span class="kd-tag">From ${x.from === "shelf" ? "the Shelf's" : "JT storage's"} opened vial, not a kit</span>` : "",
-    ].join("");
-    let main;
-    if (x.kind === "use") {
-      const who = x.patientId
-        ? `<a href="#/patient/${encodeURIComponent(x.patientId)}" target="_blank" rel="noopener">${esc(x.patientName || "a patient")}</a>`
-        : `<strong>${esc(x.patientName || "a patient")}</strong>`;
-      const form = x.submissionId
-        ? `<a href="#/form-record/${encodeURIComponent(x.submissionId)}" target="_blank" rel="noopener">${esc(x.formName || "record")}</a>`
-        : esc(x.formName || "");
-      main = `Used on ${who}${form ? ` · ${form}` : ""}${x.areas ? `<small>${esc(x.areas)}</small>` : ""}`;
-    } else {
-      main = esc(x.text || "");
-    }
-    const amt = x.info ? "" : `<span class="kd-n ${x.units > 0 ? "is-in" : "is-out"}${x.countsInKit === false ? " is-off" : ""}">${signed(x.units)}</span>`;
-    return `<div class="kd-row${x.info ? " is-info" : ""}"><span class="kd-t">${esc(timeOf(x.at))}</span>
-      <span class="kd-main">${main}${tags ? `<span class="kd-tags">${tags}</span>` : ""}</span>${amt}</div>`;
-  }
+  function productHtml(p) {
+    const u = p.doseUnit || "units";
+    const days = buildDays(p.id, st.data).filter((r) => r.key >= firstDay());
+    const live = days.filter((r) => !r.quiet);
+    if (!live.length) return "";
+    const all = (pick) => r1(live.reduce((a, r) => a + pick(r), 0));
+    const ofKind = (...k) => all((r) => sum(r.moves.filter((e) => k.includes(e.kind))));
+    const used = all((r) => r.used), offKit = all((r) => r.offKit);
+    const treatments = live.reduce((a, r) => a + r.uses.length, 0);
+    const colleagues = ofKind("take-in", "take-out"), out = ofKind("kit-discard", "kit-return");
+    const net = all((r) => (r.startDiff || 0) + (r.endDiff || 0));
+    const toCheck = live.filter((r) => r.check).length;
+    const left = days[days.length - 1].left;
+    const max = Math.max(1, ...live.map((r) => r.used));
+    const tile = (label, value, sub = "", tone = "") => `<div class="kdx-tile${tone ? ` is-${tone}` : ""}"><span>${esc(label)}</span>
+      <b>${esc(value)}</b><small>${esc(sub)}</small></div>`;
+    const shown = (st.quiet ? days : live).slice().reverse();
+    const hidden = days.length - live.length;
 
-  function section(G, name) {
-    const u = G.p.doseUnit || "units";
-    const lines = G.lines.slice().sort((a, b) => (a.at ? a.at.getTime() : 9e15) - (b.at ? b.at.getTime() : 9e15));
-    const counted = lines.filter((x) => !x.info && x.countsInKit !== false && x.units);
-    const sum = r1(counted.reduce((a, x) => a + x.units, 0));
-    const expected = G.start ? r1(G.start.value + sum) : null;
-    const diff = expected !== null && G.end ? r1(G.end.value - expected) : null;
-    const usedOn = lines.filter((x) => x.kind === "use");
-    const usedTotal = r1(-usedOn.reduce((a, x) => a + x.units, 0));
-    const patients = new Set(usedOn.map((x) => x.patientName)).size;
-
-    const startRow = G.start
-      ? `<div class="kd-row is-count"><span class="kd-t">${esc(timeOf(G.start.at))}</span>
-          <span class="kd-main"><strong>Start of day count</strong><span class="kd-tags">${G.start.old ? OLD : ""}${
-            G.start.batches && G.start.batches.length ? `<span class="kd-tag">Batch ${esc(G.start.batches.join(", "))}</span>` : ""}</span></span>
-          <span class="kd-n">${fmt(G.start.value)} ${esc(u)}</span></div>`
-      : '<div class="kd-row is-count"><span class="kd-t"></span><span class="kd-main muted">No start of day count</span><span class="kd-n">—</span></div>';
-    const sumRow = expected !== null
-      ? `<div class="kd-row is-sum"><span class="kd-t"></span><span class="kd-main">Should be left: ${fmt(G.start.value)}${
-          counted.map((x) => ` ${x.units > 0 ? "+" : "−"} ${fmt(Math.abs(x.units))}`).join("")}</span>
-          <span class="kd-n">${fmt(expected)} ${esc(u)}</span></div>` : "";
-    const endRow = G.end
-      ? `<div class="kd-row is-count"><span class="kd-t">${esc(timeOf(G.end.at))}</span>
-          <span class="kd-main"><strong>${G.end.nextDate ? `Next start count (${esc(niceDay(G.end.nextDate))})` : "End of day count"}</strong>${
-            G.end.old ? `<span class="kd-tags">${OLD}</span>` : ""}</span>
-          <span class="kd-n">${fmt(G.end.value)} ${esc(u)}</span></div>`
-      : '<div class="kd-row is-count"><span class="kd-t"></span><span class="kd-main muted">No end of day count yet</span><span class="kd-n">—</span></div>';
-
-    const verdict = diff === null
-      ? `<p class="kd-verdict">Can't check this day: ${!G.start ? "there's no start count" : "there's no end count yet"}.</p>`
-      : Math.abs(diff) < 0.05 ? '<p class="kd-verdict is-ok">✓ Adds up.</p>'
-      : diff < 0 ? `<p class="kd-verdict is-warn">${fmt(-diff)} ${esc(u)} not accounted for.</p>`
-      : `<p class="kd-verdict is-warn">${fmt(diff)} ${esc(u)} more than expected.</p>`;
-
-    return `<section class="kd-sec">
-      <div class="kd-sec-head"><strong>${esc(name)} · ${esc(G.p.name)}</strong>
-        <span class="muted">${esc(niceDay(st.key))}${usedOn.length ? ` · ${fmt(usedTotal)} ${esc(u)} on ${patients} patient${patients === 1 ? "" : "s"}` : ""}</span></div>
-      ${startRow}${lines.map((x) => lineHtml(x, u)).join("")}${sumRow}${endRow}${verdict}
+    return `<section class="kdx-sec"><h4>${esc(p.name)}</h4>
+      <div class="kdx-tiles">
+        ${tile("Restocked", signed(ofKind("kit-take")), u, "in")}
+        ${tile("Used on patients", fmt(used), `${treatments} treatment${treatments === 1 ? "" : "s"}${offKit ? ` · ${fmt(offKit)} more not from this kit` : ""}`)}
+        ${colleagues ? tile("Colleagues", signed(colleagues), "taken or given") : ""}
+        ${out ? tile("Discarded or returned", signed(out), u) : ""}
+        ${tile(st.to === today ? "Should be in the kit now" : "Left at the end", left === null ? "—" : fmt(left), left === null ? "needs a count" : u)}
+        ${tile("Not accounted for", net ? signed(net) : "0", toCheck ? `${toCheck} day${toCheck === 1 ? "" : "s"} to check` : "every day adds up",
+          isOff(net) || toCheck ? "warn" : "ok")}
+      </div>
+      <div class="kdx-scroll"><table class="kdx-table">
+        <thead><tr><th>Day</th><th class="n">Start</th><th class="n">In</th><th>Used on patients</th><th class="n">Other out</th>
+          <th class="n">Should be left</th><th class="n">End</th><th>Check</th></tr></thead>
+        <tbody>${shown.map((r) => dayHtml(r, u, max)).join("")}</tbody></table></div>
+      ${hidden && !st.quiet ? `<p class="kdx-note">${hidden} day${hidden === 1 ? "" : "s"} with nothing recorded ${hidden === 1 ? "is" : "are"} hidden.</p>` : ""}
     </section>`;
   }
 
+  function flagsHtml(r) {
+    const f = [];
+    const gap = (label, n) => f.push([n < 0 ? "bad" : "warn", `${label}: ${fmt(Math.abs(n))} ${n < 0 ? "missing" : "extra"}`]);
+    if (r.notInjecting) f.push(r.uses.length ? ["warn", "Said not injecting"] : ["", "Not injecting"]);
+    if (isOff(r.startDiff)) gap("Start", r.startDiff);
+    if (isOff(r.endDiff)) gap("End", r.endDiff);
+    if (r.noStart) f.push(["warn", "No start count"]);
+    if (r.noEnd) f.push(["warn", "No end count"]);
+    if (!r.past && !r.end && !r.notInjecting && !r.quiet) f.push(["", "In progress"]);
+    if (!f.length && r.end) f.push(["ok", "✓ Adds up"]);
+    return f.map(([t, l]) => `<span class="kdx-flag${t ? ` is-${t}` : ""}">${esc(l)}</span>`).join(" ");
+  }
+
+  function dayHtml(r, u, max) {
+    const open = st.open.has(r.key);
+    const n = (v) => (v ? signed(v) : '<span class="kdx-dim">—</span>');
+    const c = (x) => (x ? `<b>${fmt(x.value)}</b><small>${esc(timeOf(x.at))}</small>` : '<span class="kdx-dim">—</span>');
+    return `<tr class="kdx-day${r.check ? " is-check" : ""}${open ? " is-open" : ""}" data-day="${r.key}">
+        <td><button type="button" class="kdx-dbtn" aria-expanded="${open}"><i>${open ? "▾" : "▸"}</i>${esc(rowDay(r.key))}</button></td>
+        <td class="n">${c(r.start)}</td><td class="n is-in">${n(r.unitsIn)}</td>
+        <td>${r.used ? `<span class="kdx-use"><b>${fmt(r.used)}</b><small>${r.patients} patient${r.patients === 1 ? "" : "s"}</small></span>
+          <span class="kdx-bar"><i style="width:${Math.max(3, Math.round((r.used / max) * 100))}%"></i></span>` : '<span class="kdx-dim">—</span>'}</td>
+        <td class="n">${n(r.unitsOut)}</td>
+        <td class="n">${r.should === null ? '<span class="kdx-dim">—</span>' : fmt(r.should)}</td>
+        <td class="n">${c(r.end)}</td><td>${flagsHtml(r)}</td></tr>
+      ${open ? `<tr class="kdx-detail"><td colspan="8">${r.seq.length ? r.seq.map((x) => lineHtml(x, u)).join("")
+        : '<p class="kdx-note">Nothing recorded this day.</p>'}</td></tr>` : ""}`;
+  }
+
+  function lineHtml(x, u) {
+    const balance = `<span class="kdx-bal">${x.bal === null ? "" : `${fmt(x.bal)} left`}</span>`;
+    if (x.count) {
+      const d = x.diff;
+      const note = isOff(d) ? `${fmt(Math.abs(d))} ${esc(u)} ${d < 0 ? "fewer" : "more"} than expected`
+        : d === null ? "Nothing earlier to compare it with" : "Matches what was expected";
+      return `<div class="kdx-line is-count${isOff(d) ? " is-off" : ""}"><span class="kdx-time">${esc(timeOf(x.c.at))}</span>
+        <span class="kdx-main"><strong>${x.count}: ${fmt(x.c.value)} ${esc(u)}</strong>
+          <small>${note}${x.c.batches.length ? ` · Batch ${esc(x.c.batches.join(", "))}` : ""}</small></span><span></span>${balance}</div>`;
+    }
+    const e = x.e;
+    let main = esc(e.text || "");
+    if (e.kind === "use") {
+      const who = e.patientId ? `<a href="#/patient/${encodeURIComponent(e.patientId)}" target="_blank" rel="noopener">${esc(e.patientName || "a patient")}</a>`
+        : `<strong>${esc(e.patientName || "a patient")}</strong>`;
+      const link = !e.submissionId ? "" : /^paper_/.test(e.submissionId)
+        ? `https://drive.google.com/file/d/${encodeURIComponent(e.submissionId.slice(6))}/view` : `#/form-record/${encodeURIComponent(e.submissionId)}`;
+      const form = esc(e.formName || "record");
+      main = `${who} · ${link ? `<a href="${link}" target="_blank" rel="noopener">${form}</a>` : form}`;
+    }
+    const tags = [
+      e.batch && `Batch ${e.batch}`, e.paper && "Paper",
+      e.status && (e.status === "unconfirmed" ? "Waiting for confirmation" : e.status === "disputed" ? "Disputed" : "Confirmed"),
+      e.short > 0 && `Saved short by ${fmt(e.short)}`,
+      e.adjust && "Portal record corrected, the kit didn't change",
+      e.fromOtherKit ? "From a colleague's kit" : e.countsInKit === false && `From the opened vial ${e.from === "shelf" ? "on the Shelf" : "in JT storage"}`,
+    ].filter(Boolean).join(" · ");
+    return `<div class="kdx-line${inKit(e) ? "" : " is-info"}"><span class="kdx-time">${esc(e.paper ? "" : timeOf(e.at))}</span>
+      <span class="kdx-main">${main}${tags ? `<small>${esc(tags)}</small>` : ""}</span>
+      <span class="kdx-amt ${e.units > 0 ? "is-in" : "is-out"}">${signed(e.units)}</span>${balance}</div>`;
+  }
+
   load();
+}
+
+function injectCss() {
+  if (document.getElementById("kdx-css")) return;
+  const s = document.createElement("style");
+  s.id = "kdx-css";
+  s.textContent = `
+.lh-dialog.kdx{width:min(1060px,96vw);max-width:none;max-height:92vh;overflow:auto;padding:20px}
+.kdx-head{display:flex;justify-content:space-between;gap:12px;margin-bottom:12px}
+.kdx-head h3{margin:0;font-size:18px}.kdx-head p{margin:2px 0 0;font-size:13px;color:#64748b}
+.kdx-tools{display:flex;flex-wrap:wrap;align-items:center;gap:10px 14px;margin-bottom:14px}
+.kdx-seg{display:inline-flex;border:1px solid #e2e8f0;border-radius:10px;overflow:hidden}
+.kdx-seg button{border:0;background:#fff;padding:8px 12px;font:inherit;font-size:13px;color:#475569;cursor:pointer}
+.kdx-seg button+button{border-left:1px solid #e2e8f0}
+.kdx-seg button.is-on{background:#0f766e;color:#fff;font-weight:600}
+.kdx-nav{display:inline-flex;align-items:center;gap:8px;font-size:13.5px}
+.kdx-sec+.kdx-sec{margin-top:24px}.kdx-sec h4{margin:0 0 10px;font-size:15px}
+.kdx-tiles{display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:10px;margin-bottom:14px}
+.kdx-tile{padding:10px 14px;border:1px solid #e5e7eb;border-radius:12px;background:#f8fafc}
+.kdx-tile span,.kdx-tile small{display:block;font-size:12px;color:#64748b}
+.kdx-tile b{font-size:22px;color:#0f172a}.kdx-tile.is-in b{color:#0f766e}
+.kdx-tile.is-ok{background:#f0fdf4;border-color:#bbf7d0}.kdx-tile.is-warn{background:#fffbeb;border-color:#fde68a}
+.kdx-scroll{overflow-x:auto;border:1px solid #e5e7eb;border-radius:12px}
+.kdx-table{width:100%;min-width:780px;border-collapse:collapse;font-size:13.5px}
+.kdx-table th{padding:9px 12px;background:#f8fafc;color:#64748b;font-size:12px;font-weight:600;text-align:left;white-space:nowrap}
+.kdx-table td{padding:9px 12px;border-top:1px solid #eef0f3;vertical-align:middle}
+.kdx-table .n{text-align:right}.kdx-table td small{display:block;font-size:11.5px;color:#94a3b8}
+.kdx-day{cursor:pointer}.kdx-day:hover{background:#f8fafc}.kdx-day.is-check{box-shadow:inset 3px 0 0 #f59e0b}
+.kdx-dbtn{border:0;background:none;padding:0;font:inherit;font-weight:600;color:#0f172a;cursor:pointer;white-space:nowrap}
+.kdx-dbtn i{display:inline-block;width:16px;font-style:normal;color:#94a3b8}
+.kdx-use{display:flex;align-items:baseline;gap:8px}
+.kdx-bar{display:block;height:5px;margin-top:4px;border-radius:99px;background:#eef2f6;overflow:hidden}
+.kdx-bar i{display:block;height:100%;border-radius:99px;background:#14b8a6}
+.kdx-dim{color:#cbd5e1}.is-in{color:#0f766e}.kdx-amt.is-out{color:#b45309}
+.kdx-flag{display:inline-block;margin:1px 0;padding:2px 9px;border-radius:99px;background:#f1f5f9;color:#475569;font-size:11.5px;font-weight:600;white-space:nowrap}
+.kdx-flag.is-ok{background:#dcfce7;color:#166534}.kdx-flag.is-warn{background:#fef3c7;color:#92400e}.kdx-flag.is-bad{background:#fee2e2;color:#b91c1c}
+.kdx-detail>td{background:#f8fafc;padding:8px 14px 12px}
+.kdx-line{display:grid;grid-template-columns:72px minmax(0,1fr) 70px 80px;gap:10px;align-items:center;padding:7px 0;border-top:1px solid #e9edf2}
+.kdx-line:first-child{border-top:0}.kdx-line.is-info{opacity:.65}
+.kdx-line.is-count{margin:2px -8px;padding:8px;border-radius:8px;background:#ecfdf5}.kdx-line.is-count.is-off{background:#fef2f2}
+.kdx-time,.kdx-bal{font-size:12px;color:#64748b}.kdx-amt{text-align:right;font-weight:700}.kdx-bal{text-align:right}
+.kdx-note{margin:8px 0 0;font-size:12.5px;color:#64748b}`;
+  document.head.appendChild(s);
 }
