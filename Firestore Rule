@@ -369,6 +369,14 @@ service cloud.firestore {
           // Moving stock between places on the Shelf (Main shelf, rooms, machines). The Shelf total doesn't change.
           || ((invStock() || can('inventory.count')) && request.resource.data.type == 'place-move')
           || (invReceive() && request.resource.data.type == 'receive')
+          // Internal transfer docket (JT storage → Shelf): receivers too, only for a scanned docket not finished yet
+          || (invReceive() && request.resource.data.type == 'move'
+            && id.matches('jtmove__.+')
+            && request.resource.data.ref is string && request.resource.data.ref.size() > 0
+            && request.resource.data.lines[0].loc == 'jt'
+            && request.resource.data.lines[1].loc == 'shelf'
+            && get(/databases/$(database)/documents/scans/$(request.resource.data.ref)).data.kind == 'docket'
+            && !(get(/databases/$(database)/documents/scans/$(request.resource.data.ref)).data.status in ['received', 'transferred', 'deleted']))
           || (invKit() && request.resource.data.type in ['kit-take', 'kit-open', 'kit-return', 'kit-discard', 'kit-use', 'kit-borrow'])
           || (invJt() && request.resource.data.type == 'release')
           || (invUse() && request.resource.data.type in ['use', 'sale', 'shared-open', 'vial-open', 'room-use'])

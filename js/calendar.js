@@ -33,7 +33,7 @@ const COLUMN_COLOURS = [
 // The time grid: 7 am to 9 pm (stretched if a booking falls outside), and the row heights
 const DAY_START = 7 * 60;
 const DAY_END = 21 * 60;
-const ZOOM_PX = { s: 64, m: 96, l: 140 };            // pixels per hour
+const ZOOM_PX = { s: 96, m: 180, l: 264 };           // pixels per hour (15 min = 24, 45, 66)
 const ZOOM_NAME = { s: "Compact", m: "Normal", l: "Roomy" };
 const MIN_PX = 22;                                    // the shortest a booking is drawn
 const CARD = ".gx-appt[data-i]";
@@ -735,7 +735,7 @@ function gridHtml(names, byStaff, g, showCx) {
   }).join("");
 
   let labels = "";
-  for (let m = g.start; m < g.end; m += 30) {
+  for (let m = g.start; m < g.end; m += (g.hr >= 170 ? 15 : 30)) {
     labels += `<span class="gx-tl${m % 60 ? " is-half" : ""}" style="top:${(((m - g.start) / 60) * g.hr).toFixed(1)}px">${clockLabel(m, !(m % 60))}</span>`;
   }
 
