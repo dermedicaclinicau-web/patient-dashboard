@@ -48,6 +48,7 @@ function buildDays(pid, data) {
     });
 
     walk(pre);
+    const startExpected = bal;   // what the start count should have been
     const startDiff = start && bal !== null ? r1(start.value - bal) : null;
     if (start) { bal = start.value; seq.push({ count: "Start of day count", c: start, diff: startDiff, bal }); }
     walk(mid);
@@ -63,7 +64,7 @@ function buildDays(pid, data) {
     const noStart = !start && !notInjecting && kit.length > 0;
     const noEnd = past && !end && (!!start || kit.length > 0);
     return {
-      key, start, end, startDiff, endDiff, should, left: bal, notInjecting, seq, moves, uses, past, noStart, noEnd,
+      key, start, end, startDiff, startExpected, endDiff, should, left: bal, notInjecting, seq, moves, uses, past, noStart, noEnd,
       used: r1(-sum(uses)), patients: new Set(uses.map((e) => e.patientId || e.patientName)).size,
       offKit: r1(-sum(list.filter((e) => e.kind === "use" && e.countsInKit === false))),
       unitsIn: sum(moves.filter((e) => e.units > 0)), unitsOut: sum(moves.filter((e) => e.units < 0)),
@@ -348,7 +349,9 @@ export function openKitBoard({ staff, date = "" } = {}) {
     body.innerHTML = '<div class="skeleton" style="height:260px;border-radius:14px"></div>';
     try {
       const people = await loadPeople();
-      const data = await kitBoardLedger(addDays(key, -LOOK_BACK), key, people);
+      const next = key < today ? addDays(key, 1) : "";
+      st.next = next;
+      const data = await kitBoardLedger(addDays(key, -LOOK_BACK), next || key, people);
       if (my !== st.seq || !dlg.isConnected) return;
       st.data = data;
       draw();
@@ -362,19 +365,31 @@ export function openKitBoard({ staff, date = "" } = {}) {
 
   const isWaiting = (r) => !r.end && !r.notInjecting;
   const isProblem = (r) => isOff(r.startDiff) || isOff(r.endDiff) || r.noStart || (r.notInjecting && r.uses.length > 0);
-  const rank = (r) => (isWaiting(r) ? 0 : isProblem(r) ? 1 : r.notInjecting ? 3 : 2);
+  const nextOff = (x) => !!(x.nx && x.nx.start && isOff(x.nx.startDiff));
+  // Still to count first, then anything that doesn't add up (that day or next morning), then the rest
+  const rank = (x) => (!x.r.quiet && isWaiting(x.r) ? 0
+    : nextOff(x) || (!x.r.quiet && isProblem(x.r)) ? 1 : x.r.quiet || x.r.notInjecting ? 3 : 2);
+  // What their next opening count should be: the start expected (it includes anything before that count),
+  // otherwise what's left after this day
+  const expectOf = (x) => (x.nx && x.nx.start ? x.nx.startExpected : x.r.left);
 
   function draw() {
     const groups = st.data.products.filter(isKitProduct).map((p) => ({
       p,
-      rows: [...st.data.people].map(([uid, x]) => ({ uid, name: x.name, r: buildDays(p.id, x.days).pop() }))
-        .filter((x) => x.r && !x.r.quiet)
-        .sort((a, b) => rank(a.r) - rank(b.r) || a.name.localeCompare(b.name, "en-AU")),
+      rows: [...st.data.people].map(([uid, x]) => {
+        const days = buildDays(p.id, x.days);
+        return { uid, name: x.name, r: days.find((d) => d.key === st.key), nx: st.next ? days.find((d) => d.key === st.next) : null };
+      })
+        .filter((x) => x.r && (!x.r.quiet || (x.nx && x.nx.start)))
+        .sort((a, b) => rank(a) - rank(b) || a.name.localeCompare(b.name, "en-AU")),
     })).filter((g) => g.rows.length);
     const rows = groups.flatMap((g) => g.rows);
-    const who = (test) => new Set(rows.filter((x) => test(x.r)).map((x) => x.uid));
-    const waiting = who(isWaiting), problem = who(isProblem), live = who(() => true);
-    const done = [...live].filter((id) => !waiting.has(id) && !problem.has(id)).length;
+    const who = (test) => new Set(rows.filter(test).map((x) => x.uid));
+    const waiting = who((x) => !x.r.quiet && isWaiting(x.r));
+    const problem = who((x) => !x.r.quiet && isProblem(x.r));
+    const opening = who(nextOff);
+    const live = who(() => true);
+    const done = [...live].filter((id) => !waiting.has(id) && !problem.has(id) && !opening.has(id)).length;
     const quiet = [...st.data.people].filter(([uid]) => !live.has(uid)).map(([, x]) => x.name)
       .sort((a, b) => a.localeCompare(b, "en-AU"));
     const tile = (n, label, sub, tone) => `<div class="kdx-tile${n && tone ? ` is-${tone}` : ""}"><span>${esc(label)}</span>
@@ -384,40 +399,65 @@ export function openKitBoard({ staff, date = "" } = {}) {
       ${st.staffMissing ? '<p class="kdx-note is-warn">The staff list didn\'t load, so someone with nothing recorded may be missing. Press Refresh.</p>' : ""}
       ${rows.length ? `<div class="kdx-tiles">
         ${tile(waiting.size, "No End of Day count", st.key === today ? "still to count" : "never counted", "warn")}
-        ${tile(problem.size, "To check", "a difference or a missing start count", "warn")}
+        ${tile(problem.size, "To check", "a difference that day, or no start count", "warn")}
+        ${tile(opening.size, "Next opening didn't match", st.next ? `${st.next === today ? "this morning's" : "next day's"} count` : "shows tomorrow", "warn")}
         ${tile(done, "All done", "adds up, or not injecting", "ok")}
-      </div>${groups.map(groupHtml).join("")}`
+      </div>
+      <p class="kdx-note is-plain"><strong>Expect next opening</strong> is the End of Day count plus anything recorded after it
+        (or what the records say is left, if there's no end count). <strong>Next opening</strong> is the Start of Day count compared with it.</p>
+      ${groups.map(groupHtml).join("")}`
       : '<div class="tm-empty">No kit activity recorded on this day.</div>'}
       ${quiet.length ? `<p class="kdx-note"><strong>Nothing recorded:</strong> ${esc(quiet.join(", "))}</p>` : ""}`;
+  }
+
+  function nextCell(x) {
+    if (!st.next) return '<span class="kdx-dim">Tomorrow</span>';
+    const nx = x.nx;
+    if (!nx || !nx.start) {
+      return `<span class="kdx-dim">${nx && nx.notInjecting ? "Not injecting" : st.next === today ? "Not counted yet" : "Not counted"}</span>`;
+    }
+    const d = nx.startDiff;
+    const flag = d === null ? '<span class="kdx-flag">Nothing to compare</span>'
+      : isOff(d) ? `<span class="kdx-flag is-${d < 0 ? "bad" : "warn"}">${fmt(Math.abs(d))} ${d < 0 ? "missing" : "extra"}</span>`
+      : '<span class="kdx-flag is-ok">✓ Matches</span>';
+    return `<b>${fmt(nx.start.value)}</b> ${flag}<small>${esc(timeOf(nx.start.at))}</small>`;
   }
 
   function groupHtml({ p, rows }) {
     const u = p.doseUnit || "units";
     const max = Math.max(1, ...rows.map((x) => x.r.used));
-    const all = (pick) => r1(rows.reduce((a, x) => a + (pick(x.r) || 0), 0));
+    const all = (pick) => r1(rows.reduce((a, x) => a + (pick(x) || 0), 0));
     const dim = '<span class="kdx-dim">—</span>';
     const n = (v) => (v ? signed(v) : dim);
     const c = (x) => (x ? `<b>${fmt(x.value)}</b><small>${esc(timeOf(x.at))}</small>` : dim);
-    const row = ({ uid, name, r }) => `<tr class="kdx-day${isWaiting(r) || isProblem(r) ? " is-check" : ""}" data-uid="${esc(uid)}">
-      <td><button type="button" class="kdx-dbtn">${esc(name)}</button></td>
+    const counted = rows.filter((x) => x.nx && x.nx.start);
+    const row = (x) => {
+      const r = x.r;
+      const exp = expectOf(x);
+      return `<tr class="kdx-day${rank(x) < 2 ? " is-check" : ""}" data-uid="${esc(x.uid)}">
+      <td><button type="button" class="kdx-dbtn">${esc(x.name)}</button></td>
       <td class="n">${c(r.start)}</td><td class="n is-in">${n(r.unitsIn)}</td>
       <td>${r.used ? `<span class="kdx-use"><b>${fmt(r.used)}</b><small>${r.patients} patient${r.patients === 1 ? "" : "s"}</small></span>
         <span class="kdx-bar"><i style="width:${Math.max(3, Math.round((r.used / max) * 100))}%"></i></span>` : dim}</td>
       <td class="n">${n(r.unitsOut)}</td><td class="n">${r.should === null ? dim : fmt(r.should)}</td>
-      <td class="n">${c(r.end)}</td><td>${flagsHtml(r, ["warn", "Waiting for End of Day"])}</td></tr>`;
+      <td class="n">${c(r.end)}</td>
+      <td>${r.quiet ? '<span class="kdx-flag">Nothing that day</span>' : flagsHtml(r, ["warn", "Waiting for End of Day"])}</td>
+      <td class="n kdx-exp">${exp === null ? dim : `<b>${fmt(exp)}</b><small>${r.end ? "from End of Day" : "from the records"}</small>`}</td>
+      <td>${nextCell(x)}</td></tr>`;
+    };
     return `<section class="kdx-sec"><h4>${esc(p.name)} <small>(${esc(u)})</small></h4>
-      <div class="kdx-scroll"><table class="kdx-table">
+      <div class="kdx-scroll"><table class="kdx-table kdx-wide">
         <thead><tr><th>Injector</th><th class="n">Start</th><th class="n">In</th><th>Used on patients</th><th class="n">Other out</th>
-          <th class="n">Should be left</th><th class="n">End</th><th>Check</th></tr></thead>
+          <th class="n">Should be left</th><th class="n">End</th><th>Check</th><th class="n">Expect next opening</th><th>Next opening</th></tr></thead>
         <tbody>${rows.map(row).join("")}</tbody>
-        <tfoot><tr><td>Everyone</td><td></td><td class="n">${n(all((r) => r.unitsIn))}</td><td>${fmt(all((r) => r.used))}</td>
-          <td class="n">${n(all((r) => r.unitsOut))}</td><td class="n">${fmt(all((r) => r.should))}</td><td></td><td></td></tr></tfoot>
+        <tfoot><tr><td>Everyone</td><td></td><td class="n">${n(all((x) => x.r.unitsIn))}</td><td>${fmt(all((x) => x.r.used))}</td>
+          <td class="n">${n(all((x) => x.r.unitsOut))}</td><td class="n">${fmt(all((x) => x.r.should))}</td><td></td><td></td>
+          <td class="n">${fmt(all(expectOf))}</td>
+          <td>${counted.length ? `${fmt(counted.reduce((a, x) => a + x.nx.start.value, 0))} counted` : ""}</td></tr></tfoot>
       </table></div></section>`;
   }
-
-  load();
-}
-function injectCss() {
+  
+  function injectCss() {
   if (document.getElementById("kdx-css")) return;
   const s = document.createElement("style");
   s.id = "kdx-css";
@@ -458,6 +498,9 @@ function injectCss() {
 .kdx-time,.kdx-bal{font-size:12px;color:#64748b}.kdx-amt{text-align:right;font-weight:700}.kdx-bal{text-align:right}
 .kdx-note{margin:8px 0 0;font-size:12.5px;color:#64748b}
 .kdx-note.is-warn{margin:0 0 10px;color:#92400e}
+.kdx-note.is-plain{margin:0 0 12px}
+.kdx-table.kdx-wide{min-width:1040px}
+.kdx-exp{background:#f0fdfa}
 .kdx-sec h4 small{font-weight:400;color:#64748b}
 .kdx-table tfoot td{border-top:2px solid #e2e8f0;background:#f8fafc;font-weight:700}`;
   document.head.appendChild(s);
