@@ -16,6 +16,30 @@ const rowDay = (k) => (k === dayKey() ? "Today" : keyDate(k).toLocaleDateString(
 const timeOf = (d) => (d instanceof Date && !isNaN(d) ? d.toLocaleTimeString("en-AU", { hour: "numeric", minute: "2-digit" }) : "");
 const LOOK_BACK = 7;   // days read before the first one shown, to find the count it carries on from
 
+// A day's numbers in one line, to see what changed after Refresh
+const daySig = (r) => [r.start && r.start.value, r.end && r.end.value, r.unitsIn, r.used, r.unitsOut, r.should, r.left].join("|");
+// Keys whose numbers are different now, or are gone
+function changedKeys(before, after) {
+  const out = new Set();
+  if (!before) return out;
+  after.forEach((v, k) => { if (before.get(k) !== v) out.add(k); });
+  before.forEach((v, k) => { if (!after.has(k)) out.add(k); });
+  return out;
+}
+// "Checked 10:42 am · 2 days changed"
+function setStamp(el, rechecked, n, noun) {
+  if (!el) return;
+  el.textContent = `Checked ${timeOf(new Date())}${!rechecked ? "" : n ? ` · ${n} ${noun}${n === 1 ? "" : "s"} changed` : " · nothing changed"}`;
+  el.classList.toggle("is-new", rechecked && n > 0);
+  el.classList.remove("is-bad");
+}
+function stampFail(el) {
+  if (!el) return;
+  el.textContent = "Couldn't check again. The numbers shown are from before. Try again.";
+  el.classList.add("is-bad");
+  el.classList.remove("is-new");
+}
+
 // Does this line change what's physically in the kit?
 const inKit = (e) => e.countsInKit !== false && !e.adjust;
 
@@ -82,6 +106,7 @@ export async function openKitDays({ staff, canAll = false, staffUid = "", name =
   const st = {
     uid: staffUid || staff.uid, name: name || (!staffUid || staffUid === staff.uid ? staff.name || "" : ""),
     range: 14, to: from0 || today, quiet: false, open: new Set(from0 ? [from0] : []), products: null, data: null, seq: 0,
+    changed: new Set(),
   };
   const dlg = document.createElement("dialog");
   dlg.className = "lh-dialog kdx";
@@ -95,6 +120,8 @@ export async function openKitDays({ staff, canAll = false, staffUid = "", name =
         <strong data-role="span"></strong>
         <button type="button" class="lh-btn is-quiet" data-act="next" aria-label="Later">›</button></span>
       <label class="fe-check"><input type="checkbox" data-f="quiet" /> Show days with nothing recorded</label>
+      <span class="kdx-re"><small class="kdx-stamp" data-role="stamp"></small>
+        <button type="button" class="lh-btn" data-act="refresh" title="Read every record again and recheck the numbers">Refresh</button></span>
     </div>
     <div data-role="body"></div>`;
   document.body.appendChild(dlg);
@@ -130,6 +157,7 @@ export async function openKitDays({ staff, canAll = false, staffUid = "", name =
     const a = e.target.closest("[data-act]");
     if (a) {
       if (a.dataset.act === "close") { dlg.close(); return; }
+      if (a.dataset.act === "refresh") { if (!a.disabled) load({ recheck: true }); return; }
       const to = addDays(st.to, a.dataset.act === "prev" ? -st.range : st.range);
       st.to = to > today ? today : to;
       load();
@@ -152,25 +180,54 @@ export async function openKitDays({ staff, canAll = false, staffUid = "", name =
     }
   });
 
-  async function load() {
+  // recheck (Refresh): products and every record are read again, and the days that changed are marked
+  async function load({ recheck = false } = {}) {
     const my = ++st.seq;
     syncTools();
-    st.data = null;
-    $("body").innerHTML = '<div class="skeleton" style="height:260px;border-radius:14px"></div>';
+    const box = $("body");
+    const btn = dlg.querySelector('[data-act="refresh"]');
+    const before = recheck && st.data ? sigs() : null;
+    if (recheck) box.classList.add("is-busy");
+    else {
+      st.data = null;
+      st.changed = new Set();
+      box.innerHTML = '<div class="skeleton" style="height:260px;border-radius:14px"></div>';
+    }
+    btn.disabled = true;
+    btn.textContent = "Checking…";
     try {
       const [products, data] = await Promise.all([
-        st.products || listProducts(), kitDaysLedger(st.uid, addDays(firstDay(), -LOOK_BACK), st.to),
+        !recheck && st.products ? st.products : listProducts(),
+        kitDaysLedger(st.uid, addDays(firstDay(), -LOOK_BACK), st.to),
       ]);
       if (my !== st.seq || !dlg.isConnected) return;
       st.products = products;
       st.data = data;
+      st.changed = changedKeys(before, sigs());
       draw();
+      setStamp($("stamp"), !!before, st.changed.size, "day");
     } catch (err) {
       console.error("Kit days failed:", err);
       if (my !== st.seq || !dlg.isConnected) return;
-      $("body").innerHTML = `<div class="tm-empty is-error">${esc(err && err.code === "permission-denied"
+      if (before) { stampFail($("stamp")); return; }
+      box.innerHTML = `<div class="tm-empty is-error">${esc(err && err.code === "permission-denied"
         ? "Your access doesn't include this injector's kit." : "Couldn't load these days. Try again.")}</div>`;
+    } finally {
+      if (my === st.seq && dlg.isConnected) {
+        box.classList.remove("is-busy");
+        btn.disabled = false;
+        btn.textContent = "Refresh";
+      }
     }
+  }
+
+  // One line per product per day shown, to see what changed after Refresh
+  function sigs() {
+    const m = new Map();
+    const from = firstDay();
+    st.products.filter(isKitProduct).forEach((p) => buildDays(p.id, st.data)
+      .forEach((r) => { if (r.key >= from) m.set(`${p.id}|${r.key}`, daySig(r)); }));
+    return m;
   }
 
   function draw() {
@@ -211,17 +268,18 @@ export async function openKitDays({ staff, canAll = false, staffUid = "", name =
       <div class="kdx-scroll"><table class="kdx-table">
         <thead><tr><th>Day</th><th class="n">Start</th><th class="n">In</th><th>Used on patients</th><th class="n">Other out</th>
           <th class="n">Should be left</th><th class="n">End</th><th>Check</th></tr></thead>
-        <tbody>${shown.map((r) => dayHtml(r, u, max)).join("")}</tbody></table></div>
+        <tbody>${shown.map((r) => dayHtml(r, u, max, p.id)).join("")}</tbody></table></div>
       ${hidden && !st.quiet ? `<p class="kdx-note">${hidden} day${hidden === 1 ? "" : "s"} with nothing recorded ${hidden === 1 ? "is" : "are"} hidden.</p>` : ""}
     </section>`;
   }
 
 
-  function dayHtml(r, u, max) {
+  function dayHtml(r, u, max, pid) {
     const open = st.open.has(r.key);
+    const changed = st.changed.has(`${pid}|${r.key}`);
     const n = (v) => (v ? signed(v) : '<span class="kdx-dim">—</span>');
     const c = (x) => (x ? `<b>${fmt(x.value)}</b><small>${esc(timeOf(x.at))}</small>` : '<span class="kdx-dim">—</span>');
-    return `<tr class="kdx-day${r.check ? " is-check" : ""}${open ? " is-open" : ""}" data-day="${r.key}">
+    return `<tr class="kdx-day${r.check ? " is-check" : ""}${open ? " is-open" : ""}${changed ? " is-changed" : ""}" data-day="${r.key}">
         <td><button type="button" class="kdx-dbtn" aria-expanded="${open}"><i>${open ? "▾" : "▸"}</i>${esc(rowDay(r.key))}</button></td>
         <td class="n">${c(r.start)}</td><td class="n is-in">${n(r.unitsIn)}</td>
         <td>${r.used ? `<span class="kdx-use"><b>${fmt(r.used)}</b><small>${r.patients} patient${r.patients === 1 ? "" : "s"}</small></span>
@@ -285,7 +343,7 @@ function flagsHtml(r, waiting = ["", "In progress"]) {
 export function openKitBoard({ staff, date = "" } = {}) {
   injectCss();
   const today = dayKey();
-  const st = { key: date && date <= today ? date : today, people: null, staffMissing: false, data: null, seq: 0 };
+  const st = { key: date && date <= today ? date : today, people: null, staffMissing: false, data: null, seq: 0, changed: new Set() };
   const dlg = document.createElement("dialog");
   dlg.className = "lh-dialog kdx";
   dlg.innerHTML = `
@@ -296,7 +354,8 @@ export function openKitBoard({ staff, date = "" } = {}) {
         <input type="date" class="fe-input" data-f="date" max="${today}" value="${st.key}" aria-label="Day" />
         <button type="button" class="lh-btn is-quiet" data-act="next" aria-label="Day after">›</button></span>
       <button type="button" class="lh-btn is-quiet" data-act="today">Today</button>
-      <button type="button" class="lh-btn" data-act="refresh">Refresh</button>
+      <span class="kdx-re"><small class="kdx-stamp" data-role="stamp"></small>
+        <button type="button" class="lh-btn" data-act="refresh" title="Read every record again and recheck the numbers">Refresh</button></span>
     </div>
     <div data-role="body"></div>`;
   document.body.appendChild(dlg);
@@ -315,7 +374,7 @@ export function openKitBoard({ staff, date = "" } = {}) {
     if (a) {
       const act = a.dataset.act;
       if (act === "close") dlg.close();
-      else if (act === "refresh") load();
+      else if (act === "refresh") { if (!a.disabled) load({ recheck: true }); }
       else go(act === "today" ? today : addDays(st.key, act === "prev" ? -1 : 1));
       return;
     }
@@ -341,27 +400,48 @@ export function openKitBoard({ staff, date = "" } = {}) {
     return m;
   }
 
-  async function load() {
+  // recheck (Refresh): everything is read again, the staff list included, and the rows that changed are marked
+  async function load({ recheck = false } = {}) {
     const my = ++st.seq;
     const key = st.key;
     dlg.querySelector('[data-f="date"]').value = key;
     dlg.querySelector('[data-act="next"]').disabled = key >= today;
-    body.innerHTML = '<div class="skeleton" style="height:260px;border-radius:14px"></div>';
+    const btn = dlg.querySelector('[data-act="refresh"]');
+    const stamp = dlg.querySelector('[data-role="stamp"]');
+    const before = recheck && st.data ? boardSigs() : null;
+    if (recheck) { st.people = null; body.classList.add("is-busy"); }
+    else {
+      st.data = null;
+      st.changed = new Set();
+      body.innerHTML = '<div class="skeleton" style="height:260px;border-radius:14px"></div>';
+    }
+    btn.disabled = true;
+    btn.textContent = "Checking…";
     try {
       const people = await loadPeople();
       const next = key < today ? addDays(key, 1) : "";
-      st.next = next;
       const data = await kitBoardLedger(addDays(key, -LOOK_BACK), next || key, people);
       if (my !== st.seq || !dlg.isConnected) return;
+      st.next = next;
       st.data = data;
+      st.changed = changedKeys(before, boardSigs());
       draw();
+      setStamp(stamp, !!before, st.changed.size, "row");
     } catch (err) {
       console.error("Everyone's day failed:", err);
       if (my !== st.seq || !dlg.isConnected) return;
+      if (before) { stampFail(stamp); return; }
       body.innerHTML = `<div class="tm-empty is-error">${esc(err && err.code === "permission-denied"
         ? "Your access doesn't include everyone's kits." : "Couldn't load this day. Try again.")}</div>`;
+    } finally {
+      if (my === st.seq && dlg.isConnected) {
+        body.classList.remove("is-busy");
+        btn.disabled = false;
+        btn.textContent = "Refresh";
+      }
     }
   }
+
 
   const isWaiting = (r) => !r.end && !r.notInjecting;
   const isProblem = (r) => isOff(r.startDiff) || isOff(r.endDiff) || r.noStart || (r.notInjecting && r.uses.length > 0);
@@ -373,8 +453,9 @@ export function openKitBoard({ staff, date = "" } = {}) {
   // otherwise what's left after this day
   const expectOf = (x) => (x.nx && x.nx.start ? x.nx.startExpected : x.r.left);
 
-  function draw() {
-    const groups = st.data.products.filter(isKitProduct).map((p) => ({
+  // One table per kit product, the people who still need to count first
+  function boardGroups() {
+    return st.data.products.filter(isKitProduct).map((p) => ({
       p,
       rows: [...st.data.people].map(([uid, x]) => {
         const days = buildDays(p.id, x.days);
@@ -383,6 +464,13 @@ export function openKitBoard({ staff, date = "" } = {}) {
         .filter((x) => x.r && (!x.r.quiet || (x.nx && x.nx.start)))
         .sort((a, b) => rank(a) - rank(b) || a.name.localeCompare(b.name, "en-AU")),
     })).filter((g) => g.rows.length);
+  }
+  // One line per person per product, to see what changed after Refresh
+  const boardSigs = () => new Map(boardGroups().flatMap((g) => g.rows.map((x) =>
+    [`${g.p.id}|${x.uid}`, `${daySig(x.r)}|${x.nx && x.nx.start ? x.nx.start.value : ""}`])));
+
+  function draw() {
+    const groups = boardGroups();
     const rows = groups.flatMap((g) => g.rows);
     const who = (test) => new Set(rows.filter(test).map((x) => x.uid));
     const waiting = who((x) => !x.r.quiet && isWaiting(x.r));
@@ -434,7 +522,7 @@ export function openKitBoard({ staff, date = "" } = {}) {
     const row = (x) => {
       const r = x.r;
       const exp = expectOf(x);
-      return `<tr class="kdx-day${rank(x) < 2 ? " is-check" : ""}" data-uid="${esc(x.uid)}">
+      return `<tr class="kdx-day${rank(x) < 2 ? " is-check" : ""}${st.changed.has(`${p.id}|${x.uid}`) ? " is-changed" : ""}" data-uid="${esc(x.uid)}">
       <td><button type="button" class="kdx-dbtn">${esc(x.name)}</button></td>
       <td class="n">${c(r.start)}</td><td class="n is-in">${n(r.unitsIn)}</td>
       <td>${r.used ? `<span class="kdx-use"><b>${fmt(r.used)}</b><small>${r.patients} patient${r.patients === 1 ? "" : "s"}</small></span>
@@ -505,6 +593,13 @@ function injectCss() {
 .kdx-table.kdx-wide{min-width:1040px}
 .kdx-exp{background:#f0fdfa}
 .kdx-sec h4 small{font-weight:400;color:#64748b}
-.kdx-table tfoot td{border-top:2px solid #e2e8f0;background:#f8fafc;font-weight:700}`;
+.kdx-table tfoot td{border-top:2px solid #e2e8f0;background:#f8fafc;font-weight:700}
+.kdx-re{margin-left:auto;display:inline-flex;align-items:center;gap:10px}
+.kdx-stamp{font-size:12px;color:#64748b}
+.kdx-stamp.is-new{color:#b45309;font-weight:600}
+.kdx-stamp.is-bad{color:#b91c1c}
+.kdx [data-role="body"].is-busy{opacity:.55;pointer-events:none;transition:opacity .15s}
+.kdx-day.is-changed>td{background:#fffbeb}
+.kdx-day.is-changed>td:first-child::after{content:"Changed";margin-left:8px;padding:1px 7px;border-radius:99px;background:#fde68a;color:#92400e;font-size:11px;font-weight:600}`;
   document.head.appendChild(s);
 }
