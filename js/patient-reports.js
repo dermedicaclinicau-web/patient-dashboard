@@ -101,6 +101,15 @@ const sspBucket = (r, today) => {
     : d >= -90 ? "Expired 1 to 3 months ago" : "Expired 3 to 12 months ago";
 };
 
+// Is anything booked between two dates (inclusive)? Blank From = today, blank To = no end.
+// upcoming = every future booking date; next = only the earliest one
+function bookedBetween(r, from, to, today) {
+  let a = from || today, b = to || "9999-12-31";
+  if (b < a) [a, b] = [b, a];
+  const dates = Array.isArray(r.upcoming) ? r.upcoming : r.next ? [r.next] : [];
+  return dates.some((d) => d >= a && d <= b);
+}
+
 // Filters on every list
 const SHARED = [
   { k: "dnc", type: "check", label: "Hide do not contact", def: false },
@@ -117,12 +126,16 @@ const LISTS = {
     intro: "Patients with visits still left on a package. They've already paid, so these are the easiest to bring back.",
     find: "Filter: patient, package or mobile",
     filters: [
-      { k: "nb", type: "check", label: "Only patients with nothing booked", def: true },
+      { k: "book", type: "select", label: "Bookings", def: "none", tools: true, options: [["any", "Everyone"],
+        ["none", "Nothing booked at all"], ["range", "Nothing booked between…"]] },
+      { k: "bfrom", type: "date", label: "From", def: "", showIf: (f) => f.book === "range", range: (t) => [t, addDays(t, 730)] },
+      { k: "bto", type: "date", label: "To", def: "", showIf: (f) => f.book === "range", range: (t) => [t, addDays(t, 730)] },
       { k: "exp", type: "select", label: "Expires", def: "any", options: [["any", "Any time"], ["30", "In the next 30 days"],
         ["60", "In the next 60 days"], ["90", "In the next 90 days"], ["none", "No expiry date"]] },
     ],
     match(r, f, today) {
-      if (f.nb && r.next) return false;
+      if (f.book === "none" && r.next) return false;
+      if (f.book === "range" && bookedBetween(r, f.bfrom, f.bto, today)) return false;
       if (f.exp === "none") return !r.expires;
       if (f.exp !== "any") { const d = between(today, r.expires); return d !== null && d <= Number(f.exp); }
       return true;
