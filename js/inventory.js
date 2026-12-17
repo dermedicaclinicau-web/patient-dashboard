@@ -32,7 +32,7 @@ import { showToast } from "./utils.js";
 import { mountReceivePo, deliveryStatus } from "./receive-po.js";
 import { listWaitingDockets } from "./scanner-api.js";
 import { renderKits } from "./inventory-kits.js";
-import { openKitDays } from "./kit-days.js";
+import { openKitDays, openKitBoard } from "./kit-days.js";
 import { openProductImport, exportProductsCsv } from "./inventory-import.js";
 import { renderNotifications } from "./notifications.js";
 import { renderServiceLinks } from "./service-links.js";
@@ -680,12 +680,14 @@ export async function mountInventory(container, { param = "", staff = null } = {
       <div class="kt-hero">
         <div><h3>Kits</h3><p class="muted">What each injector is carrying now. Below: handovers between colleagues,
           JT storage releases and records saved short.</p></div>
-        ${canManage ? `<div class="kt-hero-acts">
-          <button type="button" class="ff-btn" data-act="kit-from-shelf"
+        <div class="kt-hero-acts">
+          <button type="button" class="ff-btn" data-act="kit-board"
+            title="Every injector's kit on one day: in, used, and whether it adds up">Everyone's day</button>
+          ${canManage ? `<button type="button" class="ff-btn" data-act="kit-from-shelf"
             title="Vials added to someone's kit by hand that are still showing on the Shelf">Already in a kit, still on the Shelf</button>
           <button type="button" class="ff-btn is-primary" data-act="set-kit"
-            title="Moving someone over from the old app, or their kit is wrong? Set it to what they physically have.">Set an injector's kit</button>
-        </div>` : ""}
+            title="Moving someone over from the old app, or their kit is wrong? Set it to what they physically have.">Set an injector's kit</button>` : ""}
+        </div>
       </div>
       <div data-role="kitsnow"><div class="skeleton" style="height:240px;border-radius:16px"></div></div>
       <h3 class="kt-sec">Handovers, releases and saved short</h3>
@@ -6540,6 +6542,7 @@ export async function mountInventory(container, { param = "", staff = null } = {
       if (m) roomUndo(m);
       return;
     }
+    if (e.target.closest('[data-act="kit-board"]')) { openKitBoard({ staff }); return; }
     if (e.target.closest('[data-act="kit-from-shelf"]')) { openSetKit("", "shelf"); return; }
     if (e.target.closest('[data-act="set-kit"]')) { openSetKit(); return; }
     const kset = e.target.closest("[data-ktset]");

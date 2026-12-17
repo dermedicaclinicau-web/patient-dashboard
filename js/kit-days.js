@@ -1,6 +1,6 @@
 // Inventory → Kits → Kit days: one injector's kit, day by day. Start count + units in − used − other out = should be left,
 // checked against the End of Day count and the next Start of Day count. Open a day to see every line, with the balance.
-import { listProducts, isKitProduct, kitDaysLedger, dayKey } from "./inventory-api.js";
+import { listProducts, listKits, isKitProduct, kitDaysLedger, kitBoardLedger, dayKey } from "./inventory-api.js";
 import { callApi } from "./appointments.js";
 
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -215,18 +215,6 @@ export async function openKitDays({ staff, canAll = false, staffUid = "", name =
     </section>`;
   }
 
-  function flagsHtml(r) {
-    const f = [];
-    const gap = (label, n) => f.push([n < 0 ? "bad" : "warn", `${label}: ${fmt(Math.abs(n))} ${n < 0 ? "missing" : "extra"}`]);
-    if (r.notInjecting) f.push(r.uses.length ? ["warn", "Said not injecting"] : ["", "Not injecting"]);
-    if (isOff(r.startDiff)) gap("Start", r.startDiff);
-    if (isOff(r.endDiff)) gap("End", r.endDiff);
-    if (r.noStart) f.push(["warn", "No start count"]);
-    if (r.noEnd) f.push(["warn", "No end count"]);
-    if (!r.past && !r.end && !r.notInjecting && !r.quiet) f.push(["", "In progress"]);
-    if (!f.length && r.end) f.push(["ok", "✓ Adds up"]);
-    return f.map(([t, l]) => `<span class="kdx-flag${t ? ` is-${t}` : ""}">${esc(l)}</span>`).join(" ");
-  }
 
   function dayHtml(r, u, max) {
     const open = st.open.has(r.key);
@@ -278,7 +266,157 @@ export async function openKitDays({ staff, canAll = false, staffUid = "", name =
 
   load();
 }
+// What to say about one day. waiting: the label for a day still going
+function flagsHtml(r, waiting = ["", "In progress"]) {
+  const f = [];
+  const gap = (label, n) => f.push([n < 0 ? "bad" : "warn", `${label}: ${fmt(Math.abs(n))} ${n < 0 ? "missing" : "extra"}`]);
+  if (r.notInjecting) f.push(r.uses.length ? ["warn", "Said not injecting"] : ["", "Not injecting"]);
+  if (isOff(r.startDiff)) gap("Start", r.startDiff);
+  if (isOff(r.endDiff)) gap("End", r.endDiff);
+  if (r.noStart) f.push(["warn", "No start count"]);
+  if (r.noEnd) f.push(["warn", "No end count"]);
+  if (!r.past && !r.end && !r.notInjecting && !r.quiet) f.push(waiting);
+  if (!f.length && r.end) f.push(["ok", "✓ Adds up"]);
+  return f.map(([t, l]) => `<span class="kdx-flag${t ? ` is-${t}` : ""}">${esc(l)}</span>`).join(" ");
+}
 
+// Inventory → Kits → Everyone's day: every injector's kit on one day, the ones still to count first.
+export function openKitBoard({ staff, date = "" } = {}) {
+  injectCss();
+  const today = dayKey();
+  const st = { key: date && date <= today ? date : today, people: null, staffMissing: false, data: null, seq: 0 };
+  const dlg = document.createElement("dialog");
+  dlg.className = "lh-dialog kdx";
+  dlg.innerHTML = `
+    <div class="kdx-head"><div><h3>Everyone's day</h3><p>Every injector's kit on one day. Click a name to see each restock and patient.</p></div>
+      <button type="button" class="hx-x" data-act="close" aria-label="Close">×</button></div>
+    <div class="kdx-tools">
+      <span class="kdx-nav"><button type="button" class="lh-btn is-quiet" data-act="prev" aria-label="Day before">‹</button>
+        <input type="date" class="fe-input" data-f="date" max="${today}" value="${st.key}" aria-label="Day" />
+        <button type="button" class="lh-btn is-quiet" data-act="next" aria-label="Day after">›</button></span>
+      <button type="button" class="lh-btn is-quiet" data-act="today">Today</button>
+      <button type="button" class="lh-btn" data-act="refresh">Refresh</button>
+    </div>
+    <div data-role="body"></div>`;
+  document.body.appendChild(dlg);
+  dlg.addEventListener("close", () => dlg.remove());
+  dlg.showModal();
+  const body = dlg.querySelector('[data-role="body"]');
+
+  function go(key) {
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(key || "") || key > today) return;
+    st.key = key;
+    load();
+  }
+  dlg.addEventListener("change", (e) => { if (e.target.dataset.f === "date") go(e.target.value); });
+  dlg.addEventListener("click", (e) => {
+    const a = e.target.closest("[data-act]");
+    if (a) {
+      const act = a.dataset.act;
+      if (act === "close") dlg.close();
+      else if (act === "refresh") load();
+      else go(act === "today" ? today : addDays(st.key, act === "prev" ? -1 : 1));
+      return;
+    }
+    const row = e.target.closest("[data-uid]");
+    if (!row || !st.data) return;
+    const x = st.data.people.get(row.dataset.uid);
+    openKitDays({ staff, canAll: true, staffUid: row.dataset.uid, name: x ? x.name : "", date: st.key });
+  });
+
+  // Staff ticked as an injector, and anyone holding a kit
+  async function loadPeople() {
+    if (st.people) return st.people;
+    const [res, kits] = await Promise.all([
+      callApi({ action: "staffList" }).catch((err) => { console.warn("Staff list not loaded:", err); return null; }),
+      listKits(),
+    ]);
+    const list = res && Array.isArray(res.staff) ? res.staff : null;
+    const m = new Map();
+    (list || []).filter((s) => s.name && (s.injector === true || s.carriesKit === true)).forEach((s) => m.set(String(s.id), s.name));
+    kits.forEach((k) => { if (k.staffUid && !m.has(k.staffUid)) m.set(k.staffUid, k.staffName || "Unnamed"); });
+    st.staffMissing = !list;
+    if (list) st.people = m;   // not loaded: asked for again next time
+    return m;
+  }
+
+  async function load() {
+    const my = ++st.seq;
+    const key = st.key;
+    dlg.querySelector('[data-f="date"]').value = key;
+    dlg.querySelector('[data-act="next"]').disabled = key >= today;
+    body.innerHTML = '<div class="skeleton" style="height:260px;border-radius:14px"></div>';
+    try {
+      const people = await loadPeople();
+      const data = await kitBoardLedger(addDays(key, -LOOK_BACK), key, people);
+      if (my !== st.seq || !dlg.isConnected) return;
+      st.data = data;
+      draw();
+    } catch (err) {
+      console.error("Everyone's day failed:", err);
+      if (my !== st.seq || !dlg.isConnected) return;
+      body.innerHTML = `<div class="tm-empty is-error">${esc(err && err.code === "permission-denied"
+        ? "Your access doesn't include everyone's kits." : "Couldn't load this day. Try again.")}</div>`;
+    }
+  }
+
+  const isWaiting = (r) => !r.end && !r.notInjecting;
+  const isProblem = (r) => isOff(r.startDiff) || isOff(r.endDiff) || r.noStart || (r.notInjecting && r.uses.length > 0);
+  const rank = (r) => (isWaiting(r) ? 0 : isProblem(r) ? 1 : r.notInjecting ? 3 : 2);
+
+  function draw() {
+    const groups = st.data.products.filter(isKitProduct).map((p) => ({
+      p,
+      rows: [...st.data.people].map(([uid, x]) => ({ uid, name: x.name, r: buildDays(p.id, x.days).pop() }))
+        .filter((x) => x.r && !x.r.quiet)
+        .sort((a, b) => rank(a.r) - rank(b.r) || a.name.localeCompare(b.name, "en-AU")),
+    })).filter((g) => g.rows.length);
+    const rows = groups.flatMap((g) => g.rows);
+    const who = (test) => new Set(rows.filter((x) => test(x.r)).map((x) => x.uid));
+    const waiting = who(isWaiting), problem = who(isProblem), live = who(() => true);
+    const done = [...live].filter((id) => !waiting.has(id) && !problem.has(id)).length;
+    const quiet = [...st.data.people].filter(([uid]) => !live.has(uid)).map(([, x]) => x.name)
+      .sort((a, b) => a.localeCompare(b, "en-AU"));
+    const tile = (n, label, sub, tone) => `<div class="kdx-tile${n && tone ? ` is-${tone}` : ""}"><span>${esc(label)}</span>
+      <b>${n}</b><small>${esc(sub)}</small></div>`;
+
+    body.innerHTML = `
+      ${st.staffMissing ? '<p class="kdx-note is-warn">The staff list didn\'t load, so someone with nothing recorded may be missing. Press Refresh.</p>' : ""}
+      ${rows.length ? `<div class="kdx-tiles">
+        ${tile(waiting.size, "No End of Day count", st.key === today ? "still to count" : "never counted", "warn")}
+        ${tile(problem.size, "To check", "a difference or a missing start count", "warn")}
+        ${tile(done, "All done", "adds up, or not injecting", "ok")}
+      </div>${groups.map(groupHtml).join("")}`
+      : '<div class="tm-empty">No kit activity recorded on this day.</div>'}
+      ${quiet.length ? `<p class="kdx-note"><strong>Nothing recorded:</strong> ${esc(quiet.join(", "))}</p>` : ""}`;
+  }
+
+  function groupHtml({ p, rows }) {
+    const u = p.doseUnit || "units";
+    const max = Math.max(1, ...rows.map((x) => x.r.used));
+    const all = (pick) => r1(rows.reduce((a, x) => a + (pick(x.r) || 0), 0));
+    const dim = '<span class="kdx-dim">—</span>';
+    const n = (v) => (v ? signed(v) : dim);
+    const c = (x) => (x ? `<b>${fmt(x.value)}</b><small>${esc(timeOf(x.at))}</small>` : dim);
+    const row = ({ uid, name, r }) => `<tr class="kdx-day${isWaiting(r) || isProblem(r) ? " is-check" : ""}" data-uid="${esc(uid)}">
+      <td><button type="button" class="kdx-dbtn">${esc(name)}</button></td>
+      <td class="n">${c(r.start)}</td><td class="n is-in">${n(r.unitsIn)}</td>
+      <td>${r.used ? `<span class="kdx-use"><b>${fmt(r.used)}</b><small>${r.patients} patient${r.patients === 1 ? "" : "s"}</small></span>
+        <span class="kdx-bar"><i style="width:${Math.max(3, Math.round((r.used / max) * 100))}%"></i></span>` : dim}</td>
+      <td class="n">${n(r.unitsOut)}</td><td class="n">${r.should === null ? dim : fmt(r.should)}</td>
+      <td class="n">${c(r.end)}</td><td>${flagsHtml(r, ["warn", "Waiting for End of Day"])}</td></tr>`;
+    return `<section class="kdx-sec"><h4>${esc(p.name)} <small>(${esc(u)})</small></h4>
+      <div class="kdx-scroll"><table class="kdx-table">
+        <thead><tr><th>Injector</th><th class="n">Start</th><th class="n">In</th><th>Used on patients</th><th class="n">Other out</th>
+          <th class="n">Should be left</th><th class="n">End</th><th>Check</th></tr></thead>
+        <tbody>${rows.map(row).join("")}</tbody>
+        <tfoot><tr><td>Everyone</td><td></td><td class="n">${n(all((r) => r.unitsIn))}</td><td>${fmt(all((r) => r.used))}</td>
+          <td class="n">${n(all((r) => r.unitsOut))}</td><td class="n">${fmt(all((r) => r.should))}</td><td></td><td></td></tr></tfoot>
+      </table></div></section>`;
+  }
+
+  load();
+}
 function injectCss() {
   if (document.getElementById("kdx-css")) return;
   const s = document.createElement("style");
@@ -318,6 +456,9 @@ function injectCss() {
 .kdx-line:first-child{border-top:0}.kdx-line.is-info{opacity:.65}
 .kdx-line.is-count{margin:2px -8px;padding:8px;border-radius:8px;background:#ecfdf5}.kdx-line.is-count.is-off{background:#fef2f2}
 .kdx-time,.kdx-bal{font-size:12px;color:#64748b}.kdx-amt{text-align:right;font-weight:700}.kdx-bal{text-align:right}
-.kdx-note{margin:8px 0 0;font-size:12.5px;color:#64748b}`;
+.kdx-note{margin:8px 0 0;font-size:12.5px;color:#64748b}
+.kdx-note.is-warn{margin:0 0 10px;color:#92400e}
+.kdx-sec h4 small{font-weight:400;color:#64748b}
+.kdx-table tfoot td{border-top:2px solid #e2e8f0;background:#f8fafc;font-weight:700}`;
   document.head.appendChild(s);
 }

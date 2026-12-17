@@ -6273,11 +6273,16 @@ export async function kitDaysLedger(staffUid, fromKey, toKey) {
     listProducts(),
   ]);
   daySnaps.forEach((s, i) => { if (s.exists()) out.get(keys[i]).day = normaliseKitDay(s); });
+  return kitEventsInto(out, staffUid, [...byThem.docs, ...forThem.docs], loans, useSnap.docs, products);
+}
+
+// Puts one person's kit lines into their days. useDocs: only the usage records they saved themselves.
+function kitEventsInto(out, staffUid, moveDocs, loans, useDocs, products) {
   const per = new Map(products.map((p) => [p.id, Number(p.dosePer) || 0]));
-  const useIds = new Set(useSnap.docs.map((d) => d.id));   // their own records (listed from the usage below)
+  const useIds = new Set(useDocs.map((d) => d.id));   // their own records (listed from the usage below)
   const seen = new Set();
 
-  [...byThem.docs, ...forThem.docs].forEach((d) => {
+  moveDocs.forEach((d) => {
     if (seen.has(d.id)) return;
     seen.add(d.id);
     const m = d.data() || {};
@@ -6324,7 +6329,7 @@ export async function kitDaysLedger(staffUid, fromKey, toKey) {
     if (l.fromUid === staffUid) slot.events.push({ ...base, units: -u, kind: "take-out", text: `Taken by ${l.toName || "a colleague"}` });
   });
 
-  useSnap.docs.forEach((d) => {
+  useDocs.forEach((d) => {
     const u = d.data() || {};
     const at = toDate(u.at);
     const slot = out.get(KEY_RE.test(u.recordDate || "") ? u.recordDate : at ? dayKey(at) : "");
@@ -7222,4 +7227,47 @@ export async function fillRequestFromJt(request, picks, { complete = false, note
       note: clip([text, note].filter(Boolean).join(" · "), 300) }),
   });
   return { ...res, complete };
+}
+
+
+/* ===================== Kits → Everyone's day ===================== */
+// Every injector's kit days, read once for everyone. people: Map(uid → name).
+// Read up to now, because a late entry is saved after the day it belongs to.
+// → { products, people: Map(uid → { name, days: Map(dateKey → { day, events }) }) }
+export async function kitBoardLedger(fromKey, toKey, people) {
+  if (!KEY_RE.test(fromKey || "") || !KEY_RE.test(toKey || "") || toKey < fromKey) throw new Error("Choose the day to show.");
+  const keys = [];
+  for (let k = fromKey; k <= toKey && keys.length < 62; k = addDaysKey(k, 1)) keys.push(k);
+  const since = keyDate(fromKey);
+  const [kitDays, moveSnap, useSnap, loans, products] = await Promise.all([
+    listKitDays(since, keyDate(addDaysKey(toKey, 1))),
+    getDocs(query(collection(db, "inv_moves"), where("at", ">=", since))),
+    getDocs(query(collection(db, "inv_usage"), where("at", ">=", since))),
+    listAllLoans(),
+    listProducts(),
+  ]);
+  const moveDocs = moveSnap.docs.filter((d) => /^kit-/.test(String(d.data().type || "")));
+
+  // Anyone who counted or used a kit, even if they aren't ticked as an injector
+  const names = new Map(people);
+  kitDays.forEach((d) => {
+    if (!names.has(d.staffUid) && [d.start, d.end].some((x) => x && x.items.length)) names.set(d.staffUid, d.staffName || "Unnamed");
+  });
+  const useBy = new Map();
+  useSnap.docs.forEach((d) => {
+    const x = d.data() || {};
+    const id = String(x.byUid || "");
+    if (!id) return;
+    useBy.set(id, [...(useBy.get(id) || []), d]);
+    const ownKit = (Array.isArray(x.lines) ? x.lines : []).some((l) => l.kind === "kit" && (!l.kitUid || l.kitUid === id) && Number(l.total) > 0);
+    if (ownKit && !names.has(id)) names.set(id, String(x.by || "Unnamed"));
+  });
+
+  const out = new Map();
+  names.forEach((name, id) => {
+    const days = new Map(keys.map((k) => [k, { day: null, events: [] }]));
+    kitDays.forEach((d) => { if (d.staffUid === id && days.has(d.dateKey)) days.get(d.dateKey).day = d; });
+    out.set(id, { name, days: kitEventsInto(days, id, moveDocs, loans, useBy.get(id) || [], products) });
+  });
+  return { products, people: out };
 }
