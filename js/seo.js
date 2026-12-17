@@ -5,13 +5,13 @@
 import { db } from "./firebase-config.js";
 import { doc, getDoc, collection, query, where, getDocs } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
 import { loadWork, renderWorkTab, pagePanelExtras, logMarks, makeCan, titleOf } from "./seo-work.js";
-import { renderTasks, myTaskCounts, peekMyTasks } from "./seo-tasks.js";
+import { renderTasks, myTaskCounts, peekMyTasks, pageTasks, pageTasksHtml } from "./seo-tasks.js";
 import { renderClusters } from "./seo-clusters.js";
 import { renderAdvisor } from "./seo-advisor.js";
 import { drillHtml, loadWindows } from "./seo-drill.js";
 import { compareHtml } from "./seo-compare.js";
 import { mountSeoSite } from "./seo-site.js";
-import { mountNewContent } from "./seo-post.js?v=6";
+import { mountNewContent } from "./seo-post.js?v=9";
 import { priorityCardHtml, panelPriorityHtml, starHtml, toggleStar, savePriorityDetails, isPriorityPath, prToast, priorityRows } from "./seo-priority.js";
 import { renderAds, clearAds, loadAds, adsPageHtml, peekAds, adsTotals } from "./seo-ads.js";
 import { loadLeads, peekLeads, clearLeads, leadsPageHtml, leadsTotals, leadsByPage, leadsNoPage, leadsRevenue, money } from "./seo-leads.js?v=3";
@@ -1485,6 +1485,7 @@ export async function mountSeo(el, opts = {}) {
         } }, can)}`;
     panel.hidden = false;
     panel.scrollTop = 0;
+    showPageTasks(p.path);
     // Google Ads visitors to this page (only shown when there are some)
     loadAds().then((A) => {
       const box = panel.querySelector("[data-pads]");
@@ -1496,13 +1497,35 @@ export async function mountSeo(el, opts = {}) {
     }).catch(() => { /* no enquiry data yet */ });
   }
 
+    // This page's tasks in the panel, read again after a Check now
+  function showPageTasks(path) {
+    const id = panelId;
+    pageTasks(path).then((list) => {
+      const box = panel.querySelector("[data-ptasks]");
+      if (box && panelId === id) box.innerHTML = pageTasksHtml(list);
+    }).catch((e) => console.warn("Page tasks not loaded:", e));
+  }
+  document.addEventListener("seo:page-checked", function panelChecked(e) {
+    if (!root.isConnected) { document.removeEventListener("seo:page-checked", panelChecked); return; }
+    const p = !panel.hidden && data ? data.pages.find((x) => x.id === panelId) : null;
+    if (p && tkey(p.path) === tkey(e.detail?.path)) showPageTasks(p.path);
+  });
+  
   /* ----- events (delegated) ----- */
 
   root.addEventListener("click", (e) => {
-    const t = e.target.closest("[data-ktopic],[data-wsfix],[data-wsedit],[data-tnum],[data-cmp2],[data-cmpcl],[data-tpick],[data-tshow],[data-tprm],[data-tquick],[data-tclear],[data-tmode],[data-drx],[data-kpi],[data-drtab],[data-drclose],[data-kq],[data-drask],[data-advpage],[data-prtoggle],[data-prf],[data-prall],[data-pview],[data-star],[data-pedit],[data-pcancel],[data-psave],[data-tab],[data-preset],[data-gran],[data-metric],[data-sort],[data-open],[data-close],[data-more],[data-reload],[data-logpage],[data-copyplan]");
+    const t = e.target.closest("[data-ptask],[data-ktopic],[data-wsfix],[data-wsedit],[data-tnum],[data-cmp2],[data-cmpcl],[data-tpick],[data-tshow],[data-tprm],[data-tquick],[data-tclear],[data-tmode],[data-drx],[data-kpi],[data-drtab],[data-drclose],[data-kq],[data-drask],[data-advpage],[data-prtoggle],[data-prf],[data-prall],[data-pview],[data-star],[data-pedit],[data-pcancel],[data-psave],[data-tab],[data-preset],[data-gran],[data-metric],[data-sort],[data-open],[data-close],[data-more],[data-reload],[data-logpage],[data-copyplan]");
     if (!t || !root.contains(t)) return;
     const ds = t.dataset;
-
+    // Page panel → this task, open in Tasks
+    if (ds.ptask !== undefined) {
+      panel.hidden = true;
+      if (work) { work.tui = work.tui || { view: "", skip: "", expand: "" }; work.tui.want = ds.ptask; }
+      tab = "opps";
+      history.replaceState(null, "", "#/seo/opps");
+      render();
+      return;
+    }
     // A Fix it button (Site health, Tasks…) → the Website tab, the page open, suggestions being written.
     // data-wsfix = "path|title, desc or both|words to use (or !words to keep out)"
     if (ds.wsfix !== undefined) {
@@ -1528,6 +1551,9 @@ export async function mountSeo(el, opts = {}) {
 
     // Overview drill-downs
     if (ds.tnum !== undefined) { ui.tnum = !ui.tnum; saveTr(); render(); return; }
+
+    // Pages: All pages or Clusters
+    if (ds.pview !== undefined) { ui.pview = ds.pview === "clusters" ? "clusters" : "table"; render(); return; }
 
     // Head to head: open 2 pages in the Trend card (from Site health duplicates, drill-downs…)
     if (ds.cmp2 !== undefined) {

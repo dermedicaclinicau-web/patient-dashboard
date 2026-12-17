@@ -5,7 +5,7 @@
 import { callApi } from "./appointments.js";
 import { can } from "./perms.js";
 import { showToast } from "./utils.js";
-import { openPostEditor } from "./seo-post.js?v=8";
+import { openPostEditor } from "./seo-post.js?v=9";
 import { db } from "./firebase-config.js";
 import { collection, getDocs } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
 

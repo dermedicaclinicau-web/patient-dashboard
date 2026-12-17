@@ -132,7 +132,7 @@ export function priorityRows(c) {
     const [, goalLabel, goalMax] = goalOf(pr.goal);
     const goalMet = goalMax == null || !pr.target ? null : pos != null && pos <= goalMax;
     const g = hp?.google;
-    const issues = (hp?.issues || []).filter((i) => i.status !== "ignored" && (i.sev === "high" || i.sev === "medium"));
+    const issues = (hp?.issues || []).filter((i) => !["ignored", "fixed"].includes(i.status) && (i.sev === "high" || i.sev === "medium"));
     const lost = p ? p.prev28.clicks - p.m28.clicks : 0;
 
     let tone = "green", label = "On track";

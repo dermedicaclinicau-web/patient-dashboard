@@ -104,17 +104,17 @@ service firebase.storage {
     // EXISTING tool (still in use): uploads and opening known files keep working,
     // but nobody can list folders, overwrite or delete files.
     match /transcription_audio/{allPaths=**} {
-      allow get: if true;
+      allow get: if isStaff();
       allow list: if false;
-      allow create: if request.resource.size < 150 * 1024 * 1024
+      allow create: if isStaff() && request.resource.size < 150 * 1024 * 1024
                     && request.resource.contentType.matches('audio/.*');
       allow update, delete: if false;
     }
 
     match /treatment_records/{allPaths=**} {
-      allow get: if true;
+      allow get: if isStaff();
       allow list: if false;
-      allow create: if request.resource.size < 20 * 1024 * 1024
+      allow create: if isStaff() && request.resource.size < 20 * 1024 * 1024
                     && request.resource.contentType == 'application/pdf';
       allow update, delete: if false;
     }

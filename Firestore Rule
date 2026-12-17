@@ -1857,7 +1857,11 @@ match /inv_count_drafts/{id} {
           // Conflicts → Mark done. Only conflict ids; other issues are marked fixed by Apps Script after a one-click fix.
           || (request.resource.data.status == 'fixed' && id.matches('x_[a-f0-9]{20}')))
         && request.resource.data.by == request.auth.uid
-        && request.resource.data.note is string && request.resource.data.note.size() <= 1000;
+        && request.resource.data.note is string && request.resource.data.note.size() <= 1000
+        // Advertising wording: only people who can publish, with the clinician and the reason
+        && (request.resource.data.status != 'ignored'
+          || !request.resource.data.get('key', '').matches('(compliance|word):.*')
+          || (can('seo.publish') && request.resource.data.note.matches('Approved by .+: .+')));
       allow delete: if can('seo.manage');
     }
     match /seo_opps/{id} {
@@ -1961,6 +1965,20 @@ match /inv_count_drafts/{id} {
     match /seo_conflicts/{id} {
       allow read: if can('menu.seo');
       allow write: if false;
+    }
+
+    // Site health's score, one per day. Saved by the first person to open it after the morning check, never changed.
+    match /seo_scores/{day} {
+      allow read: if can('menu.seo');
+      allow create: if can('menu.seo')
+        && day.matches('[0-9]{4}-[0-9]{2}-[0-9]{2}')
+        && request.resource.data.keys().hasOnly(['day', 'score', 'by', 'byName', 'at'])
+        && request.resource.data.day == day
+        && request.resource.data.score is int
+        && request.resource.data.score >= 0 && request.resource.data.score <= 100
+        && request.resource.data.by == request.auth.uid
+        && request.resource.data.at == request.time;
+      allow update, delete: if false;
     }
 
     // Each day's list. Made once a day by the SEO team; tasks can be added during the day, never taken off.

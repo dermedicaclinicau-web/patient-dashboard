@@ -6,7 +6,7 @@
 import { db, auth } from "./firebase-config.js";
 import { doc, setDoc, serverTimestamp } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
 import { npath, titleOf, pageOf, pageIndex, prettyPath, prioritySettings, priorityOf, clustersOf, linkState, redirectState, logPriority }
-  from "./seo-work.js?v=15";
+  from "./seo-work.js";
 
 const MAX_CLUSTERS = 40, MAX_MEMBERS = 15;
 const STOP = new Set(["in", "for", "the", "a", "an", "of", "and", "to", "on", "with", "near", "me", "my", "is", "are", "what", "how",

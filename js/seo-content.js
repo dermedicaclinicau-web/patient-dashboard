@@ -528,7 +528,7 @@ function fixRow(c, i, canWork, canManage) {
       ["keep", "Keep it on the list", "Just not this suggestion. Press Regenerate for other wording."],
       ["here", "Ignore it on this page", "It moves to Show ignored."],
       ["everywhere", "Never flag it again", isWord ? `“${esc(i.text)}” is added to your words.` : "On any page."],
-    ].map(([v, l, s]) => `<label class="seo-fx-choice"><input type="radio" name="sc_${esc(i.id)}" value="${v}"${v === "here" ? " checked" : ""}>
+    ].filter(([v]) => i.type !== "compliance" || v === "keep" || (v === "here" && c.can("seo.publish"))).map(([v, l, s], n, all) => `<label class="seo-fx-choice"><input type="radio" name="sc_${esc(i.id)}" value="${v}"${v === (all.some((x) => x[0] === "here") ? "here" : "keep") ? " checked" : ""}>
         <span><b>${l}</b><small>${s}</small></span></label>`).join("")}</div>
     <div class="seo-fx-bar">
       <button class="seo-fx-b is-reject" type="button" data-ch-rejok="${esc(i.id)}"${f.busy ? " disabled" : ""}>${
@@ -545,7 +545,7 @@ function fixRow(c, i, canWork, canManage) {
       <span class="seo-sp"></span>
       ${isWord ? `<span class="seo-note">Changes every copy on this page</span>` : ""}
     </div>`
-    : `<div class="seo-fx-bar">${canWork ? `<button class="seo-fx-b is-ghost" type="button" data-ch-ign="${esc(i.id)}">Ignore</button>` : ""}
+    : `<div class="seo-fx-bar">${canWork && (i.type !== "compliance" || c.can("seo.publish")) ? `<button class="seo-fx-b is-ghost" type="button" data-ch-ign="${esc(i.id)}">Ignore</button>` : ""}
         ${isWord && canManage ? `<button class="seo-fx-b is-ghost" type="button" data-ch-word="${esc(i.text)}">Add to my words</button>` : ""}</div>`;
 
   return `<div class="seo-fx">
@@ -964,6 +964,47 @@ export function altBody(c, path) {
       <button class="seo-fx-b is-ghost" type="button" data-ch-alcancel="${esc(path)}"${F.busy ? " disabled" : ""}>Cancel</button></div>${errBox}</div>`;
 }
 
+// Advertising wording can only be left with a clinician's name and a reason (Site health and Proofreading)
+export const adOkNote = (ok) => `Approved by ${ok.by}: ${ok.why}`;
+export function askAdOk(text, why = "") {   // → { by, why }, or null when cancelled
+  return new Promise((resolve) => {
+    let out = null;
+    const dlg = document.createElement("dialog");
+    dlg.className = "lh-dialog";
+    dlg.innerHTML = `<form class="lh-form">
+      <div class="lh-dialog-head"><h3>Allow this wording?</h3></div>
+      <p>${esc(text)}</p>
+      <label class="lh-field"><span class="lh-label">Which clinician approved it?</span>
+        <select name="by" class="fe-input"><option value="">Loading the list…</option></select></label>
+      <label class="lh-field"><span class="lh-label">Why is it fine?</span>
+        <textarea name="why" class="fe-input" rows="3" maxlength="300">${esc(why)}</textarea></label>
+      <p class="lh-error" role="alert" hidden></p>
+      <div class="lh-actions"><button type="button" class="lh-btn is-quiet" data-x>Cancel</button>
+        <button type="submit" class="lh-btn is-primary">Allow it</button></div></form>`;
+    const fm = dlg.querySelector("form"), er = dlg.querySelector(".lh-error");
+    loadStaff().then(() => {
+      const clin = STAFF.filter(isClin), list = (clin.length ? clin : STAFF).filter((p) => p.name);
+      fm.elements.by.innerHTML = `<option value="">${list.length ? "Choose a clinician" : "The list didn't load. Close this and try again."}</option>`
+        + list.map((p) => `<option value="${esc(p.name)}">${esc(p.name)}</option>`).join("");
+    });
+    dlg.querySelector("[data-x]").addEventListener("click", () => dlg.close());
+    fm.addEventListener("submit", (e) => {
+      e.preventDefault();
+      const by = fm.elements.by.value, w = fm.elements.why.value.replace(/\s+/g, " ").trim();
+      if (!by || w.length < 5) {
+        er.textContent = !by ? "Choose the clinician who approved it." : "Add a short reason.";
+        er.hidden = false;
+        return;
+      }
+      out = { by, why: w };
+      dlg.close();
+    });
+    dlg.addEventListener("close", () => { dlg.remove(); resolve(out); });
+    document.body.appendChild(dlg);
+    dlg.showModal();
+  });
+}
+
 /* ---------- clicks (called by seo-health.js) ---------- */
 
 export async function contentClick(e, c, ui, redraw) {
@@ -1047,8 +1088,15 @@ export async function contentClick(e, c, ui, redraw) {
   }
   let note = "";
   if (d.chIgn) {
-    note = prompt("Why ignore this? (optional)", "");
-    if (note === null) return true;
+    if (item && item.type === "compliance") {
+      if (!c.can("seo.publish")) { toast("Someone who can publish decides this.", true); return true; }
+      const ok = await askAdOk(item.text);
+      if (!ok) return true;
+      note = adOkNote(ok);
+    } else {
+      note = prompt("Why ignore this? (optional)", "");
+      if (note === null) return true;
+    }
   }
   t.disabled = true;
   try {
@@ -1603,9 +1651,14 @@ async function fixClick(t, d, id, c, redraw) {
 
   if (d.chRejok) {
     const box = t.closest(".seo-fx-rej");
-    const reason = String(box?.querySelector("[data-ch-why]")?.value || "").trim();
+    let reason = String(box?.querySelector("[data-ch-why]")?.value || "").trim();
     const scope = box?.querySelector('input[type="radio"]:checked')?.value || "here";
     if (reason.length < 3) { f.err = "Add a short reason, so Claude knows not to suggest it again."; redraw(); return; }
+    if (item.type === "compliance" && scope !== "keep") {
+      const ok = await askAdOk(item.text, reason);
+      if (!ok) return;
+      reason = adOkNote(ok);
+    }
     f.busy = "reject"; f.err = ""; redraw();
     try {
       const r = await fixApi("fixReject", { ...base, reason, scope, fix: fixNow });

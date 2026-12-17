@@ -656,6 +656,7 @@ export async function openPostEditor(opts = {}) {
     if (st.busy) return false;
     const cur = snap();
     const f = { ...fieldsToSave(cur), ...extra };
+    if (extra.reviewedBy && adToSend()) f.adOk = adToSend();
     st.busy = true;
     drawTop("Saving…");
     try {
@@ -672,10 +673,11 @@ export async function openPostEditor(opts = {}) {
         ["title", "content", "excerpt", "seo"].forEach((k) => { delete f[k]; });
         afterSave(item, cur, true);
       }
-      const keys = Object.keys(f).filter((k) => k !== "reviewedBy");
+      const keys = Object.keys(f).filter((k) => !["reviewedBy", "adOk"].includes(k));
       if (keys.length) {
         const r = await api("save", { id: st.id, fields: f });
         if (r.item) item = r.item;
+        if (f.adOk) adSent();
         if (r.redirect && !r.redirect.ok) showToast(`Saved, but the redirect wasn't made: ${r.redirect.why}`);
       }
       afterSave(item, cur);
@@ -930,11 +932,53 @@ export async function openPostEditor(opts = {}) {
     const v = val();
     return { id: st.id, type: kind, title: v.title, html: locked ? String((item && item.content) || "") : toBlocks(body),
       seoTitle: v.seoTitle, desc: v.desc, focus: v.focus, slug: slugify(F("slug").value),
-      page: !!st.onPage, rev: st.pageRev || 0 };   // page: read the page itself · rev: changes made on the page since
+      page: !!(st.onPage || st.dv), rev: st.pageRev || 0 };   // page: read the page itself · rev: changes made on the page since
   };
   const sigOf = () => JSON.stringify(draftNow());
   const openIssues = () => (chk ? chk.issues.filter((i) => !i.done) : []);
   const mustFix = () => openIssues().filter((i) => i.group === "Advertising rules" && i.sev === "bad");
+    // An advertising warning can only be left with a clinician's name and a reason. Both go in the Change log.
+  const adOk = [];   // { title, by, why, sent }
+  const adToSend = () => {
+    const l = adOk.filter((a) => !a.sent).map(({ title, by, why }) => ({ title, by, why }));
+    return l.length ? l : undefined;
+  };
+  const adSent = () => adOk.forEach((a) => { a.sent = true; });
+  function askAllow(x) {
+    return new Promise((resolve) => {
+      let out = null;
+      const dlg = document.createElement("dialog");
+      dlg.className = "lh-dialog";
+      dlg.innerHTML = `<form class="lh-form">
+        <div class="lh-dialog-head"><h3>Allow this wording?</h3></div>
+        <p>${esc(x.title)}</p>
+        <label class="lh-field"><span class="lh-label">Which clinician approved it?</span>
+          <select name="by" class="fe-input"><option value="">Choose a clinician</option>${(clin.length ? clin : people).map((p) =>
+            `<option value="${esc(p.name)}">${esc(p.name)}</option>`).join("")}</select></label>
+        <label class="lh-field"><span class="lh-label">Why is it fine?</span>
+          <textarea name="why" class="fe-input" rows="3" maxlength="300"></textarea></label>
+        <p class="ws-pe-note">This goes in the Change log when it's published.</p>
+        <p class="lh-error" role="alert" hidden></p>
+        <div class="lh-actions"><button type="button" class="lh-btn is-quiet" data-x>Cancel</button>
+          <button type="submit" class="lh-btn is-primary">Allow it</button></div></form>`;
+      const fm = dlg.querySelector("form"), er = dlg.querySelector(".lh-error");
+      dlg.querySelector("[data-x]").addEventListener("click", () => dlg.close());
+      fm.addEventListener("submit", (e) => {
+        e.preventDefault();
+        const by = fm.elements.by.value, why = fm.elements.why.value.replace(/\s+/g, " ").trim();
+        if (!by || why.length < 5) {
+          er.textContent = !by ? "Choose the clinician who approved it." : "Add a short reason.";
+          er.hidden = false;
+          return;
+        }
+        out = { title: x.title, by, why };
+        dlg.close();
+      });
+      dlg.addEventListener("close", () => { dlg.remove(); resolve(out); });
+      document.body.appendChild(dlg);
+      dlg.showModal();
+    });
+  }
   const applyLabel = (a) => ({ replace: "Fix", field: "Use it", link: "Add link", insert: "Add it", alt: "Add description" }[a.kind] || "Apply");
   const schHtml = (list) => ((list || []).length ? `<p class="ws-sug-h">Searches people use for this: click one for the focus keyphrase</p>
     <div class="ws-sch-list">${list.map((q) => `<button type="button" class="ws-chip" data-kp="${esc(q.q)}">${esc(q.q)}<em>${q.impressions}</em></button>`).join("")}</div>` : "");
@@ -988,7 +1032,7 @@ export async function openPostEditor(opts = {}) {
         <div class="np-is is-${esc(i.sev)}${i.done ? " is-done" : ""}"><i></i><div>${st.onPage && locOf(i)
           ? `<button type="button" class="np-loc" data-loc="${esc(i.id)}" title="Show it on the page"><b>${esc(i.title)}</b></button>`
           : `<b>${esc(i.title)}</b>`}${i.why ? `<small>${esc(i.why)}</small>` : ""}</div>
-          ${i.done ? `<span class="np-ok">${i.done === "applied" ? "✓ Applied" : "Left as it is"}</span>`
+          ${i.done ? `<span class="np-ok">${i.done === "applied" ? "✓ Applied" : i.allow ? "Allowed by " + esc(i.allow.by) : "Left as it is"}</span>`
             : `<span class="np-acts">${i.apply ? `<button type="button" class="lh-btn" data-ap="${esc(i.id)}">${esc(applyLabel(i.apply))}</button>` : ""}
               <button type="button" class="lh-btn is-quiet" data-skip="${esc(i.id)}" title="Leave it as it is" aria-label="Leave it as it is">✕</button></span>`}</div>`).join("")}</div>`;
     }).join("") + (chk.passed.length ? `<details class="np-pass"><summary>${chk.passed.length} checks passed</summary><p>${chk.passed.map(esc).join(" · ")}</p></details>` : "");
@@ -1004,7 +1048,7 @@ export async function openPostEditor(opts = {}) {
     drawChecks();
     try {
       const r = await api("assess", { draft: d });
-      chk = { note: r.note || "", passed: r.passed || [], issues: (r.issues || []).map((i) => ({ ...i, done: "" })) };
+      chk = { note: r.note || "", passed: r.passed || [], issues: (r.issues || []).map((i) => { const a = adOk.find((y) => y.title === i.title); return { ...i, done: a ? "skipped" : "", allow: a }; }) };
       chkSig = JSON.stringify(d);
       if (r.words != null) st.pageWords = r.words;
       if ((r.searches || []).length) $("sch").innerHTML = schHtml(r.searches);
@@ -1478,6 +1522,7 @@ export async function openPostEditor(opts = {}) {
         const r = await api("designSave", { id: did, ops, page: st.id });
         if (r.changed) {
           D.changed = true;
+          ok = true;
           if (liveMode && item.pending) item.pending.changed = true;
           D.undo = r.canUndo || D.undo;
           st.pageRev = (st.pageRev || 0) + 1;   // the check shows "changed since the check"
@@ -1608,12 +1653,27 @@ export async function openPostEditor(opts = {}) {
     async function publishGo(b) {
       if (!D.changed) { showToast("Nothing has changed on the copy yet."); return; }
       if (!st.revOk || !st.revBy) { showToast("Tick that a clinician has checked the medical content, and choose who."); return; }
+      if (!chk || chkSig !== sigOf()) {
+        b.disabled = true;
+        b.textContent = "Checking the wording… (about 30 seconds)";
+        await D.q;
+        const ran = await runAssess();
+        b.disabled = false;
+        b.textContent = "Publish the changes";
+        if (!ran && !confirm("The wording check couldn't run. Publish anyway?")) return;
+      }
+      if (mustFix().length) {   // show the list of warnings, which sits behind the full-screen view
+        if (inline) { m.classList.remove("is-full"); syncFull(); } else await close();
+        adStop();
+        return;
+      }
       if (!confirm(`Put these changes on the live ${noun} now?`)) return;
       b.disabled = true;
       b.textContent = "Publishing…";
       await D.q;
       try {
-        const r = await api("draftPublish", { id: st.id, reviewedBy: st.revBy });
+        const r = await api("draftPublish", { id: st.id, reviewedBy: st.revBy, adOk: adToSend() });
+        adSent();
         item = { ...item, ...(r.item || {}), pending: null };
         st.vundo = r.fid || "";
         st.revOk = false;
@@ -2199,7 +2259,20 @@ export async function openPostEditor(opts = {}) {
     const rc = e.target.closest("[data-rc]");
     if (rc) { rawAction(rc); return; }
     const sk = e.target.closest("[data-skip]");
-    if (sk) { const x = chk && chk.issues.find((i) => i.id === sk.dataset.skip); if (x) { x.done = "skipped"; drawChecks(); } return; }
+    if (sk) {
+      const x = chk && chk.issues.find((i) => i.id === sk.dataset.skip);
+      if (!x) return;
+      if (x.group === "Advertising rules") {
+        if (!pub) { showToast("Reword it, or leave it for someone who can publish to decide."); return; }
+        const ok = await askAllow(x);
+        if (!ok) return;
+        adOk.push(ok);
+        x.allow = ok;
+      }
+      x.done = "skipped";
+      drawChecks();
+      return;
+    }
 
     const a = e.target.closest("[data-a]");
     if (!a) return;

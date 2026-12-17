@@ -4,9 +4,10 @@
 // and the tags on Gaining and Losing clicks.
 // Reads seo_tasks and seo_task_days/<today> (the same as Tasks). Everything else comes from loadWork().
 import { db } from "./firebase-config.js";
-import { doc, getDoc, getDocs, collection } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
+import { doc, getDoc, getDocs, collection, query, where } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
 import { npath, titleOf, pageOf, trackChip, VERDICT, KIND_LABEL, complianceWords, priorityOf } from "./seo-work.js";
 import { priorityRows } from "./seo-priority.js";
+import { gbpReplyCount } from "./seo-gbp.js";
 
 const DAY = new Intl.DateTimeFormat("en-CA", { timeZone: "Australia/Perth" });
 const todayPerth = () => DAY.format(new Date());
@@ -32,13 +33,14 @@ export function loadTasks() {
   TSp = (async () => {
     const day = todayPerth();
     try {
-      const ts = await getDocs(collection(db, "seo_tasks"));
+      const [ts, waiting] = await Promise.all([getDocs(collection(db, "seo_tasks")),
+        getDocs(query(collection(db, "social_posts"), where("status", "==", "waiting"))).then((s) => s.size).catch(() => 0)]);   // no Social access: 0
       const tasks = ts.docs.map((d) => ({ steps: {}, order: [], ...d.data(), id: d.id }));
       // Today on the Board: assigned tasks due today or overdue, and those finished today
       const doneDay = (t) => { const d = tsDate(t.doneAt); return d && !isNaN(d) ? DAY.format(d) : ""; };
       const ids = tasks.filter((t) => t.assignee && t.status !== "dismissed" && /^\d{4}-\d{2}-\d{2}$/.test(t.due || "")
         && (t.status === "done" ? doneDay(t) === day : t.due <= day)).map((t) => t.id);
-      TS = { at: Date.now(), day, tasks, ids };
+      TS = { at: Date.now(), day, tasks, ids, waiting };
     } catch (e) {
       console.warn("Tasks not read for the Overview:", e);
       TS = { at: Date.now(), day, tasks: [], ids: null, failed: true };
@@ -218,7 +220,7 @@ function worksHtml(c) {
 
 /* ---------- To do next ---------- */
 
-const ICON = { alert: "!", worse: "↶", star: "★", down: "↓", check: "?" };
+const ICON = { alert: "!", worse: "↶", star: "★", down: "↓", check: "?", post: "✎", review: "☆" };
 
 // The few things that most need someone, most urgent first (up to 5). act: the button's data attributes.
 function nextUp(c, { r, cur, prev, losers }) {
@@ -242,6 +244,26 @@ function nextUp(c, { r, cur, prev, losers }) {
       title: "A change made things worse",
       text: `“${T.title || "A change"}” on ${titleOf(w, c.data, T.path)} (${h.fmtDate(T.date, false)}). Undo it, or ask the Advisor why.`,
       act: `data-tab="results" data-rsgo="${h.esc(T.id)}"` }));
+
+  // Serious problems in Site health, posts waiting for approval, and Google reviews without a reply
+  const hi = (w.health?.pages || []).concat(w.health?.site ? [w.health.site] : []).flatMap((p) => p.issues || [])
+    .filter((i) => i.sev === "high" && i.status === "open");
+  if (hi.length) {
+    const where1 = hi[0].path === "Whole site" ? "the whole site" : titleOf(w, c.data, hi[0].path);
+    out.push({ tone: "red", icon: "alert", short: `fix ${plural(hi.length, "serious problem")}`, label: "Open Site health",
+      title: `${plural(hi.length, "serious problem")} on the website`,
+      text: `For example: ${hi[0].msg} (${where1}). New ones are added to the Board each morning.`, act: `data-tab="health"` });
+  }
+  const posts = c.can("social.approve") ? Number(TS?.waiting) || 0 : 0;
+  if (posts) {
+    out.push({ tone: "amber", icon: "post", short: `approve ${plural(posts, "post")}`, label: "Open Social",
+      title: `${plural(posts, "post")} waiting for your approval`, text: "They can't be posted until someone approves them.", act: `data-tab="social"` });
+  }
+  const revs = Number(gbpReplyCount(c.isAdmin)) || 0;
+  if (revs) {
+    out.push({ tone: "amber", icon: "review", short: `reply to ${plural(revs, "review")}`, label: "Open reviews",
+      title: `${plural(revs, "Google review")} without a reply`, text: "Keep replies general: don't confirm that someone is a patient.", act: `data-tab="gbp"` });
+  }
 
   // 3. Priority pages dropping (or not in Google) that nobody is working on
   let rows = [];
@@ -279,7 +301,7 @@ function nextUp(c, { r, cur, prev, losers }) {
       text: "Nobody has worked on it yet. Its panel shows which searches it lost, and why.",
       act: `data-open="${h.esc(m.p.id)}"` });
   });
-  return out.slice(0, 5);
+  return out.slice(0, 7);
 }
 
 function todayHtml() {

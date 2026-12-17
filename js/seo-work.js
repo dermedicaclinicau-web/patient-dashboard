@@ -585,7 +585,7 @@ function planHtml(w, p, s, h, open, linksTo) {
     step(on, "Quick", `Get the page into Google first: in Search Console open URL Inspection for it and press <strong>Request indexing</strong>. Google says: ${h.esc(g.cs || "not indexed")}.${
       g.link ? ` <a class="seo-w-link" href="${h.esc(g.link)}" target="_blank" rel="noopener">Open it ↗</a>` : ""}`);
   }
-  const wording = (hp?.issues || []).filter((i) => i.group === "wording" && i.status !== "ignored");
+  const wording = (hp?.issues || []).filter((i) => i.group === "wording" && !["ignored", "fixed"].includes(i.status));
   if (wording.length) {
     step(on, "Quick", `Fix the advertising wording first: ${wording.map((i) => h.esc(i.msg)).join("; ")}. Rankings don't matter if the page breaks TGA or AHPRA rules.`);
   }
@@ -674,8 +674,8 @@ function planHtml(w, p, s, h, open, linksTo) {
     .concat(...groups.map(([title, list]) => ["", title.toUpperCase(), ...list.map((x, i) => `${i + 1}. [${x.effort}] ${plainOf(x.html)}`)]))
     .filter((x) => x !== null).join("\n");
 
-  return `<details class="seo-w-plan"${s.seen < 0 ? " open" : ""}>
-    <summary>Action plan <small>step by step${main ? ` · ${target ? "target search" : "main search"} ${q(main)}` : ""}</small></summary>
+  return `<details class="seo-w-plan"${s.seen < 0 && !pri ? " open" : ""}>
+    <summary>${pri ? "More ideas" : "Action plan"} <small>step by step${main ? ` · ${target ? "target search" : "main search"} ${q(main)}` : ""}</small></summary>
     ${groups.map(([title, list]) => `<h4>${title}</h4><ol>${list.map((x) =>
       `<li><span class="seo-w-eff is-${x.effort.toLowerCase()}" title="${EFFORT_TIP[x.effort]}">${x.effort}</span> ${x.html}</li>`).join("")}</ol>`).join("")}
     <div class="seo-w-acts"><button class="seo-btn" type="button" data-copyplan>Copy as a brief</button>
@@ -821,7 +821,7 @@ export function pagePanelExtras(w, p, h, can) {
   qs.sort((a, b) => b.i - a.i);
   const logs = w.log.filter((e) => e.url && npath(e.url) === me);
   const tracks = tracksFor(w, p.path).slice(0, 6);
-  return `<div class="seo-w-panel">${storyHtml(w, p, h)}${healthPanelHtml(w.health, p)}
+  return `<div class="seo-w-panel">${healthPanelHtml(w.health, p)}<div data-ptasks></div>${storyHtml(w, p, h)}
     <h3>Did the changes help?</h3>
     ${tracks.length ? `<ul class="seo-w-fxlist">${tracks.map((T) => `<li>
         <div>${trackChip(T, h)} <span class="seo-note">${h.fmtDate(T.date)} · ${h.esc(KIND_LABEL[T.kind] || T.kind)}</span></div>

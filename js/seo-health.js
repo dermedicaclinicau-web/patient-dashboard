@@ -2,11 +2,11 @@
 // Reads seo_state/health, seo_health (current build) and seo_issues (what staff have ignored).
 
 import { db, auth } from "./firebase-config.js";
-import { contentHtml, contentClick, recheckPages, altBody, fixApi, fixErr, askConfirm, injectCss as fxCss } from "./seo-content.js";
+import { contentHtml, contentClick, recheckPages, altBody, fixApi, fixErr, askConfirm, askAdOk, adOkNote, injectCss as fxCss } from "./seo-content.js";
 import { peekLeads, leadsByPage } from "./seo-leads.js?v=3";
 import { loadConflicts, conflictsHtml, conflictsClick, conflictsBadge } from "./seo-conflicts.js?v=2";
 import {
-  doc, getDoc, setDoc, collection, query, where, getDocs, serverTimestamp,
+  doc, getDoc, setDoc, collection, query, where, orderBy, limit, getDocs, serverTimestamp,
 } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
 
 const SEV = {
@@ -81,6 +81,19 @@ const fixBtn = (path, what, target = "") =>
 
 // One-click fixes on the Issues tab: state per issue while the page is open { opts, pick, text, now, items, h1, busy, err }
 const HX = new Map();
+const CHECKING = new Set();   // pages being checked now
+// Reads one page again (SeoNow.gs) and updates Site health with the answer. Also used by seo-tasks.js.
+export async function checkPageNow(c, path) {
+  const r = await fixApi("healthNow", { path });
+  const H = c.work.health;
+  if (r.page && H) {
+    H.rawPages = H.rawPages.map((p) => (p.id === r.page.id ? { ...p, ...r.page } : p));
+    applySkip(H);
+  }
+  document.dispatchEvent(new CustomEvent("seo:page-checked", { detail: { path, tasks: r.tasks || {} } }));   // Tasks and the page panel
+  return r;
+}
+
 const META = { no_title: "title", title_long: "title", title_short: "title", dup_title: "title",
   no_desc: "desc", desc_long: "desc", desc_short: "desc", dup_desc: "desc" };
 const LIM = { title: [30, 60], desc: [120, 155] };
@@ -249,14 +262,17 @@ function attachIndex(out) {
 
 export async function loadHealth() {
   injectCss();
-  const out = { state: null, pages: [], rawPages: [], status: {}, skip: [] };
+  const out = { state: null, pages: [], rawPages: [], status: {}, skip: [], scores: {} };
   const s = await getDoc(doc(db, "seo_state", "health"));
   if (!s.exists()) return out;
   out.state = s.data();
   const jobs = [
-    getDocs(collection(db, "seo_issues"))
+    getDocs(collection(db, "seo_issues"))   // what staff have ignored or fixed
       .then((snap) => snap.docs.forEach((d) => { out.status[d.id] = d.data(); }))
-      .catch((e) => console.warn("SEO issue statuses not read:", e)),
+      .catch((e) => console.warn("Ignored and fixed problems not read:", e)),
+    getDocs(query(collection(db, "seo_scores"), orderBy("day", "desc"), limit(90)))   // one score a day, shared by everyone
+      .then((snap) => snap.docs.forEach((d) => { out.scores[d.id] = Number(d.data().score); }))
+      .catch((e) => console.warn("Score history not read:", e)),
     loadConflicts().then((x) => { out.conflicts = x; })   // Site health → Conflicts (SeoConflicts.gs)
       .catch((e) => console.warn("SEO conflicts not read:", e)),
     getDoc(doc(db, "seo_settings", "healthskip")).then((x) => {   // Pages not to check
@@ -329,7 +345,8 @@ function applySkip(out) {
       i.id = issueId(p.path, i.key);
       i.st = out.status[i.id] || null;
       // Fixed since the last check: waiting to drop off. Fixed before it and still found: the fix didn't take, so it's open again.
-      const fixedSince = i.st?.status === "fixed" && (!checkedAt || (tsDate(i.st.at) || 0) > checkedAt);
+      const readAt = tsDate(p.checkedAt) || checkedAt;
+      const fixedSince = i.st?.status === "fixed" && (!readAt || (tsDate(i.st.at) || 0) > readAt);
       i.status = i.st?.status === "ignored" ? "ignored" : fixedSince ? "fixed" : "open";
       i.isNew = !!i.since && i.since === out.buildDay && i.group !== "speed";
     }
@@ -350,25 +367,67 @@ async function setStatus(c, i, status, note) {
 
 /* ---------- the page panel (seo-work.js → pagePanelExtras) ---------- */
 
+const PANELS = new Map();   // path → { H, p, err, msg }
+let REDRAW = null;          // redraws Site health when it's open behind the panel
+
 export function healthPanelHtml(H, p) {
   if (!H || !H.state) return "";
+  PANELS.set(p.path, { H, p, err: "", msg: "" });
+  return `<div data-hp-box="${esc(p.path)}">${panelInner(H, p)}</div>`;
+}
+
+function panelInner(H, p) {
   if (H.skipTest && H.skipTest(p.path)) {
     return `<p class="seo-note" style="margin-top:14px">🚫 Site health doesn't check this page: it's on the Pages not to check list (SEO → Site health).</p>`;
   }
   const k = H.pages.find((x) => x.path === p.path);
   if (!k) return `<p class="seo-note" style="margin-top:14px">Site health checks priority pages only. Star this page (☆, admins) to check its speed, titles, links and wording every night.</p>`;
-  const m = metricsOf(k.speed);
-  const open = (k.issues || []).filter((i) => i.status === "open").sort((a, b) => SEV[a.sev].rank - SEV[b.sev].rank);
-  const g = k.google;
+  const P = PANELS.get(p.path) || {}, busy = CHECKING.has(p.path);
+  const m = metricsOf(k.speed), g = k.google;
+  const by = (s) => (k.issues || []).filter((i) => i.status === s).sort((a, b) => SEV[a.sev].rank - SEV[b.sev].rank);
+  const open = by("open"), fixed = by("fixed"), ignored = by("ignored");
+  const cleared = k.goneDay && k.goneDay === H.buildDay ? (k.gone || []).length : 0;
   const gLine = g && !g.err ? `<p class="seo-note">In Google: ${g.v === "PASS" ? '<span class="seo-h-good">yes</span>' : '<span class="seo-h-poor">no</span>'}${g.cs ? " · " + esc(g.cs) : ""}${g.lc ? " · Google last visited " + daysSince(g.lc) + " days ago" : ""}${g.link ? ` · <a class="seo-w-link" href="${esc(g.link)}" target="_blank" rel="noopener">Inspect ↗</a>` : ""}</p>` : "";
-  return `<h3>Site health</h3>${gLine}
+  const row = (pill, i) => `<li>${pill} ${esc(i.msg)}</li>`;
+  const list = open.map((i) => row(`<span class="seo-w-pill is-${SEV[i.sev].tone}">${SEV[i.sev].label}</span>`, i))
+    .concat(fixed.map((i) => row(`<span class="seo-sh-donepill">✓ Fixed</span>`, i))).join("");
+  const notes = [k.checkedAt ? "Checked " + esc(when(k.checkedAt)) : "", cleared ? `✓ ${cleared} cleared today` : "",
+    ignored.length ? `${ignored.length} ignored` : "", P.msg ? esc(P.msg) : ""].filter(Boolean).join(" · ");
+  return `<div class="seo-row" style="margin:14px 0 4px"><h3 style="margin:0">Site health</h3><span class="seo-sp"></span>
+      <button class="seo-btn" type="button" data-hp-now="${esc(p.path)}"${busy ? " disabled" : ""}>${busy ? "Checking…" : "↻ Check now"}</button></div>
+    <p class="seo-note">${notes}</p>
+    ${P.err ? `<p class="seo-note seo-h-poor">${esc(P.err)}</p>` : ""}${gLine}
     ${m ? `<p class="seo-note">Mobile score ${val("score", m.score)} · LCP ${val("lcp", m.lcp)} · INP ${val("inp", m.inp)} · CLS ${val("cls", m.cls)} · ${esc(m.from)}</p>`
       : `<p class="seo-note">Speed not checked yet.</p>`}
-    ${open.length
-      ? `<ul class="seo-h-plist">${open.map((i) => `<li><span class="seo-w-pill is-${SEV[i.sev].tone}">${SEV[i.sev].label}</span> ${esc(i.msg)}</li>`).join("")}</ul>`
-      : `<p class="seo-note">No open issues.</p>`}
+    ${list ? `<ul class="seo-h-plist">${list}</ul>` : `<p class="seo-note">No open issues.</p>`}
     <p><a class="seo-w-link" href="#/seo/health">Open Site health</a></p>`;
 }
+
+// Check now in the page panel
+document.addEventListener("click", async (e) => {
+  const b = e.target.closest && e.target.closest("[data-hp-now]");
+  const path = b && b.dataset.hpNow, P = path && PANELS.get(path);
+  if (!P) return;
+  e.stopPropagation();
+  if (CHECKING.has(path)) return;
+  const show = () => document.querySelectorAll("[data-hp-box]").forEach((x) => {
+    if (x.dataset.hpBox === path) x.innerHTML = panelInner(P.H, P.p);
+  });
+  CHECKING.add(path);
+  P.err = ""; P.msg = "";
+  show();
+  try {
+    const r = await checkPageNow({ work: { health: P.H } }, path);
+    const n = Object.values(r.tasks || {}).flatMap((t) => Object.values(t.steps || {}))
+      .filter((s) => s.status === "confirmed" || s.status === "done").length;
+    P.msg = n ? `${plural(n, "task step")} finished ✓` : "";
+  } catch (err) { P.err = fixErr(err); }
+  finally {
+    CHECKING.delete(path);
+    show();
+    if (REDRAW) REDRAW();
+  }
+}, true);
 
 /* ---------- the tab ---------- */
 
@@ -387,9 +446,30 @@ export function viewHealth(wrap, c, ui) {
   if (ui.hskips === undefined) Object.assign(ui, { hskips: false, hskipAdd: "" });   // the Pages not to check card, and the page filled in
   if (ui.hnew === undefined) Object.assign(ui, { hnew: false, hgone: false });       // only new problems, the cleared list open
   fxCss();   // the Accept / overlay styles, also when Issues is opened first
+  if (ui.hgo === undefined) Object.assign(ui, { hgo: "", hmore: false });   // the problem that's open in To fix, and the extra filters
   const canWork = c.can("seo.work");
   const isPri = priOf(c);
   const canSkip = c.can("seo.manage");
+  const nowBtn = (path) => (path && path !== "Whole site" && (canWork || c.can("seo.fix") || c.can("seo.pages"))
+    ? `<button class="seo-btn" type="button" data-h-now="${esc(path)}"${CHECKING.has(path) ? " disabled" : ""}>${
+      CHECKING.has(path) ? "Checking…" : "↻ Check now"}</button>` : "");
+  async function checkNow(path, quiet) {
+    if (CHECKING.has(path)) return;
+    CHECKING.add(path);
+    draw();
+    try {
+      const r = await checkPageNow(c, path);
+      const n = Object.values(r.tasks || {}).flatMap((t) => Object.values(t.steps || {}))
+        .filter((s) => s.status === "confirmed" || s.status === "done").length;
+      if (n) toast(`Checked. ${plural(n, "task step")} finished too ✓`);
+      else if (!quiet) toast("Checked just now");
+    } catch (err) { if (!quiet) toast(fixErr(err), true); }
+    finally {
+      CHECKING.delete(path);
+      const a = document.activeElement;   // don't redraw over something being typed
+      if (wrap.isConnected && !(a && wrap.contains(a) && a.matches("input:not([type=checkbox]),textarea"))) draw();
+    }
+  }
   const skipBtn = (path) => (canSkip && path && path !== "Whole site"
     ? `<button class="seo-btn seo-sk-btn" type="button" data-h-skip="${esc(path)}" title="For private, members-only, thank-you or test pages: Site health stops checking it">🚫 Don't check</button>` : "");
   // What's at stake on a page: its clicks (last 28 days) and website enquiries (last 12 months, once they've loaded)
@@ -450,7 +530,8 @@ export function viewHealth(wrap, c, ui) {
     no_cta: "No way to book", no_cta_body: "Book button only in the menu", cta_low: "Book button far down the page",
     booking_down: "Booking link doesn't open",
   };
-  const fixable = (code) => !!META[code] || ["redirect_links", "broken_link", "many_h1", "alt"].includes(code);
+  const fixable = (code) => (META[code] ? c.can("seo.pages")
+    : ["redirect_links", "broken_link", "many_h1", "alt"].includes(code) && c.can("seo.fix"));
 
   // Score, "Do these first", and fixes from today
   const avgScore = () => {
@@ -469,19 +550,29 @@ export function viewHealth(wrap, c, ui) {
     if (google != null) { w += 0.15; s += 0.15 * google; }
     return Math.round(s / w);
   }
+  const perthDay = (d) => d.toLocaleDateString("en-CA", { timeZone: "Australia/Perth" });
+  const pastDays = () => Object.keys(H.scores || {}).filter((k) => k < perthDay(new Date())).sort();
   function trendOf(score) {
-    const day = (d) => d.toLocaleDateString("en-CA", { timeZone: "Australia/Perth" });
-    let h = {};
-    try { h = JSON.parse(localStorage.getItem("seoHealthScore") || "{}") || {}; } catch { h = {}; }
-    h[day(new Date())] = score;
-    const keys = Object.keys(h).sort().slice(-40);
-    try { localStorage.setItem("seoHealthScore", JSON.stringify(Object.fromEntries(keys.map((k) => [k, h[k]])))); } catch { /* private mode */ }
-    const past = keys.filter((k) => k <= day(new Date(Date.now() - 7 * 864e5))).pop();
+    const days = pastDays(), week = perthDay(new Date(Date.now() - 7 * 864e5));
+    const past = days.filter((k) => k <= week).pop() || days[0];
     if (!past) return "High issues and phone speed count most";
-    const d = score - h[past];
-    return d > 0 ? `Up ${d} since last week` : d < 0 ? `Down ${-d} since last week` : "Same as last week";
+    const d = score - H.scores[past];
+    const since = "since " + new Date(past + "T00:00:00Z").toLocaleDateString("en-AU", { day: "numeric", month: "short", timeZone: "UTC" });
+    return d > 0 ? `Up ${d} ${since}` : d < 0 ? `Down ${-d} ${since}` : `No change ${since}`;
   }
-  function todoOf(all) {
+  function scoreLine(score) {
+    const v = pastDays().map((k) => H.scores[k]).concat([score]);
+    return v.length > 2 ? `<div style="margin-top:6px">${c.h.sparkline(v, 120, 24)}</div>` : "";
+  }
+  // Saved once a day, after that morning's check
+  function saveScore(score) {
+    const day = perthDay(new Date());
+    if (!H.pages.length || H.state.ok === false || H.buildDay !== day || (H.scores || {})[day] != null) return;
+    H.scores = { ...(H.scores || {}), [day]: score };
+    setDoc(doc(db, "seo_scores", day), { day, score, by: uid(), byName: myName(c), at: serverTimestamp() })
+      .catch((e) => console.warn("Score not saved (someone may have saved it first):", e));
+  }
+  function todoOf(all, max = 3) {
     const by = new Map();
     all.filter((i) => i.status === "open").forEach((i) => {
       const g = by.get(i.code) || { code: i.code, sev: i.sev, pages: new Set(), n: 0, site: true };
@@ -494,7 +585,7 @@ export function viewHealth(wrap, c, ui) {
     return [...by.values()].map((g) => {
       const s = [...g.pages].reduce((a, p) => { const v = stakeOf(p); return { clicks: a.clicks + v.clicks, enq: a.enq + v.enq }; }, { clicks: 0, enq: 0 });
       return { ...g, stake: s, w: SEVW[g.sev] * Math.sqrt(g.site ? g.n : g.pages.size) * stakeW(s) * (fixable(g.code) ? 1.3 : 1) };
-    }).sort((a, b) => b.w - a.w).slice(0, 3);
+    }).sort((a, b) => b.w - a.w).slice(0, max);
   }
   function fixedToday(all) {
     const day = (d) => (d && !isNaN(d) ? d.toLocaleDateString("en-AU", { timeZone: "Australia/Perth" }) : "");
@@ -694,7 +785,7 @@ export function viewHealth(wrap, c, ui) {
     return hkCard("google", { title: "Priority pages in Google", sub: "Search Console's URL Inspection, checked each morning. Problems first.", sum,
       viz: split([{ n: yes.length, tone: "green", label: "In Google" }, { n: no.length, tone: "red", label: "Not in Google" },
         { n: rows.length - chk.length, tone: "grey", label: "Not checked" }]),
-      body, tip: "After fixing a page, open Inspect and press Request indexing. Google usually visits within a few days." });
+      body, note: goBtn("Sitemaps and other pages", { view: "index" }), tip: "After fixing a page, open Inspect and press Request indexing. Google usually visits within a few days." });
   }
 
   function cwvCard() {
@@ -883,7 +974,7 @@ export function viewHealth(wrap, c, ui) {
             <circle class="fg" cx="52" cy="52" r="44" fill="none" stroke-width="10" stroke-linecap="round"
               stroke-dasharray="${((sc / 100) * C).toFixed(1)} ${C.toFixed(1)}" transform="rotate(-90 52 52)"/>
             <text x="52" y="61" text-anchor="middle">${sc}</text></svg>
-          <div><div class="seo-sh-word is-${tone}">${word}</div><div class="seo-sh-trend">${esc(trendOf(sc))}</div></div>
+          <div><div class="seo-sh-word is-${tone}">${word}</div><div class="seo-sh-trend">${esc(trendOf(sc))}</div>${scoreLine(sc)}</div>
         </div>
         <div class="seo-sh-box seo-sh-todo"><h3>Do these first</h3>
           ${todo.length ? todo.map(doRow).join("") : `<p class="seo-note" style="margin:6px 14px 12px">Nothing open. 👍</p>`}</div>
@@ -898,31 +989,37 @@ export function viewHealth(wrap, c, ui) {
       </div>`;
   }
   
-  function issueRow(i) {
+  // inGroup: inside a problem in To fix, where the help is shown once at the top
+  function issueRow(i, inGroup) {
+    const g = inGroup === true;
     const pg = c.byPath.get(i.path);
     const where = starMark(isPri(i.path)) + (pg ? `<button class="seo-w-link" data-open="${pg.id}">${esc(i.path)}</button>`
       : i.url ? `<a class="seo-w-link" href="${esc(i.url)}" target="_blank" rel="noopener">${esc(i.path)}</a>` : esc(i.path));
-    const ignored = i.status === "ignored", done = i.status === "fixed";
+    const ignored = i.status === "ignored", done = i.status === "fixed", onPage = i.path !== "Whole site";
     const lvl = done ? `<span class="seo-sh-donepill">✓ Fixed</span>` : `<span class="seo-w-pill is-${SEV[i.sev].tone}">${SEV[i.sev].label}</span>`;
+    const acts = (() => {
+      if (done) return "";
+      if (ignored) return canWork ? `<div class="seo-w-acts"><button class="seo-btn" type="button" data-h-undo="${i.id}">Back to open</button></div>` : "";
+      const main = (onPage && ADVK[i.code] ? advBtn(i.path, ADVK[i.code], true) : "")
+        + (i.group !== "speed" && !/^g_/.test(i.code) ? nowBtn(i.path) : "");
+      const more = (onPage && FIX[i.code] && c.can("seo.pages") ? fixBtn(i.path, FIX[i.code]) : "")
+        + (canWork ? `<button class="seo-btn" type="button" data-h-log="${i.id}">Log a fix</button>` : "")
+        + (canWork && (i.group !== "wording" || c.can("seo.publish")) ? `<button class="seo-btn" type="button" data-h-ignore="${i.id}">Ignore</button>` : "")
+        + skipBtn(i.path);
+      return main || more ? `<div class="seo-w-acts">${main}${more
+        ? `<details class="seo-hm"><summary class="seo-btn">More ▾</summary><div class="seo-hm-b">${more}</div></details>` : ""}</div>` : "";
+    })();
     return `<div class="seo-h-issue is-${done ? "done" : SEV[i.sev].tone}" data-hx-row>
-      <div class="seo-h-ihead">${lvl}${i.isNew && !done ? `<span class="seo-sh-new" title="Found at the last check">New</span>` : ""}<span class="seo-note">${esc(GROUPS[i.group] || i.group)}</span> · ${where}${
-        !done && i.path !== "Whole site" && stakeTxt(stakeOf(i.path)) ? `<span class="seo-note seo-sh-stake">· ${esc(stakeTxt(stakeOf(i.path)))}</span>` : ""}</div>
+      <div class="seo-h-ihead">${lvl}${i.isNew && !done ? `<span class="seo-sh-new" title="Found at the last check">New</span>` : ""}${
+        g ? "" : `<span class="seo-note">${esc(GROUPS[i.group] || i.group)}</span> · `}${where}${
+        !done && onPage && stakeTxt(stakeOf(i.path)) ? `<span class="seo-note seo-sh-stake">· ${esc(stakeTxt(stakeOf(i.path)))}</span>` : ""}</div>
       <div><strong>${esc(i.msg)}</strong>${i.detail ? `<div class="seo-note seo-h-detail">${esc(i.detail)}</div>` : ""}</div>
-      ${!done && HELP[i.code] ? `<details class="seo-h-help"><summary>How to fix</summary><p>${esc(HELP[i.code])}</p></details>` : ""}
+      ${!g && !done && HELP[i.code] ? `<details class="seo-h-help"><summary>How to fix</summary><p>${esc(HELP[i.code])}</p></details>` : ""}
       ${!ignored ? hxBody(i) : ""}
       ${ignored ? `<p class="seo-note">Ignored by ${esc(i.st?.byName || "someone")}${i.st?.at ? " · " + esc(when(i.st.at)) : ""}${i.st?.note ? ": " + esc(i.st.note) : ""}</p>` : ""}
-      ${done ? "" : (() => {
-        const fix = (!ignored && FIX[i.code] && i.path !== "Whole site" && c.can("seo.pages") ? fixBtn(i.path, FIX[i.code]) : "")
-          + (!ignored && ADVK[i.code] && i.path !== "Whole site" ? advBtn(i.path, ADVK[i.code], true) : "");
-        const acts = canWork ? (ignored
-          ? `<button class="seo-btn" data-h-undo="${i.id}">Back to open</button>`
-          : `<button class="seo-btn" data-h-log="${i.id}">Log a fix</button><button class="seo-btn" data-h-ignore="${i.id}">Ignore</button>`) : "";
-        const skip = !ignored ? skipBtn(i.path) : "";
-        return fix || acts || skip ? `<div class="seo-w-acts">${fix}${acts}${skip}</div>` : "";
-      })()}
+      ${acts}
     </div>`;
-  }
-  
+  }  
   
   /* --- One-click fixes on the Issues tab --- */
   const shortI = (u) => String(u || "").replace(/^https?:\/\/[^/]+/i, "") || "/";
@@ -931,6 +1028,11 @@ export function viewHealth(wrap, c, ui) {
     const F = HX.get(i.id) || {};
     const errBox = F.err ? `<div class="seo-fx-err"><span>⚠</span><div>${esc(F.err)}</div></div>` : "";
     if (i.status === "fixed" && i.st?.kind === "hx") return hxDone(i, i.st, F, errBox);
+    const again = i.status === "open" && i.st?.status === "fixed" && i.st.kind === "hx"
+      ? `<p class="seo-note" style="margin:8px 0 0">⚠ This was changed, but the page still has the problem. Undo the change, or try again below.</p>${hxDone(i, i.st, F, "")}` : "";
+    return again + hxFix(i, F, errBox);
+  }
+  function hxFix(i, F, errBox) {
     const field = META[i.code];
     if (field) return c.can("seo.pages") ? metaBody(i, field, F, errBox) : "";
     if (!c.can("seo.fix")) return "";
@@ -1037,7 +1139,7 @@ export function viewHealth(wrap, c, ui) {
       <button class="seo-fx-b is-accept" type="button" data-hx-wordok="${i.id}"${busy || !on ? " disabled" : ""}>${
         F.busy === "apply" ? spinH + "Changing…" : `✓ Accept${on ? ` ${plural(on, "change")}` : ""}`}</button>
       <button class="seo-fx-b is-ghost" type="button" data-hx-word="${i.id}"${busy}>${F.busy === "go" ? spinH + "Writing…" : "↻ Regenerate"}</button>
-      <button class="seo-fx-b is-ghost" type="button" data-hx-wreject="${i.id}"${busy}>✕ Reject: not a problem here</button>
+      ${c.can("seo.publish") ? `<button class="seo-fx-b is-ghost" type="button" data-hx-wreject="${i.id}"${busy}>✕ Not a problem here</button>` : ""}
       <button class="seo-fx-b is-ghost" type="button" data-hx-cancel="${i.id}"${busy}>Cancel</button></div>${errBox}`;
   }
 
@@ -1059,7 +1161,7 @@ export function viewHealth(wrap, c, ui) {
         ${st.link ? `<a class="seo-fx-b is-accept" href="${esc(st.link)}" target="_blank" rel="noopener">View live page ↗</a>` : ""}
         ${c.can(st.fix === "meta" ? "seo.pages" : "seo.fix") ? `<button class="seo-fx-b is-ghost" type="button" data-hx-undo="${i.id}"${F.busy ? " disabled" : ""}>${
           F.busy === "undo" ? spinH + "Putting it back…" : "↶ Undo"}</button>` : ""}
-        <span class="seo-sp"></span><span class="seo-note">${i.gone ? "Cleared from the list at the last check." : "Drops off the list at the next check (about 8am)."}</span></div>${errBox}</div>`;
+        <span class="seo-sp"></span><span class="seo-note">${i.gone ? "Cleared from the list at the last check." : CHECKING.has(i.path) ? "Checking the page now…" : i.status === "open" ? "" : "Drops off at the next check."}</span></div>${errBox}</div>`;
   }
 
   async function hxClick(e) {
@@ -1094,7 +1196,7 @@ export function viewHealth(wrap, c, ui) {
       finally { F.busy = ""; draw(); }
     };
     const saved = (r, msg) => { c.work.health.status[id] = r.rec; i.st = r.rec; i.status = r.rec?.status === "fixed" ? "fixed" : "open";
-      HX.delete(id); toast(msg + " · moved to Fixed today"); draw(); };
+      HX.delete(id); toast(msg + " · moved to Fixed today"); draw(); checkNow(i.path, true); };
     const page = `<div class="seo-fx-mpage"><b>${esc(i.path)}</b></div>`;
     const after = `<ul class="seo-fx-mlist"><li>Live straight away.</li><li>It's added to the Change log, and you can <b>Undo</b> it from here.</li></ul>`;
 
@@ -1136,14 +1238,14 @@ export function viewHealth(wrap, c, ui) {
       return true;
     }
     if (d.hxWreject) {
-      const note = prompt("Why isn't this a problem on this page? The reason is kept with the issue.", "");
-      if (note === null) return true;
-      if (note.trim().length < 3) { F.err = "Add a short reason, so others know why it was left."; draw(); return true; }
+      const ok = await askAdOk(i.msg);
+      if (!ok) return true;
       try {
-        await setStatus(c, i, "ignored", "Not a problem here: " + note.trim());
+        await setStatus(c, i, "ignored", adOkNote(ok));
         HX.delete(id);
         toast("Marked as not a problem");
         draw();
+        checkNow(i.path, true);
       } catch (err) { F.err = errText(err.message || err); draw(); }
       return true;
     }
@@ -1216,11 +1318,46 @@ export function viewHealth(wrap, c, ui) {
           <li>If someone has edited the page in WordPress since, it can't be undone from here.</li></ul>` });
       if (!yes) return true;
       const r = await run("undo", "hxUndo");
-      if (r) { c.work.health.status[id] = r.rec; i.st = r.rec; i.status = "open"; toast("Put back"); draw(); }
+      if (r) { c.work.health.status[id] = r.rec; i.st = r.rec; i.status = "open"; toast("Put back"); draw(); checkNow(i.path, true); }
       return true;
     }
     return true;
   }
+  // The extra filters show when opened, or while one of them is in use
+  function filtersOpen() {
+    return !!ui.hmore || ui.hstatus === "ignored" || ui.hgroup !== "all" || ui.hsev === "medium" || ui.hsev === "low";
+  }
+
+  // To fix: one line per problem, in the same order as "Do these first". Open it to see its pages.
+  function groupsHtml(list) {
+    const by = new Map();
+    list.forEach((i) => {
+      const g = by.get(i.code) || { code: i.code, sev: i.sev, items: [] };
+      g.items.push(i);
+      if (SEV[i.sev].rank < SEV[g.sev].rank) g.sev = i.sev;
+      by.set(i.code, g);
+    });
+    const rank = new Map(todoOf(list, 999).map((g, n) => [g.code, n]));
+    return [...by.values()]
+      .sort((a, b) => (rank.get(a.code) ?? 999) - (rank.get(b.code) ?? 999) || SEV[a.sev].rank - SEV[b.sev].rank)
+      .map((g) => {
+        const on = ui.hgo === g.code;
+        const paths = [...new Set(g.items.map((i) => i.path))], site = paths.every((p) => p === "Whole site");
+        const stake = site ? "" : stakeTxt(paths.reduce((a, p) => { const v = stakeOf(p); return { clicks: a.clicks + v.clicks, enq: a.enq + v.enq }; }, { clicks: 0, enq: 0 }));
+        const nw = g.items.filter((i) => i.isNew).length;
+        return `<div class="seo-hg${on ? " is-open" : ""}">
+          <button type="button" class="seo-hg-h" data-h-grp="${esc(g.code)}" aria-expanded="${on}">
+            <span class="seo-w-pill is-${SEV[g.sev].tone}">${SEV[g.sev].label}</span>
+            <span class="seo-hg-t"><b>${esc(CODE_L[g.code] || g.items[0].msg)}</b>
+              <small>${site ? plural(g.items.length, "problem") : plural(paths.length, "page")}${stake ? " · " + esc(stake) : ""}</small></span>
+            ${nw ? `<span class="seo-sh-new">${nw} new</span>` : ""}
+            ${!site && fixable(g.code) ? `<span class="seo-hk-one">✨ One click</span>` : ""}
+            <span class="seo-sh-chev" aria-hidden="true">▾</span></button>
+          ${on ? `<div class="seo-hg-b">${ui.hstatus === "open" ? helpBox(g.code) : ""}${g.items.map((i) => issueRow(i, true)).join("")}</div>` : ""}
+        </div>`;
+      }).join("");
+  }
+
   function issuesHtml(all, fx) {
     const match = (i) => (ui.hsev === "all" || i.sev === ui.hsev) && (ui.hgroup === "all" || i.group === ui.hgroup)
       && (!ui.hpage || i.path === ui.hpage) && (!ui.hcode || i.code === ui.hcode)
@@ -1229,39 +1366,50 @@ export function viewHealth(wrap, c, ui) {
     const counts = { open: all.filter((i) => i.status === "open").length, ignored: all.filter((i) => i.status === "ignored").length };
     const gcount = {};
     for (const i of inStatus) gcount[i.group] = (gcount[i.group] || 0) + 1;
+    const sevN = (s) => inStatus.filter((i) => i.sev === s).length;
     const quick = inStatus.filter((i) => fixable(i.code) && i.path !== "Whole site").length;
-    const shown = inStatus.filter(match)
-      .sort((a, b) => scoreI(b) - scoreI(a) || a.path.localeCompare(b.path));
-    const chip = (attr, k, l, on, n) => `<button class="seo-w-chip ${on ? "is-on" : ""}" ${attr}="${k}">${esc(l)}${n != null ? ` <em>${n}</em>` : ""}</button>`;
+    const shown = inStatus.filter(match).sort((a, b) => scoreI(b) - scoreI(a) || a.path.localeCompare(b.path));
+    const chip = (attr, k, l, on, n) => `<button type="button" class="seo-w-chip ${on ? "is-on" : ""}" ${attr}="${k}">${esc(l)}${n != null ? ` <em>${n}</em>` : ""}</button>`;
+    const only = (l, attr) => `<span class="seo-w-chip is-on">${esc(l)} <button type="button" class="seo-hk-clear" ${attr} title="Show everything">✕</button></span>`;
     const fxs = ui.hstatus === "open" ? fx.filter((i) => !ui.hpage || i.path === ui.hpage) : [];
     const who = [...new Set(fxs.map((i) => i.st?.byName).filter(Boolean))].join(", ");
+    const more = filtersOpen();
     return `
       <div class="seo-row">
-        <button class="seo-btn ${ui.hstatus === "open" ? "on" : ""}" data-h-status="open">Open <span class="seo-w-n">${counts.open}</span></button>
-        <button class="seo-btn ${ui.hstatus === "ignored" ? "on" : ""}" data-h-status="ignored">Ignored <span class="seo-w-n">${counts.ignored}</span></button>
+        ${chip("data-h-all", "1", "All", ui.hsev === "all" && !ui.hone, inStatus.length)}
+        ${sevN("high") || ui.hsev === "high" ? chip("data-h-sev", "high", "High", ui.hsev === "high", sevN("high")) : ""}
+        ${quick || ui.hone ? chip("data-h-one", "1", "✨ One click", ui.hone, quick) : ""}
         <span class="seo-sp"></span>
-        ${chip("data-h-sev", "all", "All", ui.hsev === "all")}
-        ${Object.entries(SEV).map(([k, v]) => chip("data-h-sev", k, v.label, ui.hsev === k, inStatus.filter((i) => i.sev === k).length)).join("")}
+        <button type="button" class="seo-w-chip ${more ? "is-on" : ""}" data-h-more aria-expanded="${more}">${more ? "Clear filters ✕" : "Filters ▾"}</button>
+      </div>
+      ${more ? `<div class="seo-row">
+        <button type="button" class="seo-btn ${ui.hstatus === "open" ? "on" : ""}" data-h-status="open">Open <span class="seo-w-n">${counts.open}</span></button>
+        <button type="button" class="seo-btn ${ui.hstatus === "ignored" ? "on" : ""}" data-h-status="ignored">Ignored <span class="seo-w-n">${counts.ignored}</span></button>
+        ${chip("data-h-sev", "medium", "Medium", ui.hsev === "medium", sevN("medium"))}
+        ${chip("data-h-sev", "low", "Low", ui.hsev === "low", sevN("low"))}
       </div>
       <div class="seo-row">
         ${chip("data-h-group", "all", "All types", ui.hgroup === "all")}
-        ${Object.entries(GROUPS).map(([k, l]) => chip("data-h-group", k, l, ui.hgroup === k, gcount[k] || 0)).join("")}
-        ${quick ? `<button class="seo-w-chip ${ui.hone ? "is-on" : ""}" data-h-one>✨ One click only <em>${quick}</em></button>` : ""}
-      </div>
-      ${ui.hnew ? `<div class="seo-row"><span class="seo-w-chip is-on">Only new since the last check <button type="button" class="seo-hk-clear" data-h-newx title="Show every problem">✕</button></span></div>` : ""}
-      ${ui.hpage || ui.hcode ? `<div class="seo-row">
-        ${ui.hpage ? `<span class="seo-w-chip is-on">Only ${esc(ui.hpage)} <button type="button" class="seo-hk-clear" data-h-page title="Show every page">✕</button></span>` : ""}
-        ${ui.hcode ? `<span class="seo-w-chip is-on">Only: ${esc(CODE_L[ui.hcode] || ui.hcode)} <button type="button" class="seo-hk-clear" data-h-code title="Show every problem">✕</button></span>` : ""}
+        ${Object.entries(GROUPS).filter(([k]) => gcount[k] || ui.hgroup === k)
+          .map(([k, l]) => chip("data-h-group", k, l, ui.hgroup === k, gcount[k] || 0)).join("")}
       </div>` : ""}
-      ${shown.length ? shown.map(issueRow).join("") : `<div class="seo-empty">${ui.hstatus === "open" ? "Nothing to fix here. 👍" : "Nothing ignored."}</div>`}
+      ${ui.hnew || ui.hpage || ui.hcode ? `<div class="seo-row">
+        ${ui.hnew ? only("Only new since the last check", "data-h-newx") : ""}
+        ${ui.hpage ? only("Only " + ui.hpage, "data-h-page") : ""}
+        ${ui.hcode ? only("Only: " + (CODE_L[ui.hcode] || ui.hcode), "data-h-code") : ""}
+      </div>` : ""}
+      ${shown.length ? (ui.hpage ? shown.map((i) => issueRow(i)).join("") : groupsHtml(shown))
+        : `<div class="seo-empty">${inStatus.length ? `Nothing matches these filters. ${ui.hstatus === "open" ? goBtn(`Show all ${inStatus.length}`, { view: "issues" }) : ""}`
+        : ui.hstatus === "open" ? "Nothing to fix here. 👍" : "Nothing ignored."}</div>`}
       ${fxs.length ? `<div class="seo-sh-fixed${ui.hfix ? " is-open" : ""}">
         <button type="button" class="seo-sh-fixed-h" data-h-fixed aria-expanded="${!!ui.hfix}">
           <span class="seo-sh-tick" aria-hidden="true">✓</span><b>${fxs.length} fixed today</b>
           <span class="seo-note">${who ? "by " + esc(who) + " · " : ""}${ui.hfix ? "Hide" : "Show to review or undo"}</span>
           <span class="seo-sh-chev" aria-hidden="true">▾</span></button>
-        ${ui.hfix ? `<div class="seo-sh-fixed-list">${fxs.map(issueRow).join("")}</div>` : ""}</div>` : ""}
-      <p class="seo-note" style="margin-top:8px">Fixed something by hand in WordPress? Use Log a fix. It drops off at the next check (about 8am).</p>`;
+        ${ui.hfix ? `<div class="seo-sh-fixed-list">${fxs.map((i) => issueRow(i)).join("")}</div>` : ""}</div>` : ""}
+      <p class="seo-note" style="margin-top:8px">Fixed something by hand in WordPress? Open the problem and press ↻ Check now on that page.</p>`;
   }
+  
   function speedHtml() {
     const rows = H.pages.slice().sort((a, b) => (isPri(b.path) - isPri(a.path)) || (a.speed?.score ?? 999) - (b.speed?.score ?? 999));
     return `<div class="seo-table-wrap"><table class="seo-table">
@@ -1406,9 +1554,9 @@ export function viewHealth(wrap, c, ui) {
       <div class="seo-sh-tabs" role="tablist" aria-label="Site health">
         ${tab("issues", "To fix", n(open.length, hi ? "red" : "amber"))}
         ${tab("content", "Proofreading")}
-        ${tab("speed", "Speed", avg != null && avg < 50 ? n("slow", "red") : "")}
-        ${tab("engage", "Visitors", n(hb, "amber"))}
-        ${tab("index", "In Google", n(notIn, "red"))}
+        ${ui.hview === "speed" ? tab("speed", "Speed") : ""}
+        ${ui.hview === "engage" ? tab("engage", "Visitors") : ""}
+        ${ui.hview === "index" ? tab("index", "In Google") : ""}
         ${(() => { const b = conflictsBadge(H); return tab("conflicts", "Conflicts", n(b.n, b.high ? "red" : "amber")); })()}
       </div>
       <p class="seo-sh-note">${[st.linksChecked != null ? `${st.linksChecked} of ${st.linksFound} internal links checked` : "",
@@ -1419,6 +1567,8 @@ export function viewHealth(wrap, c, ui) {
         : ui.hview === "index" ? indexHtml() : issuesHtml(all, fx)}`;
   }
   wrap.onclick = async (e) => {
+    const nw = e.target.closest("[data-h-now]");
+    if (nw && wrap.contains(nw)) { e.stopPropagation(); await checkNow(nw.dataset.hNow); return; }
     if (await hxClick(e)) return;   // one-click fixes and Fix with the Advisor (first: some sit inside a row that opens the page panel)
     if (await conflictsClick(e, c, ui, draw)) return;   // Conflicts: its own buttons (data-cf-…)
     // Pages not to check: open the card, add a page, take one off
@@ -1461,9 +1611,21 @@ export function viewHealth(wrap, c, ui) {
     }
     if (e.target.closest("[data-open]")) return;   // seo.js opens the page panel
     // The number cards: open or close a card, open a row, or go to a view with its filters set
-    const hk = e.target.closest("[data-h-kpi],[data-hk-x],[data-hk-go],[data-h-page],[data-h-do],[data-h-fixed],[data-h-code],[data-h-one],[data-h-new],[data-h-newx],[data-h-gonex]");
+    const hk = e.target.closest("[data-h-kpi],[data-hk-x],[data-hk-go],[data-h-page],[data-h-do],[data-h-fixed],[data-h-code],[data-h-one],[data-h-new],[data-h-newx],[data-h-gonex],[data-h-grp],[data-h-more],[data-h-all]");
     if (hk && wrap.contains(hk)) {
       const d = hk.dataset;
+      if (d.hGrp !== undefined) {
+        ui.hgo = ui.hgo === d.hGrp ? "" : d.hGrp;
+        draw();
+        wrap.querySelector(`[data-h-grp="${d.hGrp}"]`)?.scrollIntoView({ block: "nearest" });
+        return;
+      }
+      if (d.hAll !== undefined) { Object.assign(ui, { hsev: "all", hone: false, hnew: false, hcode: "", hpage: "" }); draw(); return; }
+      if (d.hMore !== undefined) {
+        Object.assign(ui, filtersOpen() ? { hmore: false, hstatus: "open", hgroup: "all", hsev: ui.hsev === "high" ? "high" : "all" } : { hmore: true });
+        draw();
+        return;
+      }
       if (d.hkX !== undefined) {
         const inner = e.target.closest("button,a");
         if (inner && inner !== hk && hk.contains(inner)) return;
@@ -1488,7 +1650,7 @@ export function viewHealth(wrap, c, ui) {
       if (d.hDo !== undefined) o = { view: "issues", code: d.hDo };
       else { try { o = JSON.parse(d.hkGo || "{}"); } catch { o = {}; } }
       ui.hview = o.view || "issues";
-      if (ui.hview === "issues") Object.assign(ui, { hstatus: "open", hsev: o.sev || "all", hgroup: o.group || "all", hpage: o.page || "", hcode: o.code || "", hone: false, hnew: false });
+      if (ui.hview === "issues") Object.assign(ui, { hstatus: "open", hsev: o.sev || "all", hgroup: o.group || "all", hpage: o.page || "", hcode: o.code || "", hgo: o.code || "", hmore: false, hone: false, hnew: false });
       ui.hkpi = ""; ui.hkx = "";
       draw();
       wrap.querySelector(".seo-sh-tabs")?.scrollIntoView({ behavior: "smooth", block: "start" });
@@ -1512,14 +1674,21 @@ export function viewHealth(wrap, c, ui) {
     }
     let note = "";
     if (d.hIgnore) {
-      note = prompt("Why ignore this? (optional)", "");
-      if (note === null) return;
+      if (i.group === "wording") {
+        const ok = await askAdOk(i.msg);
+        if (!ok) return;
+        note = adOkNote(ok);
+      } else {
+        note = prompt("Why ignore this? (optional)", "");
+        if (note === null) return;
+      }
     }
     t.disabled = true;
     try {
       await setStatus(c, i, d.hIgnore ? "ignored" : "open", note);
       toast(d.hIgnore ? "Ignored" : "Back on the list");
       draw();
+      if (i.path !== "Whole site") checkNow(i.path, true);
     } catch (err) { t.disabled = false; toast(errText(err.message || err), true); }
   };
 
@@ -1538,6 +1707,12 @@ export function viewHealth(wrap, c, ui) {
     });
   }
   draw();
+  REDRAW = () => {   // after a check from the page panel: only if Site health is showing and nobody is typing
+    const a = document.activeElement;
+    if (wrap.isConnected && wrap.querySelector(".seo-sh-tabs")
+      && !(a && wrap.contains(a) && a.matches("input:not([type=checkbox]),textarea"))) draw();
+  };
+  saveScore(scoreOf(H.pages.concat(H.site ? [H.site] : []).flatMap((p) => p.issues || [])));
   // Refresh on this tab: re-check the pages changed from here, so fixed issues drop off now
   if (c.work.recheckNow) { c.work.recheckNow = false; recheckPages(c, draw); }
 }
@@ -1669,6 +1844,23 @@ const CSS = `
 .seo-sh-n.is-red{background:#fee2e2;color:#b91c1c}.seo-sh-n.is-amber{background:#fef3c7;color:#92400e}
 .seo-sh-note{margin:6px 0 12px;font-size:12px;color:#64748b;text-align:right}
 .seo-sh-note:empty{display:none}
+.seo-hg{margin-bottom:8px;border:1px solid #e5e7eb;border-radius:12px;background:#fff}
+.seo-hg.is-open{border-color:#94a3b8}
+.seo-hg-h{display:flex;align-items:center;gap:10px;width:100%;min-height:52px;padding:10px 14px;border:0;border-radius:12px;background:none;font:inherit;color:inherit;text-align:left;cursor:pointer}
+.seo-hg-h:hover{background:#f8fafc}
+.seo-hg-h:focus-visible{outline:2px solid #0f766e;outline-offset:-2px}
+.seo-hg-h .seo-w-pill{flex:none;min-width:58px;box-sizing:border-box;text-align:center}
+.seo-hg-t{flex:1;min-width:0}
+.seo-hg-t b{display:block;font-size:14px;font-weight:600;color:#0f172a}
+.seo-hg-t small{display:block;margin-top:1px;font-size:12px;color:#64748b}
+.seo-hg.is-open .seo-sh-chev{transform:rotate(180deg)}
+.seo-hg-b{padding:0 10px 10px}
+.seo-hg-b .seo-h-issue:last-child{margin-bottom:0}
+.seo-hm summary{display:inline-block;list-style:none}
+.seo-hm summary::-webkit-details-marker{display:none}
+.seo-hm[open]{flex-basis:100%}
+.seo-hm-b{display:flex;flex-wrap:wrap;gap:6px;margin-top:6px}
+@media (max-width:760px){.seo-hg-h{flex-wrap:wrap}.seo-hm,.seo-hm summary{width:100%;box-sizing:border-box;text-align:center}}
 .seo-h-issue.is-done{--tone:#16a34a}
 .seo-sh-donepill{padding:1px 8px;border-radius:999px;background:#dcfce7;color:#166534;font-size:11px;font-weight:700}
 .seo-sh-fixed{margin-top:14px;border:1px solid #bbf7d0;border-radius:12px;background:#f0fdf4}

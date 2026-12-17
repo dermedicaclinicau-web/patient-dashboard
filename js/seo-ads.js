@@ -274,7 +274,8 @@ function injectCss() {
 /* ---------- SEO → Tasks, from the Ads tab ---------- */
 
 // The same rule as SEO → Tasks: admins and the SEO team
-const canTask = () => !!C && (C.isAdmin === true || /^seo$/i.test(String(C.staff?.role || C.staff?.staffRole || "")));
+const canTask = () => !!C && (C.isAdmin === true || /^seo$/i.test(String(C.staff?.role || C.staff?.staffRole || ""))
+  || (typeof C.can === "function" && C.can("seo.work")));
 function hashStr(s) {
   let h = 0x811c9dc5;
   for (let i = 0; i < s.length; i++) { h ^= s.charCodeAt(i); h = Math.imul(h, 0x01000193); }
@@ -290,10 +291,14 @@ function adsToast(msg, bad) {
 
 // One task in SEO → Tasks. It comes first in Up next, like the Advisor's tasks.
 async function addAdsTask(o) {   // { key, path, title, why, steps: [{ text, detail, effort, check }] }
-  const id = "t_ads" + hashStr(o.key) + hashStr("#" + o.key);
-  const ref = doc(db, "seo_tasks", id);
-  const ex = await getDoc(ref);
-  if (ex.exists() && !["done", "dismissed"].includes(ex.data().status)) return "already";
+  let id = "t_ads" + hashStr(o.key) + hashStr("#" + o.key);
+  let ref = doc(db, "seo_tasks", id), ex = await getDoc(ref);
+  for (let n = 0; n < 5 && ex.exists() && ["done", "dismissed"].includes(ex.data().status); n++) {
+    id += "b";
+    ref = doc(db, "seo_tasks", id);
+    ex = await getDoc(ref);
+  }
+  if (ex.exists()) return "already";
   const steps = {}, order = [];
   o.steps.forEach((s, i) => {
     const sid = "s_" + hashStr(id + "|" + i) + hashStr(i + "#" + id);
@@ -604,7 +609,7 @@ async function coachClick(t) {
     t.disabled = true;
     try {
       const r = await addAdsTask(o);
-      adsToast(r === "already" ? "It's already in SEO → Tasks." : "Added to SEO → Tasks (Up next)");
+      adsToast(r === "already" ? "It's already in SEO → Tasks." : "Added to SEO → Tasks");
       t.textContent = "In Tasks ✓";
     } catch (err) {
       t.disabled = false;

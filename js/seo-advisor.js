@@ -5,10 +5,10 @@
 
 import { db, auth } from "./firebase-config.js";
 import {
-  doc, collection, query, where, orderBy, limit, onSnapshot, writeBatch, updateDoc, getDocs, serverTimestamp,
+  doc, collection, query, where, orderBy, limit, onSnapshot, writeBatch, updateDoc, getDoc, getDocs, serverTimestamp,
 } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
 import { npath, titleOf, pageIndex, pageOf, trackChip } from "./seo-work.js";
-import { stashPostDraft } from "./seo-post.js?v=6";
+import { stashPostDraft } from "./seo-post.js?v=9";
 import { actionsHtml, actionsClick } from "./seo-advisor-act.js";
 
 const MODES = [["auto", "Anything"], ["goal", "A goal"], ["page", "A page"], ["question", "A question"]];
@@ -28,7 +28,7 @@ const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (ch) => ({ "&": "&amp;", 
 const uid = () => auth.currentUser?.uid || "";
 const myName = (c) => c.staff?.name || c.staff?.displayName || auth.currentUser?.displayName || "";
 const roleOf = (c) => String(c.staff?.role || c.staff?.staffRole || (c.isAdmin ? "Admin" : ""));
-const canAsk = (c) => !!c.isAdmin || /^seo$/i.test(roleOf(c));
+const canAsk = (c) => !!c.isAdmin || /^seo$/i.test(roleOf(c)) || (typeof c.can === "function" && c.can("seo.work"));
 const tsDate = (t) => (t?.toDate ? t.toDate() : t ? new Date(t) : null);
 const when = (t) => { const d = tsDate(t); return d && !isNaN(d) ? d.toLocaleString("en-AU", { day: "numeric", month: "short", hour: "numeric", minute: "2-digit" }) : ""; };
 const plural = (n, w) => `${n} ${w}${n === 1 ? "" : "s"}`;
@@ -578,11 +578,21 @@ export function renderAdvisor(body, c) {
     const b = writeBatch(db);
     let added = 0, skipped = 0;
     for (const [key, g] of groups) {
-      const id = "t_adv" + hash(m.id + "|" + key) + hash(key + "#" + m.id);
+      const baseId = "t_adv" + hash(m.id + "|" + key) + hash(key + "#" + m.id);
+      let id = baseId, old = null;
+      const inTask = new Set();
+      for (let n = 0; n < 5; n++) {   // a finished task can't be reopened, so new steps start another one
+        const s = await getDoc(doc(db, "seo_tasks", id));
+        old = s.exists() ? s.data() : null;
+        Object.keys(old?.steps || {}).forEach((k) => inTask.add(k));
+        if (!old || old.status === "open") break;
+        id += "b";
+      }
       const steps = {}, order = [];
       g.steps.forEach(([s, i]) => {
         if (s.check && have.has(sig(s.check))) { skipped++; return; }
-        const sid = "s_" + hash(id + "|" + i) + hash(i + "#" + id);
+        const sid = "s_" + hash(baseId + "|" + i) + hash(i + "#" + baseId);
+        if (inTask.has(sid)) { skipped++; return; }
         const drafts = (s.drafts || []).map((di) => a.drafts[di]).filter(Boolean).map((d) => d.label);
         steps[sid] = { text: s.title, detail: [s.detail, drafts.length ? `Draft ready in the Advisor: ${drafts.join(", ")}` : ""].filter(Boolean).join(" · ").slice(0, 600),
           effort: s.effort, check: s.check || { k: "manual" }, status: "todo", by: "", byName: "", at: "" };
@@ -590,11 +600,16 @@ export function renderAdvisor(body, c) {
         added++;
       });
       if (!order.length) continue;
-      b.set(doc(db, "seo_tasks", id), {
-        path: g.path, group: g.area === "marketing" ? "marketing" : "advisor", source: "advisor", threadId: ui.thread,
-        title: g.area === "marketing" ? `Marketing: ${a.title}` : a.title, gain: 0, order, steps, status: "open", skipUntil: "", skipNote: "",
-        createdAt: serverTimestamp(), updatedAt: serverTimestamp(),
-      }, { merge: true });
+      if (old) {
+        b.update(doc(db, "seo_tasks", id), { ...Object.fromEntries(order.map((s) => ["steps." + s, steps[s]])),
+          order: [...(old.order || []), ...order], updatedAt: serverTimestamp() });
+      } else {
+        b.set(doc(db, "seo_tasks", id), {
+          path: g.path, group: g.area === "marketing" ? "marketing" : "advisor", source: "advisor", threadId: ui.thread,
+          title: g.area === "marketing" ? `Marketing: ${a.title}` : a.title, gain: 0, order, steps, status: "open", skipUntil: "", skipNote: "",
+          createdAt: serverTimestamp(), updatedAt: serverTimestamp(),
+        });
+      }
       b.set(doc(collection(db, "seo_task_log")), { taskId: id, path: g.path, taskTitle: a.title, stepId: "", text: "",
         note: `From the Advisor: ${plural(order.length, "step")}`.slice(0, 500), action: "add", by: uid(), byName: myName(c), role: roleOf(c),
         day: new Intl.DateTimeFormat("en-CA", { timeZone: "Australia/Perth" }).format(new Date()), at: serverTimestamp() });

@@ -18,6 +18,7 @@ import { contentIssues, contentClick, altBody, issueFixHtml, altIssueId, fixApi,
 import { loadGbpProfile } from "./seo-gbp.js";
 import { listStaffDetails } from "./staff-details.js";
 import { mountSeoEodReview } from "./seo-eod-review.js";
+import { checkPageNow } from "./seo-health.js";
 
 const GROUPS = {
   basics:  { order: 0, factor: 1,   title: () => "Fix what's holding it back" },
@@ -37,7 +38,7 @@ const GROUPS = {
 const CHECK = {
   title: "Page title", titleMax: "Page title", titleNot: "Other page's title", h1: "Main heading", desc: "Description",
   heading: "Headings", headingAny: "Headings", text: "Page text", words: "Word count", link: "Links", absent: "Page text",
-  alt: "Images", speed: "Speed", index: "In Google", manual: "Not checked", redirect: "Redirect", faqSchema: "FAQ schema",
+  alt: "Images", speed: "Speed", index: "In Google", manual: "Not checked", redirect: "Redirect", faqSchema: "FAQ schema", health: "Site health",
 };
 const STOPW = new Set(["in", "for", "the", "a", "an", "of", "and", "to", "on", "with", "near", "me", "my", "is", "are", "what", "how", "best"]);
 // Fix it (SEO → Website): steps that change a title or description, and what to write
@@ -105,7 +106,7 @@ function copyText(txt) {
 function planTasks(c, path) {
   const w = c.work, me = npath(path);
   const pri = priorityOf(w, path) || {};
-  const p = c.data.pages.find((x) => npath(x.path) === me) || null;
+  const p = pageOf(c.data, path);
   const hpOf = (x) => (w.health?.pages || []).find((y) => npath(y.path) === npath(x)) || null;
   const hp = hpOf(path);
   const banned = complianceWords(w);
@@ -151,7 +152,7 @@ function planTasks(c, path) {
     add("basics", "index", "Get it into Google: open URL Inspection in Search Console and press Request indexing", "Quick", { k: "index", ...pg },
       `Google says: ${goo.cs || "not indexed"}`);
   }
-  for (const i of (hp?.issues || []).filter((x) => x.group === "wording" && x.status !== "ignored")) {
+  for (const i of (hp?.issues || []).filter((x) => x.group === "wording" && !["ignored", "fixed"].includes(x.status))) {
     const word = String(i.key || "").replace(/^word:/, "");
     if (word) add("basics", "absent:" + word, `Remove or reword “${word}” (advertising rules)`, "Quick", { k: "absent", ...pg, word }, i.detail);
   }
@@ -292,7 +293,7 @@ const isPri = (c, path) => !!priorityOf(c.work, path);
 const started = (t) => (t.order || []).some((id) => t.steps[id] && t.steps[id].status !== "todo");
 // Someone asked for these (the Advisor, or Add to Tasks on the Ads tab), so they're live on any page
 const asked = (t) => t.source === "advisor" || t.source === "ads";
-const isLive = (c, t) => t.status !== "done" && t.status !== "dismissed" && (asked(t) || isPri(c, t.path) || started(t));
+const isLive = (c, t) => t.status !== "done" && t.status !== "dismissed" && (asked(t) || t.source === "health" || isPri(c, t.path) || started(t));
 
 // Priority number first (#1 before #2), then the kind of job, then the expected gain
 function rankOf(c) {
@@ -490,7 +491,8 @@ export async function renderTasks(body, c) {
   body.replaceChildren(wrap);
   wrap.innerHTML = `<div class="seo-empty">Loading tasks…</div>`;
   const ui = c.work.tui || (c.work.tui = { view: "", skip: "", expand: "" });
-  ui.open = "";   // no card open when the tab opens
+  ui.open = ui.want || "";   // a card opened from the page panel, otherwise none
+  ui.want = "";
   const S = { tasks: new Map(), log: [], day: null, canDo: canDo(c), trail: {} };
   let TEAM = [];   // the board's columns: [{ id, name }]
   try {
@@ -567,15 +569,16 @@ export async function renderTasks(body, c) {
   const spinT = '<span class="seo-fx-spin" aria-hidden="true"></span>';
 
   function applyHtml(t, s) {
-    if (s.status === "confirmed") return "";
     const k = s.check?.k, path = s.check?.page || t.path;
+    const over = s.status === "confirmed";   // confirmed: only today's change still shows, so it can be undone
+    if (over && perthDay(s.at) !== day) return "";
     const field = FIXK[k];
     if (field) return canFix ? metaApplyHtml(t, s, field, path) : "";
     if (!c.work.health || !canAltFix) return "";
-    if (k === "alt") return `<div class="seo-t-apply">${altBody(c, path)}</div>`;
+    if (k === "alt") return over && hStatus()[altIssueId(path)]?.status !== "fixed" ? "" : `<div class="seo-t-apply">${altBody(c, path)}</div>`;
     if (k === "absent" && t.group === "quality") {
       const i = qIssue(path, s.check.word);
-      return i ? `<div class="seo-t-apply">${issueFixHtml(c, i.id)}</div>` : "";
+      return i && (!over || i.fixed) ? `<div class="seo-t-apply">${issueFixHtml(c, i.id)}</div>` : "";
     }
     return "";
   }
@@ -636,19 +639,55 @@ export async function renderTasks(body, c) {
 
   // After an alt text or wording change: tick the steps it finished
   async function tickApplied() {
-    const H = hStatus();
+    const H = hStatus(), pages = new Set();
     for (const t of [...S.tasks.values()].filter((x) => x.status !== "done" && x.status !== "dismissed")) {
       for (const s of stepsOf(t)) {
         if (s.status && s.status !== "todo") continue;
         const path = s.check?.page || t.path;
         const done = s.check?.k === "alt" ? H[altIssueId(path)]?.status === "fixed"
           : s.check?.k === "absent" && t.group === "quality" ? !!qIssue(path, s.check.word)?.fixed : false;
-        if (done) await tickStep(t, s.id, "Changed on the website from Tasks");
+        if (done) { await tickStep(t, s.id, "Changed on the website from Tasks"); pages.add(path); }
       }
     }
     draw();
+    if (pages.size) checkNow([...pages], true);
   }
 
+  // Puts what a check changed into the tasks on screen. Returns how many steps it finished.
+  function mergeChecked(tasks) {
+    let n = 0;
+    for (const [id, x] of Object.entries(tasks || {})) {
+      const t = S.tasks.get(id);
+      if (!t) continue;
+      for (const [sId, v] of Object.entries(x.steps || {})) {
+        t.steps[sId] = { ...(t.steps[sId] || {}), ...v };
+        if (v.status === "confirmed" || v.status === "done") n++;
+      }
+      if (x.done) Object.assign(t, { status: "done", doneAt: new Date().toISOString() });
+      if (x.open) Object.assign(t, { status: "open", doneAt: "" });
+    }
+    return n;
+  }
+  const typing = () => {
+    const a = document.activeElement;
+    return !!(a && wrap.contains(a) && a.matches("input:not([type=checkbox]),textarea"));
+  };
+  async function checkNow(paths, quiet) {
+    if (ui.now || !paths.length) return;
+    ui.now = true;
+    draw();
+    let n = 0;
+    try {
+      for (const path of paths.slice(0, 4)) n += mergeChecked((await checkPageNow(c, path)).tasks);
+      if (n) toast(`${plural(n, "step")} finished ✓`);
+      else if (!quiet) toast("Checked. Nothing new found on the page.");
+    } catch (err) { if (!quiet) toast(fixErr(err), true); }
+    finally {
+      ui.now = false;
+      setMine([...S.tasks.values()]);
+      if (wrap.isConnected && !typing()) draw();
+    }
+  }
   // Write, choose, apply and undo a title or description
   async function applyClick(e) {
     const b = e.target.closest("[data-ta-go],[data-ta-pick],[data-ta-ok],[data-ta-cancel],[data-ta-undo]");
@@ -708,6 +747,7 @@ export async function renderTasks(body, c) {
         await tickStep(t, sId, "Changed on the website from Tasks");
         toast("Saved on the website ✓ Step ticked.");
         draw();
+        checkNow([path], true);
       }
       return true;
     }
@@ -719,7 +759,7 @@ export async function renderTasks(body, c) {
       const r = await run("undo", "hxUndo");
       if (r) {
         hStatus()[iid] = r.rec;
-        if (S.canDo && t.steps[sId]?.status === "ticked") {
+                if (S.canDo && ["ticked", "confirmed"].includes(t.steps[sId]?.status)) {
           const P = `steps.${sId}.`;
           try {
             await act(c, S, t, { [P + "status"]: "todo", [P + "by"]: "", [P + "byName"]: "", [P + "at"]: "" },
@@ -728,6 +768,7 @@ export async function renderTasks(body, c) {
         }
         toast("Put back");
         draw();
+        checkNow([path], true);
       }
       return true;
     }
@@ -749,9 +790,11 @@ export async function renderTasks(body, c) {
   }
 
   function stepRow(t, s) {
+    
     const icon = s.status === "confirmed" ? "✓" : s.status === "done" ? "✓" : s.status === "ticked" ? "◷" : "";
     const who = s.status === "confirmed" ? `Confirmed on the website${s.confirmedAt ? " " + esc(when(s.confirmedAt)) : ""}${s.byName ? ` · ticked by ${esc(s.byName)}` : ""}`
-      : s.status === "done" ? `${esc(s.byName || "Someone")} · ${esc(when(s.at))} · marked done (can't be checked)`
+      : s.status === "done" && s.auto === "ignored" ? `Left as it is in Site health${s.byName ? ` by ${esc(s.byName)}` : ""}`
+    : s.status === "done" ? `${esc(s.byName || "Someone")} · ${esc(when(s.at))} · marked done (can't be checked)`
       : s.status === "ticked" ? `${esc(s.byName || "Someone")} · ${esc(when(s.at))} · checked on the website tonight`
       : s.missing ? `<span class="seo-t-miss">⚠ Ticked before, but not found on the website. Check the change was published.</span>` : "";
     return `<div class="seo-t-step is-${s.status || "todo"}">
@@ -806,6 +849,7 @@ export async function renderTasks(body, c) {
           <div class="seo-t-err" data-t-err></div></div>`
         : `<div class="seo-w-acts">
           <button class="seo-btn" type="button" data-t-copy="${t.id}">Copy brief</button>
+          ${S.canDo ? `<button class="seo-btn" type="button" data-t-now="${t.id}"${ui.now ? " disabled" : ""}>${ui.now ? "Checking…" : "↻ Check now"}</button>` : ""}
           ${(() => {
             const seen = seenMap();
             const cm = commentsOf(t.path);
@@ -974,7 +1018,7 @@ export async function renderTasks(body, c) {
     }
     const q = (s) => `“${esc(s)}”`;
     const what = {
-      priority: esc(l.note), tick: `ticked ${q(l.text)}`, done: `marked done ${q(l.text)}`,
+      priority: esc(l.note), auto: `Site health added to ${q(l.taskTitle)}: ${esc(l.note)}`, tick: `ticked ${q(l.text)}`, done: `marked done ${q(l.text)}`,
       untick: `undid the tick on ${q(l.text)}${l.note ? ": " + esc(l.note) : ""}`, confirm: `Website confirmed ${q(l.text)}`,
       missing: `Not found on the website: ${q(l.text)}`, skip: `skipped ${q(l.taskTitle)}: ${esc(l.note)}`,
       unskip: `brought back ${q(l.taskTitle)}`, add: `added ${q(l.taskTitle)} to the day's list`,
@@ -992,7 +1036,7 @@ export async function renderTasks(body, c) {
     const acts = (S.trail[k] || S.log.filter((l) => npath(l.path || "") === k))
       .filter((l) => l.action !== "comment")
       .sort((a, b) => (tsDate(b.at)?.getTime() || 0) - (tsDate(a.at)?.getTime() || 0));
-    const KEY = ["priority", "taskdone", "skip", "unskip", "dismiss", "missing", "untick"];
+    const KEY = ["priority", "auto", "taskdone", "skip", "unskip", "dismiss", "missing", "untick"];
     const shown = ui.allActs ? acts : acts.filter((l) => KEY.includes(l.action));
     return `<div class="seo-t-trail2">
       <div class="seo-t-tcol"><h4>Comments</h4>${threadHtml(p)}</div>
@@ -1083,6 +1127,7 @@ export async function renderTasks(body, c) {
       const q = (s) => `“${esc(s)}”`;
       const who = esc(l.byName || "Someone");
       return {
+        auto: `Site health added serious problems to ${q(l.taskTitle)}`,
         tick: `${who} ticked ${q(l.text)}`, done: `${who} marked done ${q(l.text)} (can't be checked)`,
         untick: `${who} undid the tick on ${q(l.text)}`, confirm: `Website confirmed ${q(l.text)}`,
         missing: `Not found on the website: ${q(l.text)}`, skip: `${who} skipped ${q(l.taskTitle)}`,
@@ -1577,6 +1622,14 @@ export async function renderTasks(body, c) {
       } catch (e2) { t0.disabled = false; err.textContent = errMsg(e2); }
       return;
     }
+    if (d.tNow) {
+      const t = S.tasks.get(d.tNow);
+      if (t) {
+        await checkNow([...new Map(stepsOf(t).filter((s) => !doneish(s) && s.check?.k !== "manual")
+          .map((s) => [npath(s.check?.page || t.path), s.check?.page || t.path])).values()]);
+      }
+      return;
+    }
     if (d.tCmts) { ui.view = "pages"; ui.page = ""; ui.thread = ""; openPage(d.tCmts); return; }
     if (d.tAllacts !== undefined) { ui.allActs = !ui.allActs; draw(); return; }
     if (d.tThread) {
@@ -1771,6 +1824,17 @@ export async function renderTasks(body, c) {
     draw();
     if (picking()) wrap.querySelector(`[data-t-card="${id}"]`)?.focus();
   });
+
+  // A page was checked from its panel: update the tasks here too
+  document.addEventListener("seo:page-checked", function tkChecked(e) {
+    if (!wrap.isConnected) { document.removeEventListener("seo:page-checked", tkChecked); return; }
+    if (ui.now) return;   // this tab's own check does it
+    mergeChecked(e.detail?.tasks);
+    setMine([...S.tasks.values()]);
+    if (!typing()) draw();
+  });
+
+
   document.addEventListener("keydown", function tbEsc(e) {
     if (!wrap.isConnected) { document.removeEventListener("keydown", tbEsc); return; }
     if (e.key !== "Escape" || document.querySelector("dialog[open]")) return;
@@ -1793,6 +1857,39 @@ export async function renderTasks(body, c) {
 
   setMine([...S.tasks.values()]);   // the Work menu badge
   draw();
+}
+
+/* ---------- the page panel: this page's tasks, with the same ticks ---------- */
+
+export async function pageTasks(path) {
+  const base = String(path || "/").split("#")[0].split("?")[0].replace(/\/+$/, "");
+  const snap = await getDocs(query(collection(db, "seo_tasks"), where("path", "in", [...new Set([path, base || "/", base + "/"])])));
+  return snap.docs.map((d) => ({ id: d.id, ...d.data() })).filter((t) => t.status !== "dismissed")
+    .sort((a, b) => (GROUPS[a.group]?.order ?? 9) - (GROUPS[b.group]?.order ?? 9));
+}
+
+export function pageTasksHtml(list) {
+  if (!list.length) return "";
+  injectCss();
+  const stepsIn = (t) => (t.order || []).map((id) => t.steps && t.steps[id]).filter((s) => s && s.text);
+  const fin = (s) => s.status === "confirmed" || s.status === "done";
+  const row = (s) => {
+    const st = s.status || "todo";
+    return `<div class="seo-t-step is-${st}">
+      <span class="seo-t-ck is-${st}" style="cursor:default" aria-hidden="true">${fin(s) ? "✓" : st === "ticked" ? "◷" : ""}</span>
+      <div class="seo-t-sm"><div>${esc(s.text)}</div>${st === "ticked"
+        ? `<div class="seo-note">Ticked by ${esc(s.byName || "someone")}, checked on the website tonight</div>` : ""}</div></div>`;
+  };
+  const all = list.flatMap(stepsIn), open = list.filter((t) => t.status !== "done");
+  return `<h3>Tasks for this page <small class="seo-note">${all.filter(fin).length} of ${all.length} steps done</small></h3>
+    ${open.length ? open.map((t, i) => {
+      const st = stepsIn(t);
+      return `<details class="seo-w-plan"${i ? "" : " open"}>
+        <summary>${esc(t.title || "Task")} <small>${st.filter(fin).length}/${st.length}</small></summary>
+        <p class="seo-note" style="margin:4px 0 0">${esc(t.assigneeName || "Not assigned")}${t.due ? ` · due ${esc(fmtDay(t.due))}` : ""}</p>
+        ${st.map(row).join("")}
+        <div class="seo-w-acts"><button class="seo-btn" type="button" data-ptask="${esc(t.id)}">Open in Tasks</button></div></details>`;
+    }).join("") : `<p class="seo-note">Every task for this page is done. 👍</p>`}`;
 }
 
 /* ---------- styles ---------- */
