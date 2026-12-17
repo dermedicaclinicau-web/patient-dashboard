@@ -456,8 +456,11 @@ export function openKitBoard({ staff, date = "" } = {}) {
           <td>${counted.length ? `${fmt(counted.reduce((a, x) => a + x.nx.start.value, 0))} counted` : ""}</td></tr></tfoot>
       </table></div></section>`;
   }
-  
-  function injectCss() {
+
+  load();
+}
+
+function injectCss() {
   if (document.getElementById("kdx-css")) return;
   const s = document.createElement("style");
   s.id = "kdx-css";
