@@ -55,7 +55,7 @@ export function mountCalendar(container, param) {
   const soonCache = new Map();  // dateKey -> Map(patient ID -> their visits), for the "! Too soon" badges
   const photoCache = new Map(); // dateKey -> that day's patient photos, for the "Photos" badges
   let seq = 0;
-  let zoom = ZOOM_PX[pref("cal.zoom", "m")] ? pref("cal.zoom", "m") : "m";
+  let zoom = ZOOM_PX[pref("cal.zoom2", "l")] ? pref("cal.zoom2", "l") : "l";
   let showCancelled = pref("cal.cancelled", "0") === "1";
   let grid = null;          // { start, end, hr } of the grid on screen
   let renderedDay = "";
@@ -226,7 +226,7 @@ export function mountCalendar(container, param) {
     const z = e.target.closest("[data-zoom]");
     if (!z || z.dataset.zoom === zoom) return;
     zoom = z.dataset.zoom;
-    setPref("cal.zoom", zoom);
+    setPref("cal.zoom2", zoom);
     const d = cache.get(dateKey);
     if (d) renderBoard(d, "anchor");
   });
