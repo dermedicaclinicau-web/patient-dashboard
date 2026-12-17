@@ -18959,3 +18959,5 @@ dialog.lh-dialog.cmv-dlg { width: min(500px, calc(100vw - 2rem)); }
 .pr-sort span { font-size: 9px; color: #94a3b8; }
 .pr-sort:hover, .pr-sort.is-on, .pr-sort.is-on span { color: #0f766e; }
 .pr-sort:focus-visible { outline: 2px solid #0f766e; outline-offset: 2px; border-radius: 4px; }
+
+.pr-acts { display: flex; flex-wrap: wrap; gap: 6px; }

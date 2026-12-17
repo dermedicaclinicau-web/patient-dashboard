@@ -46,7 +46,7 @@ const errText = (e) => (e && e.code === "FORBIDDEN"
   : e && e.code === "UNAUTHORIZED" ? "Your session has expired. Log out and back in."
   : (e && e.message) || "Couldn't reach the server. Try again.");
 
-export function openSmsDialog({ patient }) {
+export function openSmsDialog({ patient, draft = "", onSent = null }) {
   const first = patient.firstName || String(patient.name || "").split(" ")[0] || "there";
   const tel = toTelHref(patient.mobile);
   const dlg = document.createElement("dialog");
@@ -174,6 +174,7 @@ export function openSmsDialog({ patient }) {
       drawThread();
       ta.value = "";
       showToast(`Text sent to ${first}`);
+      if (onSent) Promise.resolve().then(() => onSent(text)).catch((x) => console.error("After-send step failed:", x));
     } catch (ex) {
       console.error("SMS send failed:", ex);
       err.textContent = errText(ex);
@@ -186,6 +187,7 @@ export function openSmsDialog({ patient }) {
     }
   });
 
+  ta.value = draft.replace(/\{First name\}/g, first);
   update();
   ta.focus();
   load();

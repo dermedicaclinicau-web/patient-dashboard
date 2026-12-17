@@ -8,6 +8,7 @@ import { callApi } from "./appointments.js";
 import { showToast, getInitials, hueFromString } from "./utils.js";
 import { downloadCsv } from "./reports.js";
 import { saveList } from "./concierge-list.js";
+import { openSmsDialog } from "./sms-dialog.js";
 
 const MAX_SEND = 250;   // the most one list can hold (concierge-list.js)
 const idOf = (r) => (r && r.id ? String(r.id) : "");
@@ -389,8 +390,47 @@ export function mountPatientReport(body, kind, staff) {
   }
 
   const day = (d) => d.toLocaleDateString("en-AU", { day: "numeric", month: "short" });
+
+    /* ---------- Text a patient from the list ---------- */
+  const textBtn = (r, i) => {
+    const why = !r.id ? "Not linked to a patient record" : !r.mobile ? "No mobile on file"
+      : r.dnc && kind !== "packages" ? "Do not contact" : "";
+    return `<button type="button" class="lh-btn pr-log" data-text="${i}"${why ? ` disabled title="${esc(why)}"` : ""}>${I.phone}<span>Text</span></button>`;
+  };
+  function textPatient(r) {
+    const left = Number(r.left) || 0;
+    const until = r.expires && r.expires >= st.today ? `, valid until ${nice(r.expires)}` : "";
+    const draft = kind === "packages" && !r.next && left
+      ? `Hi {First name}, it's Dermedica. You still have ${plural(left, "visit")} left on your package${until}. Reply or call us to book your next visit.` : "";
+    openSmsDialog({ patient: { id: r.id, name: r.name, mobile: r.mobile }, draft, onSent: (text) => markSent(r, text) });
+  }
+  // Logged straight away, so nobody texts them again before the list refreshes
+  async function markSent(r, text) {
+    const key = rowKey(r);
+    const cur = st.contacts.get(key);
+    const now = new Date();
+    const by = String((staff && staff.name) || "").slice(0, 120);
+    const src = (PATIENT_TABS.find(([k]) => k === kind) || ["", "Patient list"])[1];
+    st.rows.forEach((x) => { if (rowKey(x) === key) x.sent = { at: now.toISOString(), how: "text", by, src, what: "", auto: false }; });
+    st.sel.delete(idOf(r));
+    // "Not interested" and a call-back date still to come stay as they are
+    const keep = cur && (cur.outcome === "not_interested" || (cur.outcome === "callback" && cur.until > st.today));
+    if (!keep) {
+      const data = { list: kind, key, patientId: r.id || "", patientName: String(r.name || "").slice(0, 120), outcome: "sent",
+        note: `Texted: ${text}`.slice(0, 500), until: "", by, byUid: auth.currentUser ? auth.currentUser.uid : "", at: serverTimestamp() };
+      try {
+        await setDoc(doc(db, "report_contacts", `${kind}__${key}`), data);
+        st.contacts.set(key, { ...data, at: now });
+      } catch (err) {
+        console.error("Text sent but not logged:", err);
+        showToast("The text was sent, but it couldn't be logged on this list.");
+      }
+    }
+    if (out.isConnected) redraw(true);
+  }
+
   // The latest of: what was logged here, and what was sent from Task Manager, the patient page or Recall
-  const contactCell = (c, s, i) => {
+  const contactCell = (c, s, i, r) => {
     const sentAt = s ? new Date(s.at) : null;
     const showSent = s && !isNaN(sentAt) && (!c || !c.at || sentAt > c.at);
     return `${c ? `<div class="rp-done"><span class="inv-flag ${c.outcome === "booked" ? "is-ok"
@@ -401,7 +441,8 @@ export function mountPatientReport(body, kind, staff) {
       ${showSent ? `<div class="rp-done pr-sent"><span class="inv-flag ${s.auto ? "is-info" : "is-ok"}">${esc(HOW[s.how] || "Contacted")}${
           s.what ? ` · ${esc(s.what)}` : ""}</span>
         <small>${esc([day(sentAt), s.by, s.src].filter(Boolean).join(" · "))}${s.auto ? " · automatic" : ""}</small></div>` : ""}
-      <button type="button" class="lh-btn pr-log" data-log="${i}">${I.chat}<span>${c ? "Update" : "Log contact"}</span></button>`;
+      <div class="pr-acts">${textBtn(r, i)}
+        <button type="button" class="lh-btn pr-log" data-log="${i}">${I.chat}<span>${c ? "Update" : "Log contact"}</span></button></div>`;
   };
   const headCell = (h, i) => {
     const on = st.sort && st.sort.i === i;
@@ -436,7 +477,7 @@ export function mountPatientReport(body, kind, staff) {
       ${list.length ? `<section class="tb-card"><div class="rp-scroll"><table class="inv-table rp-table pr-table">
           <thead><tr>${L.send && st.canSend ? '<th class="pr-tick"><input type="checkbox" data-selall aria-label="Tick everyone on this list" title="Tick everyone on this list" /></th>' : ""}${heads.map(headCell).join("")}</tr></thead>
           <tbody>${shown.map((x, i) => {
-            const cells = [patientCell(x.r), ...L.cells(x.r, st.today), contactCell(x.c, x.r.sent, i)];
+            const cells = [patientCell(x.r), ...L.cells(x.r, st.today), contactCell(x.c, x.r.sent, i, x.r)];
             return `<tr>${tickCell(x.r)}${cells.map((c, j) => `<td data-label="${esc(heads[j])}"${j === cells.length - 1 ? ' class="pr-contact"' : ""}>${c}</td>`).join("")}</tr>`;
           }).join("")}</tbody>
         </table></div>${list.length > 500 ? `<p class="muted rp-note">Showing the first 500. Export CSV for all ${list.length}.</p>` : ""}</section>`
@@ -705,6 +746,9 @@ export function mountPatientReport(body, kind, staff) {
       draw();
       return;
     }
+    const tx = e.target.closest("[data-text]");
+    if (tx) { const x = st.list[Number(tx.dataset.text)]; if (x) textPatient(x.r); return; }
+    
     const lg = e.target.closest("[data-log]");
     if (lg) { const x = st.list[Number(lg.dataset.log)]; if (x) logContact(x.r); return; }
     if (e.target.closest('[data-act="refresh"]')) { load(true); return; }
