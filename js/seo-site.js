@@ -6,7 +6,7 @@ import { callApi } from "./appointments.js";
 import { can } from "./perms.js";
 import { showToast } from "./utils.js";
 import { openPostEditor } from "./seo-post.js?v=9";
-import { db } from "./firebase-config.js";
+import { db, auth } from "./firebase-config.js";
 import { collection, getDocs } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
 
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -282,7 +282,13 @@ const filterLabel = (fk, v) => (FILTERS[fk].opts.find((o) => o[0] === v) || [])[
 
 /* ===================== The list ===================== */
 
-export async function mountSeoSite(container, { param = "" } = {}) {
+export async function mountSeoSite(container, { param = "", priorityInfo = [] } = {}) {
+  // Page owners (Settings → ★ Priority pages). Published pages only.
+  const owners = new Map((Array.isArray(priorityInfo) ? priorityInfo : []).filter((x) => x && x.path && x.owner)
+    .map((x) => [normPath(x.path), { id: x.owner, name: x.ownerName || "Someone" }]));
+  const ownerOf = (it) => (it.status === "publish" ? owners.get(normPath(it.path)) || null : null);
+  const otherOwner = (it) => { const o = ownerOf(it); return o && o.id !== (auth.currentUser?.uid || "") ? o : null; };
+  
   const root = document.createElement("section");
   root.className = "ws";
   container.replaceChildren(root);
@@ -434,7 +440,7 @@ export async function mountSeoSite(container, { param = "" } = {}) {
     const t = seoTitle(it);
     return `<tr data-id="${it.id}" tabindex="0">
       <td><strong>${esc(it.title || "(no title)")}</strong><small>${esc(it.path)}</small>
-        ${it.type === "post" ? '<span class="ws-badge">Blog post</span>' : ""}${it.elementor ? '<span class="ws-badge is-el">Elementor</span>' : ""}${
+        ${it.type === "post" ? '<span class="ws-badge">Blog post</span>' : ""}${ownerOf(it) ? `<span class="ws-badge">${esc(otherOwner(it) ? `${ownerOf(it).name}'s page` : "Your page")}</span>` : ""}${it.elementor ? '<span class="ws-badge is-el">Elementor</span>' : ""}${
           it.pending ? `<span class="ws-badge is-warn" title="Changes made on the page are waiting to be published${it.pending.by ? ` (started by ${esc(it.pending.by)})` : ""}">Changes waiting</span>` : ""}<span class="ws-use-sm">${useBadges(it)}</span>
         ${checksOf(it).filter((c) => c[2] !== "info").map((c) => `<span class="ws-badge is-${c[2]}">${esc(c[1])}</span>`).join("")}</td>
       <td><span class="ws-pill is-${esc(it.status)}">${esc(STATUS[it.status] || it.status)}</span></td>
@@ -544,8 +550,10 @@ export async function mountSeoSite(container, { param = "" } = {}) {
     el.className = "ws-pop ws-rmenu";
     el.setAttribute("role", "menu");
     const le = lastEdit(it);
+    const own = otherOwner(it);
     const soon = le && Date.now() - le.at < 2 * 3600e3;   // in the last 2 hours: someone may still be working on it
-    el.innerHTML = `<p class="ws-pop-h">${esc(cut(it.title || "(no title)", 46))}</p>${le && le.by
+    el.innerHTML = `<p class="ws-pop-h">${esc(cut(it.title || "(no title)", 46))}</p>${own
+      ? `<p class="ws-pop-last is-soon">⚠ This is ${esc(own.name)}'s page. Check with them before you start.</p>` : ""}${le && le.by
       ? `<p class="ws-pop-last${soon ? " is-soon" : ""}">${soon ? "⚠ " : ""}Changed ${esc(whenTxt(le.at).replace(/^(Today|Yesterday|Just now)/, (m) => m.toLowerCase()))} by ${
         esc(le.by)}${le.what ? ` · ${esc(cut(le.what, 40))}` : ""}${soon ? ". If that wasn't you, check with them before you start." : ""}</p>` : ""}${[
       edit ? item("button", 'type="button" data-rm="edit"', "✎", "Edit content",
@@ -646,7 +654,7 @@ export async function mountSeoSite(container, { param = "" } = {}) {
     dlg.innerHTML = `<form class="lh-form" novalidate>
       <div class="lh-dialog-head"><h3>${esc(it.title || "(no title)")}</h3>
         <p>${esc([TYPE[it.type], STATUS[it.status] || it.status, `edited ${niceDate(it.modified)}${it.author ? ` by ${it.author}` : ""}`].join(" · "))}</p>
-        ${useLine(it)}</div>
+        ${useLine(it)}${otherOwner(it) ? `<p class="ws-warn">This is ${esc(otherOwner(it).name)}'s page. Check with them before changing it.</p>` : ""}</div>
       <div class="ws-prev" aria-label="How it may look in Google">
         <div class="ws-prev-head"><small>Google preview</small>
           ${edit ? '<button type="button" class="lh-btn ws-ai-btn" data-act="suggest">✨ Write suggestions</button>' : ""}</div>

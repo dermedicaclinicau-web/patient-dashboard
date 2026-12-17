@@ -12,7 +12,7 @@ import {
   doc, getDoc, getDocs, collection, query, where, orderBy, limit, writeBatch, runTransaction, serverTimestamp, arrayUnion,
 } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
 import { npath, pageStory, priorityOf, prioritySettings, titleOf, complianceWords, renderOppsInto, taskConfig, pageOf, makeSortable,
-  clusterOfMain, linkState, redirectState }   from "./seo-work.js";
+  clusterOfMain, linkState, redirectState, ownerOf }   from "./seo-work.js";
 import { contentIssues, contentClick, altBody, issueFixHtml, altIssueId, fixApi, fixErr, askConfirm, injectCss as fxCss }
   from "./seo-content.js";
 import { loadGbpProfile } from "./seo-gbp.js";
@@ -347,7 +347,31 @@ function dueChip(t) {
   return `<span class="tb-due">Due ${esc(fmtDay(t.due))}</span>`;
 }
 
-// The logged-in person's open tasks. Used by the Work menu badge, and Start of Day next.
+/* ---------- Page owners: a page's tasks go to its owner. Only serious problems get a due date. ---------- */
+const serious = (t) => t.source === "health" || t.group === "basics"
+  || Object.values(t.steps || {}).some((s) => s?.check?.k === "health" && s.status !== "confirmed" && s.status !== "done");
+function ownerFields(c, t) {
+  const o = ownerOf(c.work, t.path);
+  return o ? { assignee: o.id, assigneeName: o.name, due: serious(t) ? defaultDue(t) : "", assignedBy: uid(),
+    assignedByName: "the page's owner setting", assignedAt: new Date().toISOString() } : {};
+}
+// Settings → ★ Priority pages: the page's unassigned tasks, and the old owner's, go to the new owner
+export async function giveToOwner(c, path, from, owner) {
+  const list = (await pageTasks(path)).filter((t) => t.status !== "done" && !["marketing", "ads"].includes(t.group)
+    && (!t.assignee || (from && t.assignee === from)) && t.assignee !== owner.id);
+  if (!list.length) return 0;
+  const b = writeBatch(db);
+  for (const t of list) {
+    b.update(doc(db, "seo_tasks", t.id), { assignee: owner.id, assigneeName: owner.name, due: t.due || (serious(t) ? defaultDue(t) : ""),
+      assignedBy: uid(), assignedByName: myName(c), assignedAt: new Date().toISOString(), updatedAt: serverTimestamp() });
+  }
+  b.set(doc(collection(db, "seo_task_log")), { taskId: "", path, taskTitle: `${plural(list.length, "task")} on this page`, stepId: "", text: "",
+    note: `to ${owner.name}, who owns it`, action: "assign", by: uid(), byName: myName(c), role: roleOf(c), day: todayPerth(), at: serverTimestamp() });
+  await b.commit();
+  return list.length;
+}
+
+// The logged-in person's open tasks. Used by the Work menu badge, and Start of Day next..
 let MINE = null;
 export const peekMyTasks = () => MINE;
 export async function myTaskCounts({ force = false } = {}) {
@@ -408,7 +432,7 @@ async function syncTasks(c, S, light) {   // light: only new tasks and steps (no
       if (ex && !hasNew && ex.title === t.title && (light || ex.gain === t.gain)) continue;
       const d = { path, group: t.group, title: t.title, gain: t.gain, order, updatedAt: serverTimestamp() };
       if (hasNew) d.steps = fresh;
-      if (!ex) Object.assign(d, { status: "open", skipUntil: "", skipNote: "", createdAt: serverTimestamp() });
+      if (!ex) Object.assign(d, { status: "open", skipUntil: "", skipNote: "", createdAt: serverTimestamp() }, ownerFields(c, d));
       batch.set(doc(db, "seo_tasks", t.id), d, { merge: true });
       if (++n >= 400) await flush();
       S.tasks.set(t.id, { ...(ex || { status: "open", skipUntil: "" }), ...d, id: t.id, steps: { ...(ex?.steps || {}), ...fresh }, order });
@@ -732,7 +756,7 @@ export async function renderTasks(body, c) {
       const text = F.text || "";
       if (text.length < (field === "title" ? 20 : 50)) { F.err = `That's too short for a ${name}.`; draw(); return true; }
       const yes = await askConfirm({ title: `Use this ${name} on the page?`, ok: "✓ Yes, use it",
-        body: `<div class="seo-fx-mpage"><b>${esc(titleOf(c.work, c.data, path))}</b><span class="seo-note seo-w-mono">${esc(path)}</span></div>
+        body: `<div class="seo-fx-mpage"><b>${esc(titleOf(c.work, c.data, path))}</b><span class="seo-note seo-w-mono">${esc(path)}</span></div>${ownWarn(path)}
           <div class="seo-fx-ba">
             <div class="seo-fx-col is-now"><div class="seo-fx-lab">Now</div><div class="seo-fx-txt">${F.now ? esc(F.now) : "<i>(none)</i>"}</div></div>
             <div class="seo-fx-arrow" aria-hidden="true">→</div>
@@ -804,6 +828,7 @@ export async function renderTasks(body, c) {
       <div class="seo-t-sm">
         <div>${esc(s.text)} <span class="seo-w-eff is-${String(s.effort || "quick").toLowerCase()}">${esc(s.effort || "Quick")}</span></div>
         ${s.detail ? `<div class="seo-note">${esc(s.detail)}</div>` : ""}
+        ${otherOwner(t, s)}
         ${who ? `<div class="seo-note">${who}</div>` : ""}
         ${gbpLine(s)}
         ${applyHtml(t, s)}
@@ -1072,7 +1097,7 @@ export async function renderTasks(body, c) {
               <button class="seo-btn" type="button" data-t-mv="${i}|-1" title="Move up" aria-label="Move up"${i ? "" : " disabled"}>↑</button>
               <button class="seo-btn" type="button" data-t-mv="${i}|1" title="Move down" aria-label="Move down"${i < paths.length - 1 ? "" : " disabled"}>↓</button></span>` : ""}
             <div style="min-width:0"><strong class="seo-path" style="display:block">${esc(titleOf(c.work, c.data, p))}</strong>
-              <span class="seo-note seo-path" style="display:block">${esc(p)}</span></div>
+              <span class="seo-note seo-path" style="display:block">${esc(p)}${ownerOf(c.work, p) ? ` · ${esc(ownerOf(c.work, p).name)}'s page` : ""}</span></div>
             ${r ? `<span class="seo-pr-pill is-${r.tone}">${esc(r.label)}</span>` : "<span></span>"}
             <div class="seo-t-ppbar"><div class="seo-t-hb"><i class="g" style="width:${st.length ? (d / st.length) * 100 : 0}%"></i><i class="y" style="width:${st.length ? (y / st.length) * 100 : 0}%"></i></div>
               <span class="seo-note">${d}/${st.length} steps</span></div>
@@ -1303,7 +1328,7 @@ export async function renderTasks(body, c) {
     const to = BULK.to === "__keep" ? undefined : BULK.to;
     return [...SEL].map((id) => S.tasks.get(id)).filter((t) => t && onBoard(t)).map((t) => {
       const who = to === undefined ? t.assignee || "" : to;
-      const due = to === "" ? "" : !who ? undefined : BULK.mode === "date" ? BULK.due : t.due || defaultDue(t);
+      const due = to === "" ? "" : !who ? undefined : BULK.mode === "date" ? BULK.due : t.due || (to !== undefined && to !== (t.assignee || "") ? defaultDue(t) : "");
       return { t, x: changesFor(t, { to, due, priority: BULK.pri || undefined, reason: BULK.why.trim() }) };
     }).filter((p) => p.x);
   }
@@ -1371,6 +1396,24 @@ export async function renderTasks(body, c) {
       <div class="tb-list">${list.map((t) => boardCard(t, o.who)).join("") || `<p class="tb-empty">${o.empty || "Nothing here."}</p>`}</div>${o.more || ""}</div>`;
   }
 
+  // Someone else's page: a warning before changing it, and a note on steps that touch it
+  function ownWarn(path) {
+    const o = ownerOf(c.work, path);
+    return o && o.id !== me ? `<div class="seo-fx-err"><span>⚠</span><div>This is ${esc(o.name)}'s page. Check with them before changing it.</div></div>` : "";
+  }
+  function otherOwner(t, s) {
+    const p = s.check?.page;
+    const o = p && npath(p) !== npath(t.path) ? ownerOf(c.work, p) : null;
+    return o && o.id !== t.assignee ? `<div class="seo-note">This step changes ${esc(o.name)}'s page.</div>` : "";
+  }
+  // Tasks with no date: the first 5, and a button for the rest
+  function cutUndated(L, id) {
+    const rest = L.filter((t) => !t.due).slice(5);
+    if (!rest.length || ui.allUn === id) return { list: L, more: "" };
+    return { list: L.filter((t) => !rest.includes(t)),
+      more: `<button class="seo-btn tb-more" type="button" data-t-und="${esc(id)}">Show ${rest.length} more with no date</button>` };
+  }
+
   function boardHtml() {
     const live = [...S.tasks.values()].filter(onBoard);
     const un = live.filter((t) => !t.assignee).sort(rankOf(c));
@@ -1383,8 +1426,8 @@ export async function renderTasks(body, c) {
       const L = live.filter((t) => t.assignee === p.id).sort(byDue);
       const late = L.filter((t) => daysLeft(t.due) < 0).length;
       h += col(`${avatar(p.id, p.name)}<strong>${esc(p.id === me ? "You" : p.name)}</strong>`,
-        `${plural(L.length, "task")}${late ? ` · ${late} overdue` : ""}`, L,
-        { id: p.id, warn: late, me: p.id === me, empty: isAdm ? "Drag a task here, or open one and choose them." : "No tasks yet." });
+        `${plural(L.length, "task")}${late ? ` · ${late} overdue` : ""}`, cutUndated(L, p.id).list,
+        { id: p.id, more: cutUndated(L, p.id).more, warn: late, me: p.id === me, empty: isAdm ? "Drag a task here, or open one and choose them." : "No tasks yet." });
     }
     const tools = isAdm && !selMode ? `<div class="tb-tools"><button class="seo-btn" type="button" data-tb-start>☑ Select several</button></div>` : "";
     return `${boardTop(live)}${tools}<div class="tb-board">${h}</div>${bulkHtml(live)}`;
@@ -1403,7 +1446,7 @@ export async function renderTasks(body, c) {
     return G.map(([label, f, cls]) => {
       const list = L.filter(f);
       return list.length ? `<h3 class="tb-gh ${cls}">${label} <span class="seo-note">${list.length}</span></h3>
-        <div class="tb-grid">${list.map((t) => boardCard(t, false)).join("")}</div>` : "";
+        <div class="tb-grid">${cutUndated(list, "mine").list.map((t) => boardCard(t, false)).join("")}</div>${cutUndated(list, "mine").more}` : "";
     }).join("");
   }
 
@@ -1585,6 +1628,7 @@ export async function renderTasks(body, c) {
     }
     if (t0.dataset.open !== undefined) return;   // seo.js opens the page panel
     const d = t0.dataset;
+    if (d.tUnd !== undefined) { ui.allUn = d.tUnd; draw(); return; }
     if (d.tMore !== undefined) { ui.unN = (ui.unN || 12) + 12; draw(); return; }
     if (d.tTake) {
       const t = S.tasks.get(d.tTake);
@@ -1616,7 +1660,7 @@ export async function renderTasks(body, c) {
       }
       t0.disabled = true;
       try {
-        const done = await assignTask(t, { to, due: to ? pick || defaultDue(t) : "", priority: v("pri") || "normal", reason: why });
+        const done = await assignTask(t, { to, due: !to ? "" : pick || (!t.due && to === (t.assignee || "") ? "" : defaultDue(t)), priority: v("pri") || "normal", reason: why });
         toast(done ? "Saved" : "Nothing changed");
         draw();
       } catch (e2) { t0.disabled = false; err.textContent = errMsg(e2); }

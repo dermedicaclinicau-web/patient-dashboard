@@ -8,6 +8,7 @@ import {
 } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
 import { loadHealth, viewHealth, healthPanelHtml } from "./seo-health.js";
 import { loadAudience, viewAudience } from "./seo-audience.js";
+import { listStaffDetails } from "./staff-details.js";
 
 const BRAND = "__brand", OTHER = "__other", ALL = "__all", PRI = "__priority";
 const EXP_CTR = [0.28, 0.16, 0.11, 0.08, 0.06, 0.045]; // rough click rate for positions 1–6
@@ -433,6 +434,11 @@ export function priorityOf(w, path) {
   if (!hit) return null;
   const meta = info.find((x) => npath(x.path) === npath(hit)) || {};
   return { target: "", goal: "", support: "", note: "", ...meta, path: hit };
+}
+// Who looks after a page: { id, name }, or null
+export function ownerOf(w, path) {
+  const p = priorityOf(w, path);
+  return p && p.owner ? { id: p.owner, name: p.ownerName || "Someone" } : null;
 }
 const signed = (n) => { const r = Math.round(n); return (r > 0 ? "+" : r < 0 ? "−" : "") + Math.abs(r).toLocaleString("en-AU"); };
 const toneOf = (n) => (Math.round(n) > 0 ? "up" : Math.round(n) < 0 ? "down" : "flat");
@@ -1426,6 +1432,8 @@ function viewSettings(wrap, c, ui) {
   let groupsBy = new Map();
   let tMatch = [], tSugList = [];   // pages matching the search, and suggested pages not yet ticked
   let lastStatus = "";
+  let team = [];   // the SEO team, for page owners
+  let ownQ = Promise.resolve();
 
   const busy = new Set(idx.list.filter((x) => x.clicks > 0).slice(0, 15).map((x) => npath(x.path)));
   const plural = (n, word) => `${h.fmtInt(n)} ${word}${n === 1 ? "" : "s"}`;
@@ -1498,6 +1506,29 @@ function viewSettings(wrap, c, ui) {
       .concat(pages.filter((p) => !have.has(npath(p))).map((p) => ({ path: p, ...suggestPriority(w, c.data, p), note: "", by: uid(), at: now })));
     w.settings = { ...(w.settings || {}), keyPages: pages, priorityInfo };   // the cards update straight away
     return persist({ keyPages: pages, priorityInfo });
+  }
+
+  // A page's owner. Its unassigned tasks, and the old owner's, go to the new one. One change at a time.
+  function setOwner(path, id) {
+    ownQ = ownQ.then(async () => {
+      const { info } = prioritySettings(w);
+      const cur = info.find((x) => npath(x.path) === npath(path)) || { path, target: "", goal: "", support: "", note: "" };
+      const from = cur.owner || "";
+      if (from === id) return;
+      const name = (team.find((p) => p.id === id) || {}).name || "";
+      await persist({ priorityInfo: info.filter((x) => npath(x.path) !== npath(path))
+        .concat([{ ...cur, owner: id, ownerName: name, by: uid(), at: new Date().toISOString() }]) });
+      if ((prioritySettings(w).info.find((x) => npath(x.path) === npath(path))?.owner || "") !== id) {   // not saved
+        const box = wrap.querySelector("[data-w-pcards]");
+        if (box) box.innerHTML = pcardsHtml();
+        return;
+      }
+      logPriority(c, [{ path, note: id ? `made ${name} the page's owner` : "removed the page's owner" }]);
+      if (!id) { toast("No owner now. Tasks already given out stay where they are."); return; }
+      const { giveToOwner } = await import("./seo-tasks.js");
+      const n = await giveToOwner(c, path, from, { id, name });
+      toast(`${name} owns this page${n ? `. ${plural(n, "task")} moved to them` : ""}`);
+    }).catch((err) => toast(errMsg(err), true));
   }
 
   /* ----- word chips ----- */
@@ -1784,6 +1815,13 @@ function viewSettings(wrap, c, ui) {
     }
     const n = (tone) => rows.filter((r) => r.tone === tone).length;
     const noTarget = rows.filter((r) => !r.pr.target).length;
+    const ownerCell = (r) => {
+      const id = r.pr.owner || "";
+      if (!c.isAdmin) return id ? h.esc(r.pr.ownerName || "Someone") : `<span class="seo-note">Nobody</span>`;
+      const list = id && !team.some((p) => p.id === id) ? [...team, { id, name: r.pr.ownerName || "Someone" }] : team;
+      return `<select class="seo-input" style="min-width:130px;padding:4px 8px" data-w-owner="${h.esc(r.path)}" aria-label="Page owner">
+        <option value="">Nobody</option>${list.map((p) => `<option value="${h.esc(p.id)}"${p.id === id ? " selected" : ""}>${h.esc(p.name)}</option>`).join("")}</select>`;
+    };
     const target = (r) => {
       if (!r.pr.target) return `<span class="seo-note">Not set</span>`;
       const pos = r.pos == null ? "not showing" : `position ${h.fmtPos(r.pos)}`;
@@ -1798,7 +1836,7 @@ function viewSettings(wrap, c, ui) {
           so the status can't check a goal. <button class="seo-btn" type="button" data-w-pfill>Suggest target searches</button>
           <span class="seo-note">Uses each page's busiest search. Change any of them from the page panel.</span></div>` : ""}
       <div class="seo-table-wrap" style="max-height:none"><table class="seo-table seo-w-plist">
-        <thead><tr><th>Page</th><th>Status</th><th>Target search</th><th>Clicks</th><th>12 weeks</th><th></th></tr></thead>
+        <thead><tr><th>Page</th><th>Status</th><th>Owner</th><th>Target search</th><th>Clicks</th><th>12 weeks</th><th></th></tr></thead>
         <tbody>${rows.map((r) => `<tr data-sort-key="${h.esc(r.path)}"${pageOf(c.data, r.path) ? ` data-open="${h.esc(pageOf(c.data, r.path).id)}"` : ""}>
           <td><div class="seo-w-pt">${c.isAdmin ? `<span class="seo-w-grip" data-sort-grip title="Drag to change the order" aria-hidden="true">⋮⋮</span>` : ""}
             <span class="seo-w-pnum" title="Priority number">#${numOf.get(npath(r.path)) || "–"}</span>
@@ -1806,6 +1844,7 @@ function viewSettings(wrap, c, ui) {
               <div class="seo-note seo-w-mono seo-w-ptitle">${h.esc(r.path)}</div></div></div></td>
           <td><span class="seo-pr-pill is-${r.tone}">${h.esc(r.label)}</span>
             ${r.why.length ? `<div class="seo-w-pwhy">${h.esc(r.why[0])}</div>` : ""}</td>
+          <td>${ownerCell(r)}</td>
           <td>${target(r)}</td>
           <td>${r.p ? `${h.fmtInt(r.p.m28.clicks)} ${h.delta(r.p.m28.clicks, r.p.prev28.clicks)}` : "—"}</td>
           <td>${r.p && Array.isArray(r.p.weekly) ? h.sparkline(r.p.weekly) : ""}</td>
@@ -1974,6 +2013,7 @@ function viewSettings(wrap, c, ui) {
       if (lab) lab.textContent = t.checked ? "On" : "Off";
       return;
     }
+    if (t.dataset.wOwner !== undefined) { if (c.isAdmin) setOwner(t.dataset.wOwner, t.value); return; }
     if (t.matches("[data-w-tpd]")) {
       const n = Math.min(30, Math.max(1, Math.round(Number(t.value) || 5)));
       t.value = n;
@@ -2035,6 +2075,7 @@ function viewSettings(wrap, c, ui) {
 
   wrap.onclick = (e) => {
     if (e.target.closest(".seo-w-pk")) return;   // tick boxes use onchange
+    if (e.target.closest("[data-w-owner]")) { e.stopPropagation(); return; }   // don't open the page panel too
     const t = e.target.closest("button");
     if (!t || t.dataset.open !== undefined) return;   // rows and Open buttons: seo.js opens the page panel
     // Buttons inside a clickable row shouldn't also open the panel
@@ -2200,6 +2241,14 @@ function viewSettings(wrap, c, ui) {
     const box = wrap.querySelector("[data-w-pcards]");
     if (box) box.innerHTML = pcardsHtml();   // renumber
   });
+  if (c.isAdmin) {
+    listStaffDetails().then((list) => {
+      team = (list || []).filter((s) => s.id && s.seo).map((s) => ({ id: s.id, name: s.name || "Staff" }))
+        .sort((a, b) => a.name.localeCompare(b.name));
+      const box = wrap.querySelector("[data-w-pcards]");
+      if (box) box.innerHTML = pcardsHtml();
+    }).catch((err) => console.warn("Staff not loaded for page owners:", err));
+  }
 
   draw();
 }

@@ -94,6 +94,7 @@ export async function savePriorityDetails(c, path, v) {
     goal: goalOf(v.goal)[0],
     support: support.slice(0, 300),
     note: String(v.note || "").trim().slice(0, 300),
+    owner: priorityOf(c.work, hit)?.owner || "", ownerName: priorityOf(c.work, hit)?.ownerName || "",
     by: auth.currentUser?.uid || "", at: new Date().toISOString(),
   };
   await save(c, paths, info.filter((x) => npath(x.path) !== npath(hit)).concat([entry]));
@@ -255,6 +256,7 @@ export function panelPriorityHtml(c, p, editing) {
         <button class="seo-btn" type="button" data-star="${esc(p.path)}">Unstar</button>` : ""}
     </div>
     <dl class="seo-pr-dl">
+      <dt>Owner</dt><dd>${pr.owner ? esc(pr.ownerName || "Someone") : `<span class="seo-note">Nobody</span>`}</dd>
       <dt>Target search</dt><dd>${pr.target ? `“${esc(pr.target)}”` : `<span class="seo-note">Not set</span>`}</dd>
       <dt>Goal</dt><dd>${esc(goalOf(pr.goal)[1])}${row && row.pos != null && pr.target ? ` · now ${h.fmtPos(row.pos)}` : ""}</dd>
       <dt>Supporting page</dt><dd>${pr.support

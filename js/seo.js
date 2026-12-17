@@ -888,7 +888,7 @@ export async function mountSeo(el, opts = {}) {
     if (tab === "advisor") { renderAdvisor(body, ctx()); return; }
     if (tab === "ads") { renderAds(body, ctx()); return; }
     if (tab === "gbp") { renderGbp(body, ctx()); return; }
-    if (tab === "website") { const sp = siteParam; siteParam = ""; mountSeoSite(body, { param: sp }); return; }
+    if (tab === "website") { const sp = siteParam; siteParam = ""; mountSeoSite(body, { param: sp, priorityInfo: work?.settings?.priorityInfo }); return; }
     if (tab === "write") { const wp = writeParam; writeParam = ""; mountNewContent(body, { param: wp }); return; }
     if (tab === "opps") {
       if (tasksParam.length && work) {

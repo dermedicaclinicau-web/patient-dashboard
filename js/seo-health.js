@@ -449,6 +449,14 @@ export function viewHealth(wrap, c, ui) {
   if (ui.hgo === undefined) Object.assign(ui, { hgo: "", hmore: false });   // the problem that's open in To fix, and the extra filters
   const canWork = c.can("seo.work");
   const isPri = priOf(c);
+  // Page owners (Settings → ★ Priority pages)
+  const owners = new Map((Array.isArray(c.work?.settings?.priorityInfo) ? c.work.settings.priorityInfo : [])
+    .filter((x) => x && x.path && x.owner).map((x) => [normP(x.path), { id: x.owner, name: x.ownerName || "Someone" }]));
+  const ownerFor = (path) => (path === "Whole site" ? null : owners.get(normP(path)) || null);
+  const ownTag = (path) => {
+    const o = ownerFor(path);
+    return !o ? "" : o.id === uid() ? `<span class="seo-w-pill is-blue">Your page</span>` : `<span class="seo-w-pill">${esc(o.name)}'s page</span>`;
+  };
   const canSkip = c.can("seo.manage");
   const nowBtn = (path) => (path && path !== "Whole site" && (canWork || c.can("seo.fix") || c.can("seo.pages"))
     ? `<button class="seo-btn" type="button" data-h-now="${esc(path)}"${CHECKING.has(path) ? " disabled" : ""}>${
@@ -1012,7 +1020,7 @@ export function viewHealth(wrap, c, ui) {
     return `<div class="seo-h-issue is-${done ? "done" : SEV[i.sev].tone}" data-hx-row>
       <div class="seo-h-ihead">${lvl}${i.isNew && !done ? `<span class="seo-sh-new" title="Found at the last check">New</span>` : ""}${
         g ? "" : `<span class="seo-note">${esc(GROUPS[i.group] || i.group)}</span> · `}${where}${
-        !done && onPage && stakeTxt(stakeOf(i.path)) ? `<span class="seo-note seo-sh-stake">· ${esc(stakeTxt(stakeOf(i.path)))}</span>` : ""}</div>
+        !done && onPage && stakeTxt(stakeOf(i.path)) ? `<span class="seo-note seo-sh-stake">· ${esc(stakeTxt(stakeOf(i.path)))}</span>` : ""}${ownTag(i.path)}</div>
       <div><strong>${esc(i.msg)}</strong>${i.detail ? `<div class="seo-note seo-h-detail">${esc(i.detail)}</div>` : ""}</div>
       ${!g && !done && HELP[i.code] ? `<details class="seo-h-help"><summary>How to fix</summary><p>${esc(HELP[i.code])}</p></details>` : ""}
       ${!ignored ? hxBody(i) : ""}
@@ -1197,7 +1205,9 @@ export function viewHealth(wrap, c, ui) {
     };
     const saved = (r, msg) => { c.work.health.status[id] = r.rec; i.st = r.rec; i.status = r.rec?.status === "fixed" ? "fixed" : "open";
       HX.delete(id); toast(msg + " · moved to Fixed today"); draw(); checkNow(i.path, true); };
-    const page = `<div class="seo-fx-mpage"><b>${esc(i.path)}</b></div>`;
+    const po = ownerFor(i.path);
+    const page = `<div class="seo-fx-mpage"><b>${esc(i.path)}</b></div>${po && po.id !== uid()
+      ? `<div class="seo-fx-err"><span>⚠</span><div>This is ${esc(po.name)}'s page. Check with them before changing it.</div></div>` : ""}`;
     const after = `<ul class="seo-fx-mlist"><li>Live straight away.</li><li>It's added to the Change log, and you can <b>Undo</b> it from here.</li></ul>`;
 
     if (d.hxCancel) { HX.delete(id); draw(); return true; }
@@ -1361,13 +1371,14 @@ export function viewHealth(wrap, c, ui) {
   function issuesHtml(all, fx) {
     const match = (i) => (ui.hsev === "all" || i.sev === ui.hsev) && (ui.hgroup === "all" || i.group === ui.hgroup)
       && (!ui.hpage || i.path === ui.hpage) && (!ui.hcode || i.code === ui.hcode)
-      && (!ui.hone || (fixable(i.code) && i.path !== "Whole site")) && (!ui.hnew || i.isNew);
+      && (!ui.hone || (fixable(i.code) && i.path !== "Whole site")) && (!ui.hnew || i.isNew) && (!ui.hmine || ownerFor(i.path)?.id === uid());
     const inStatus = all.filter((i) => i.status === ui.hstatus);
     const counts = { open: all.filter((i) => i.status === "open").length, ignored: all.filter((i) => i.status === "ignored").length };
     const gcount = {};
     for (const i of inStatus) gcount[i.group] = (gcount[i.group] || 0) + 1;
     const sevN = (s) => inStatus.filter((i) => i.sev === s).length;
     const quick = inStatus.filter((i) => fixable(i.code) && i.path !== "Whole site").length;
+    const mineN = inStatus.filter((i) => ownerFor(i.path)?.id === uid()).length;
     const shown = inStatus.filter(match).sort((a, b) => scoreI(b) - scoreI(a) || a.path.localeCompare(b.path));
     const chip = (attr, k, l, on, n) => `<button type="button" class="seo-w-chip ${on ? "is-on" : ""}" ${attr}="${k}">${esc(l)}${n != null ? ` <em>${n}</em>` : ""}</button>`;
     const only = (l, attr) => `<span class="seo-w-chip is-on">${esc(l)} <button type="button" class="seo-hk-clear" ${attr} title="Show everything">✕</button></span>`;
@@ -1376,7 +1387,8 @@ export function viewHealth(wrap, c, ui) {
     const more = filtersOpen();
     return `
       <div class="seo-row">
-        ${chip("data-h-all", "1", "All", ui.hsev === "all" && !ui.hone, inStatus.length)}
+        ${chip("data-h-all", "1", "All", ui.hsev === "all" && !ui.hone && !ui.hmine, inStatus.length)}
+        ${mineN || ui.hmine ? chip("data-h-mine", "1", "My pages", ui.hmine, mineN) : ""}
         ${sevN("high") || ui.hsev === "high" ? chip("data-h-sev", "high", "High", ui.hsev === "high", sevN("high")) : ""}
         ${quick || ui.hone ? chip("data-h-one", "1", "✨ One click", ui.hone, quick) : ""}
         <span class="seo-sp"></span>
@@ -1611,7 +1623,7 @@ export function viewHealth(wrap, c, ui) {
     }
     if (e.target.closest("[data-open]")) return;   // seo.js opens the page panel
     // The number cards: open or close a card, open a row, or go to a view with its filters set
-    const hk = e.target.closest("[data-h-kpi],[data-hk-x],[data-hk-go],[data-h-page],[data-h-do],[data-h-fixed],[data-h-code],[data-h-one],[data-h-new],[data-h-newx],[data-h-gonex],[data-h-grp],[data-h-more],[data-h-all]");
+    const hk = e.target.closest("[data-h-kpi],[data-hk-x],[data-hk-go],[data-h-page],[data-h-do],[data-h-fixed],[data-h-code],[data-h-one],[data-h-new],[data-h-newx],[data-h-gonex],[data-h-grp],[data-h-more],[data-h-all],[data-h-mine]");
     if (hk && wrap.contains(hk)) {
       const d = hk.dataset;
       if (d.hGrp !== undefined) {
@@ -1620,7 +1632,7 @@ export function viewHealth(wrap, c, ui) {
         wrap.querySelector(`[data-h-grp="${d.hGrp}"]`)?.scrollIntoView({ block: "nearest" });
         return;
       }
-      if (d.hAll !== undefined) { Object.assign(ui, { hsev: "all", hone: false, hnew: false, hcode: "", hpage: "" }); draw(); return; }
+      if (d.hAll !== undefined) { Object.assign(ui, { hsev: "all", hone: false, hnew: false, hmine: false, hcode: "", hpage: "" }); draw(); return; }
       if (d.hMore !== undefined) {
         Object.assign(ui, filtersOpen() ? { hmore: false, hstatus: "open", hgroup: "all", hsev: ui.hsev === "high" ? "high" : "all" } : { hmore: true });
         draw();
@@ -1636,6 +1648,7 @@ export function viewHealth(wrap, c, ui) {
       if (d.hKpi !== undefined) { ui.hkpi = ui.hkpi === d.hKpi ? "" : d.hKpi; ui.hkx = ""; draw(); return; }
       if (d.hPage !== undefined) { ui.hpage = ""; draw(); return; }
       if (d.hCode !== undefined) { ui.hcode = ""; draw(); return; }
+      if (d.hMine !== undefined) { ui.hmine = !ui.hmine; draw(); return; }
       if (d.hOne !== undefined) { ui.hone = !ui.hone; draw(); return; }
       if (d.hNewx !== undefined) { ui.hnew = false; draw(); return; }
       if (d.hGonex !== undefined) { ui.hgone = !ui.hgone; draw(); return; }
@@ -1650,7 +1663,7 @@ export function viewHealth(wrap, c, ui) {
       if (d.hDo !== undefined) o = { view: "issues", code: d.hDo };
       else { try { o = JSON.parse(d.hkGo || "{}"); } catch { o = {}; } }
       ui.hview = o.view || "issues";
-      if (ui.hview === "issues") Object.assign(ui, { hstatus: "open", hsev: o.sev || "all", hgroup: o.group || "all", hpage: o.page || "", hcode: o.code || "", hgo: o.code || "", hmore: false, hone: false, hnew: false });
+      if (ui.hview === "issues") Object.assign(ui, { hstatus: "open", hsev: o.sev || "all", hgroup: o.group || "all", hpage: o.page || "", hcode: o.code || "", hgo: o.code || "", hmore: false, hone: false, hnew: false, hmine: false });
       ui.hkpi = ""; ui.hkx = "";
       draw();
       wrap.querySelector(".seo-sh-tabs")?.scrollIntoView({ behavior: "smooth", block: "start" });

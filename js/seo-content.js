@@ -106,6 +106,12 @@ const pretty = (p) => {
   s = s.replace(/[-_]+/g, " ").trim();
   return s.charAt(0).toUpperCase() + s.slice(1);
 };
+// Someone else's page (Settings → ★ Priority pages → Owner): a warning before changing it
+const ownWarn = (w, path) => {
+  const x = (Array.isArray(w?.settings?.priorityInfo) ? w.settings.priorityInfo : []).find((p) => p && p.path && p.owner && npath(p.path) === npath(path));
+  return x && x.owner !== (auth.currentUser?.uid || "")
+    ? `<div class="seo-fx-err"><span>⚠</span><div>This is ${esc(x.ownerName || "someone else")}'s page. Check with them before changing it.</div></div>` : "";
+};
 const titleIn = (w, path) => (w?.wp?.pages || []).find((p) => npath(p.path) === npath(path))?.title || pretty(path);
 const pageId = (c, path) => (c.data?.pages || []).filter((x) => npath(x.path) === npath(path))
   .sort((a, b) => (b.m28?.impressions || 0) - (a.m28?.impressions || 0))[0]?.id || "";
@@ -1161,7 +1167,7 @@ async function dpClick(t, d, c, redraw) {
     if (items.some((it) => it.text.length < 20)) { F.err = "Each new version needs a full paragraph, or set it to Leave as it is."; redraw(); return; }
     if (!items.length) return;
     const yes = await askConfirm({ title: `Change ${plural(items.length, "paragraph")} on “${titleIn(w, change)}”?`, ok: "✓ Yes, change them",
-      body: `<div class="seo-fx-mpage"><b>${esc(titleIn(w, change))}</b><span class="seo-note seo-w-mono">${esc(change)}</span></div>
+      body: `<div class="seo-fx-mpage"><b>${esc(titleIn(w, change))}</b><span class="seo-note seo-w-mono">${esc(change)}</span></div>${ownWarn(w, change)}
         <ul class="seo-fx-mlist"><li>Only this page changes. “${esc(titleIn(w, other))}” stays exactly as it is.</li>
           <li>Live straight away, added to the Change log, and one <b>Undo</b> puts every paragraph back.</li></ul>` });
     if (!yes) return;
@@ -1276,7 +1282,7 @@ async function alClick(t, d, c, redraw) {
     const missing = (F.images || []).filter((m) => !m.decorative && String(m.alt || "").length < 3).length;
     if (missing) { F.err = `${plural(missing, "image")} still ${missing === 1 ? "needs" : "need"} a description, or tick Decorative.`; redraw(); return; }
     const yes = await askConfirm({ title: `Save alt text for ${plural(items.length, "image")}?`, ok: "✓ Yes, save it",
-      body: `<ul class="seo-fx-mlist">${items.map((x) => `<li>${x.alt ? esc(x.alt) : "<i>Decorative</i>"}</li>`).join("")}</ul>
+      body: `${ownWarn(c.work, path)}<ul class="seo-fx-mlist">${items.map((x) => `<li>${x.alt ? esc(x.alt) : "<i>Decorative</i>"}</li>`).join("")}</ul>
         <ul class="seo-fx-mlist"><li>Saved to each image in the Media Library, so every page using it gets it too.</li>
           <li>It's added to the Change log, and you can <b>Undo</b> it.</li></ul>` });
     if (!yes) return;
@@ -1359,7 +1365,7 @@ async function insClick(t, d, c, redraw) {
     const yes = await askConfirm({
       title: kind === "faq" ? "Add this FAQ section to the live page?" : "Add the “reviewed by” line to the live page?",
       ok: kind === "faq" ? "✓ Yes, add it" : "✓ Yes, add the line",
-      body: `<div class="seo-fx-mpage"><b>${esc(titleIn(w, path))}</b><span class="seo-note seo-w-mono">${esc(path)}</span></div>
+      body: `<div class="seo-fx-mpage"><b>${esc(titleIn(w, path))}</b><span class="seo-note seo-w-mono">${esc(path)}</span></div>${ownWarn(w, path)}
         ${kind === "faq" ? `<ul class="seo-fx-mlist">${items.map((x) => `<li>${esc(x.q)}</li>`).join("")}</ul>`
           : `<div class="seo-fx-col is-new" style="margin-top:10px"><em>Medically reviewed by ${esc(F.reviewer)} · ${esc(monthNow())}</em></div>`}
         <ul class="seo-fx-mlist"><li>It goes ${esc(whereText(F.where || (kind === "faq" ? "end" : "top")))}, live straight away.</li>
@@ -1496,7 +1502,7 @@ async function faqClick(d, c, redraw) {
     const qs = (F.pairs || []).filter((_, i) => !F.off.has(i)).map((p) => p.q);
     if (!qs.length) { F.err = "Tick at least one question."; redraw(); return; }
     const yes = await askConfirm({ title: "Add FAQ schema to this page?", ok: "✓ Yes, add it",
-      body: `<div class="seo-fx-mpage"><b>${esc(titleIn(w, path))}</b><span class="seo-note seo-w-mono">${esc(path)}</span></div>
+      body: `<div class="seo-fx-mpage"><b>${esc(titleIn(w, path))}</b><span class="seo-note seo-w-mono">${esc(path)}</span></div>${ownWarn(w, path)}
         <ul class="seo-fx-mlist">${qs.slice(0, 8).map((q) => `<li>${esc(q)}</li>`).join("")}${qs.length > 8 ? `<li>and ${qs.length - 8} more</li>` : ""}</ul>
         <ul class="seo-fx-mlist"><li>Google reads these questions and answers from the page. Nothing visitors see changes.</li>
           <li>It's added to the Change log, and you can <b>Undo</b> it.</li></ul>` });
@@ -1581,7 +1587,7 @@ async function fixClick(t, d, id, c, redraw) {
     const yes = await askConfirm({
       title: "Change it on the live website?",
       ok: "✓ Yes, change it",
-      body: `<div class="seo-fx-mpage"><b>${esc(titleIn(w, item.path))}</b><span class="seo-note seo-w-mono">${esc(item.path)}</span></div>
+      body: `<div class="seo-fx-mpage"><b>${esc(titleIn(w, item.path))}</b><span class="seo-note seo-w-mono">${esc(item.path)}</span></div>${ownWarn(w, item.path)}
         ${beforeAfter(item, fixNow)}
         <ul class="seo-fx-mlist">
           <li>It goes live straight away.</li>
@@ -1619,7 +1625,7 @@ async function fixClick(t, d, id, c, redraw) {
     const yes = await askConfirm({
       title: all ? `Change all ${f.places.length} places?` : "Change this place on the live website?",
       ok: "✓ Yes, change it",
-      body: `<div class="seo-fx-mpage"><b>${esc(titleIn(w, item.path))}</b><span class="seo-note seo-w-mono">${esc(item.path)}</span></div>
+      body: `<div class="seo-fx-mpage"><b>${esc(titleIn(w, item.path))}</b><span class="seo-note seo-w-mono">${esc(item.path)}</span></div>${ownWarn(w, item.path)}
         ${(all ? f.places : [p]).map((x) => `<div class="seo-fx-col is-new" style="margin-top:8px">${placeLine(x, fixNow)}</div>`).join("")}
         <ul class="seo-fx-mlist"><li>It goes live straight away${all ? "" : ". The other places stay as they are"}.</li>
           <li>It's added to the Change log, and you can <b>Undo</b> it afterwards.</li></ul>`,
@@ -1678,7 +1684,7 @@ async function fixClick(t, d, id, c, redraw) {
       title: "Put the old wording back?",
       ok: "↶ Yes, put it back",
       tone: "reject",
-      body: `<div class="seo-fx-mpage"><b>${esc(titleIn(w, item.path))}</b><span class="seo-note seo-w-mono">${esc(item.path)}</span></div>
+      body: `<div class="seo-fx-mpage"><b>${esc(titleIn(w, item.path))}</b><span class="seo-note seo-w-mono">${esc(item.path)}</span></div>${ownWarn(w, item.path)}
         <div class="seo-fx-sum" style="margin:10px 0"><del class="seo-fx-del">${esc(s.to || "")}</del> → <ins class="seo-fx-ins">${esc(s.from || item.text)}</ins></div>
         <ul class="seo-fx-mlist"><li>It goes live straight away, and the Change log notes it.</li>
           <li>If someone has edited the page in WordPress since, it can't be put back from here.</li></ul>`,
