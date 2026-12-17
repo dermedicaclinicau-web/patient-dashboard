@@ -167,7 +167,15 @@ const LISTS = {
       { k: "exp", title: "Expires", order: ["Within 30 days", "31 to 90 days", "Later", "No expiry"], of: expBucket },
       { k: "pkg", title: "Package", of: (r) => r.pkg },
     ],
+    // packages
     head: ["Package", "Visits left", "Expires", "Last visit", "Next booking", "Value"],
+    sorts: [(r) => r.pkg, (r) => Number(r.left), (r) => r.expires, (r) => r.last, (r) => r.next, (r) => Number(r.value)],
+    // ssp
+    head: ["Skin Script", "Expires", "Last visit", "Next booking"],
+    sorts: [(r) => r.date, (r) => r.expires, (r) => r.last, (r) => r.next],
+    // newpts
+    head: ["Their visit", "Treatment", "With"],
+    sorts: [(r) => r.first, firstKind, (r) => r.firstStaff],
     cells: (r, today) => {
       const d = between(today, r.expires);
       return [
@@ -292,12 +300,24 @@ const LISTS = {
     csvRow: (r) => [r.first, firstKind(r), (r.firstSvc || []).join("; "), r.firstStaff],
   },
 };
-
+/* ---------- Sorting by a heading: Patient, the list's own columns, then Contact ---------- */
+const lastContact = (x) => Math.max(x.c && x.c.at ? x.c.at.getTime() : 0, x.r.sent ? Date.parse(x.r.sent.at) || 0 : 0);
+const sortVal = (L, i, x) => (i === 0 ? x.r.name : i > L.sorts.length ? lastContact(x) : L.sorts[i - 1](x.r));
+// Blanks always go last; ties keep the list's usual order
+function sortBy(rows, L, s) {
+  const val = new Map(rows.map((x) => [x, sortVal(L, s.i, x)]));
+  rows.sort((a, b) => {
+    const p = val.get(a), q = val.get(b);
+    if (!p || !q) return p ? -1 : q ? 1 : 0;
+    return s.dir * (typeof p === "number" ? p - q
+      : String(p).localeCompare(String(q), "en-AU", { numeric: true, sensitivity: "base" }));
+  });
+}
 /* ---------- The page ---------- */
 export function mountPatientReport(body, kind, staff) {
   const L = LISTS[kind];
   const st = { rows: [], contacts: new Map(), f: {}, q: "", done: false, pick: null, at: "", today: todayKey(), list: [],
-    sel: new Set(), used: new Set(), canSend: false, sending: false };
+    sel: new Set(), used: new Set(), canSend: false, sending: false, sort: null };
   const allFilters = () => L.filters.concat(SHARED);
   const defaults = () => { const f = {}; allFilters().forEach((x) => { f[x.k] = x.def; }); return f; };
   st.f = defaults();
@@ -347,6 +367,7 @@ export function mountPatientReport(body, kind, staff) {
       base.push({ r, c });
     });
     base.sort((a, b) => L.sort(a.r, b.r, st.today));
+    if (st.sort) sortBy(base, L, st.sort);
     const g = st.pick && L.groups.find((x) => x.k === st.pick.g);
     const list = g ? base.filter((x) => gval(g, x.r) === st.pick.v) : base;
     return { base, list, hidden };
@@ -387,7 +408,20 @@ export function mountPatientReport(body, kind, staff) {
         <small>${esc([day(sentAt), s.by, s.src].filter(Boolean).join(" · "))}${s.auto ? " · automatic" : ""}</small></div>` : ""}
       <button type="button" class="lh-btn pr-log" data-log="${i}">${I.chat}<span>${c ? "Update" : "Log contact"}</span></button>`;
   };
-
+  const headCell = (h, i) => {
+    const on = st.sort && st.sort.i === i;
+    const up = on && st.sort.dir > 0;
+    return `<th aria-sort="${on ? (up ? "ascending" : "descending") : "none"}"><button type="button"
+      class="pr-sort${on ? " is-on" : ""}" data-sort="${i}">${esc(h)}<span aria-hidden="true">${on ? (up ? "▲" : "▼") : "↕"}</span></button></th>`;
+  };
+  // Redraws without losing your place in the scrolling list
+  function redraw(keepTop) {
+    const a = out.querySelector(".rp-scroll");
+    const x = a ? a.scrollLeft : 0, y = a && keepTop ? a.scrollTop : 0;
+    draw();
+    const b = out.querySelector(".rp-scroll");
+    if (b) { b.scrollLeft = x; b.scrollTop = y; }
+  }
   function draw() {
     const { base, list, hidden } = compute();
     st.list = list;
@@ -405,7 +439,7 @@ export function mountPatientReport(body, kind, staff) {
         ${st.at ? `<small class="muted">Worked out at ${esc(new Date(st.at).toLocaleTimeString("en-AU", { hour: "numeric", minute: "2-digit" }))}</small>` : ""}
       </div>
       ${list.length ? `<section class="tb-card"><div class="rp-scroll"><table class="inv-table rp-table pr-table">
-          <thead><tr>${L.send && st.canSend ? '<th class="pr-tick"><input type="checkbox" data-selall aria-label="Tick everyone on this list" title="Tick everyone on this list" /></th>' : ""}${heads.map((h) => `<th>${esc(h)}</th>`).join("")}</tr></thead>
+          <thead><tr>${L.send && st.canSend ? '<th class="pr-tick"><input type="checkbox" data-selall aria-label="Tick everyone on this list" title="Tick everyone on this list" /></th>' : ""}${heads.map(headCell).join("")}</tr></thead>
           <tbody>${shown.map((x, i) => {
             const cells = [patientCell(x.r), ...L.cells(x.r, st.today), contactCell(x.c, x.r.sent, i)];
             return `<tr>${tickCell(x.r)}${cells.map((c, j) => `<td data-label="${esc(heads[j])}"${j === cells.length - 1 ? ' class="pr-contact"' : ""}>${c}</td>`).join("")}</tr>`;
@@ -599,7 +633,7 @@ export function mountPatientReport(body, kind, staff) {
         st.sel.delete(idOf(r));   // just contacted: not in the next campaign unless ticked again
         dlg.close();
         showToast(outcome === "booked" ? "Saved. They come off the list once the booking is in the appointment book." : "Saved.");
-        draw();
+        redraw(true);
       } catch (ex) {
         console.error("Contact not saved:", ex);
         err.textContent = ex && ex.code === "permission-denied"
@@ -648,6 +682,20 @@ export function mountPatientReport(body, kind, staff) {
     const sb = e.target.closest("[data-send]");
     if (sb) { sendTicked(sb.dataset.send); return; }
     if (e.target.closest('[data-act="selclear"]')) { st.sel.clear(); drawSel(); return; }
+
+    const so = e.target.closest("[data-sort]");
+    if (so) {
+      const i = Number(so.dataset.sort);
+      const cur = st.sort && st.sort.i === i ? st.sort : null;
+      // Numbers start with the biggest, names and dates with the first
+      const first = typeof st.list.map((x) => sortVal(L, i, x)).find(Boolean) === "number" ? -1 : 1;
+      st.sort = !cur ? { i, dir: first } : cur.dir === first ? { i, dir: -first } : null;
+      redraw(false);
+      const b = out.querySelector(`[data-sort="${i}"]`);
+      if (b) b.focus({ preventScroll: true });
+      return;
+    }
+
     const pk = e.target.closest("[data-pick]");
     if (pk) {
       const same = st.pick && st.pick.g === pk.dataset.pick && st.pick.v === pk.dataset.v;
@@ -657,7 +705,7 @@ export function mountPatientReport(body, kind, staff) {
     }
     if (e.target.closest('[data-act="unpick"]')) { st.pick = null; draw(); return; }
     if (e.target.closest('[data-act="reset"]')) {
-      Object.assign(st, { f: defaults(), q: "", done: false, pick: null });
+      Object.assign(st, { f: defaults(), q: "", done: false, pick: null, sort: null });
       drawTools();
       draw();
       return;
