@@ -7,6 +7,17 @@ import { collection, doc, getDocs, query, where, setDoc, serverTimestamp }
 import { callApi } from "./appointments.js";
 import { showToast, getInitials, hueFromString } from "./utils.js";
 import { downloadCsv } from "./reports.js";
+import { saveList } from "./concierge-list.js";
+
+const MAX_SEND = 250;   // the most one list can hold (concierge-list.js)
+const idOf = (r) => (r && r.id ? String(r.id) : "");
+// Making campaign drafts needs Marketing access (checked again by Apps Script)
+async function canMarket() {
+  try {
+    const c = (await auth.currentUser.getIdTokenResult()).claims || {};
+    return String(c.staffRole || "").toLowerCase() === "admin" || (Array.isArray(c.perms) && c.perms.includes("marketing.manage"));
+  } catch { return false; }
+}
 
 export const PATIENT_TABS = [["packages", "Packages left"], ["ssp", "Skin Scripts expiring"], ["newpts", "New patients not back"]];
 
@@ -125,6 +136,7 @@ const LISTS = {
   packages: {
     intro: "Patients with visits still left on a package. They've already paid, so these are the easiest to bring back.",
     find: "Filter: patient, package or mobile",
+    send: true,   // tick boxes → SMS or Email campaign
     filters: [
       { k: "book", type: "select", label: "Bookings", def: "none", tools: true, options: [["any", "Everyone"],
         ["none", "Nothing booked at all"], ["range", "Nothing booked between…"]] },
@@ -284,11 +296,14 @@ const LISTS = {
 /* ---------- The page ---------- */
 export function mountPatientReport(body, kind, staff) {
   const L = LISTS[kind];
-  const st = { rows: [], contacts: new Map(), f: {}, q: "", done: false, pick: null, at: "", today: todayKey(), list: [] };
+  const st = { rows: [], contacts: new Map(), f: {}, q: "", done: false, pick: null, at: "", today: todayKey(), list: [],
+    sel: new Set(), used: new Set(), canSend: false, sending: false };
   const allFilters = () => L.filters.concat(SHARED);
   const defaults = () => { const f = {}; allFilters().forEach((x) => { f[x.k] = x.def; }); return f; };
   st.f = defaults();
-  body.innerHTML = `<p class="muted rp-range">${esc(L.intro)}</p><div data-role="tools"></div><div data-role="out"></div>`;
+  body.innerHTML = `<p class="muted rp-range">${esc(L.intro)}</p><div data-role="tools"></div><div data-role="out"></div>
+    <div class="pr-sendbar" data-role="sendbar" hidden></div>`;
+  const barEl = body.querySelector('[data-role="sendbar"]');
   const toolsEl = body.querySelector('[data-role="tools"]');
   const out = body.querySelector('[data-role="out"]');
   const gval = (g, r) => g.of(r, st.today) || "Not recorded";
@@ -382,7 +397,7 @@ export function mountPatientReport(body, kind, staff) {
     out.innerHTML = `
       <div class="pr-cards">${L.cards(list, st.today).map(cardHtml).join("")}</div>
       ${base.length ? `<div class="pr-breaks">${L.groups.map((x) => breakHtml(x, base)).join("")}</div>` : ""}
-      <div class="pr-listhead"><strong>${plural(list.length, "patient")}</strong>
+      <div class="pr-listhead"><strong>${plural(new Set(list.map((x) => x.r.id || x.r.name)).size, "patient")}</strong>
         ${g ? `<span class="pr-chip is-consult">${esc(g.title)}: ${esc(st.pick.v)}</span>
           <button type="button" class="rc-link" data-act="unpick">Show everyone</button>` : ""}
         ${hidden ? `<span class="muted">· ${hidden} contacted recently (hidden)</span>` : ""}
@@ -390,15 +405,114 @@ export function mountPatientReport(body, kind, staff) {
         ${st.at ? `<small class="muted">Worked out at ${esc(new Date(st.at).toLocaleTimeString("en-AU", { hour: "numeric", minute: "2-digit" }))}</small>` : ""}
       </div>
       ${list.length ? `<section class="tb-card"><div class="rp-scroll"><table class="inv-table rp-table pr-table">
-          <thead><tr>${heads.map((h) => `<th>${esc(h)}</th>`).join("")}</tr></thead>
+          <thead><tr>${L.send && st.canSend ? '<th class="pr-tick"><input type="checkbox" data-selall aria-label="Tick everyone on this list" title="Tick everyone on this list" /></th>' : ""}${heads.map((h) => `<th>${esc(h)}</th>`).join("")}</tr></thead>
           <tbody>${shown.map((x, i) => {
             const cells = [patientCell(x.r), ...L.cells(x.r, st.today), contactCell(x.c, x.r.sent, i)];
-            return `<tr>${cells.map((c, j) => `<td data-label="${esc(heads[j])}"${j === cells.length - 1 ? ' class="pr-contact"' : ""}>${c}</td>`).join("")}</tr>`;
+            return `<tr>${tickCell(x.r)}${cells.map((c, j) => `<td data-label="${esc(heads[j])}"${j === cells.length - 1 ? ' class="pr-contact"' : ""}>${c}</td>`).join("")}</tr>`;
           }).join("")}</tbody>
         </table></div>${list.length > 500 ? `<p class="muted rp-note">Showing the first 500. Export CSV for all ${list.length}.</p>` : ""}</section>`
         : `<div class="tm-empty">${hidden ? "Everyone here has been contacted. 👍" : "Nobody matches. 👍"}</div>`}`;
+    drawSel();
+  }
+  /* ---------- Tick patients → SMS or Email campaign ---------- */
+  const tickCell = (r) => {
+    if (!L.send || !st.canSend) return "";
+    const id = idOf(r);
+    return `<td class="pr-tick"><input type="checkbox" ${id ? `data-sel="${esc(id)}"` : 'disabled title="Not linked to a patient record"'}
+      aria-label="Tick ${esc(r.name || "patient")}" /></td>`;
+  };
+  const listIds = () => [...new Set(st.list.map((x) => idOf(x.r)).filter(Boolean))];
+  // One entry per ticked patient, however many packages they have
+  function ticked() {
+    const m = new Map();
+    st.rows.forEach((r) => {
+      const id = idOf(r);
+      if (!id || !st.sel.has(id)) return;
+      const x = m.get(id) || { r, pkgs: [] };
+      if (r.pkg && !x.pkgs.includes(r.pkg)) x.pkgs.push(r.pkg);
+      m.set(id, x);
+    });
+    return [...m.values()];
   }
 
+  // Updates the boxes and the bar without redrawing the table
+  function drawSel() {
+    if (!L.send || !st.canSend) { barEl.hidden = true; return; }
+    out.querySelectorAll("[data-sel]").forEach((b) => { b.checked = st.sel.has(b.dataset.sel); });
+    const ids = listIds();
+    const on = ids.filter((id) => st.sel.has(id)).length;
+    const all = out.querySelector("[data-selall]");
+    if (all) {
+      all.disabled = !ids.length;
+      all.checked = !!ids.length && on === ids.length;
+      all.indeterminate = on > 0 && on < ids.length;
+    }
+    const t = ticked();
+    barEl.hidden = !t.length;
+    if (!t.length) { barEl.innerHTML = ""; return; }
+    const mob = t.filter((x) => x.r.mobile).length;
+    const em = t.filter((x) => x.r.email).length;
+    const dnc = t.filter((x) => x.r.dnc).length;
+    const away = t.length - on;
+    const off = (n) => (st.sending || !n ? " disabled" : "");
+    barEl.innerHTML = `<strong>${plural(t.length, "patient")} ticked</strong>
+      <small>${[`${mob} with a mobile`, `${em} with an email`, dnc ? `${dnc} do not contact (will be left out)` : "",
+        away ? `${away} not showing with these filters` : ""].filter(Boolean).join(" · ")}</small>
+      <button type="button" class="ff-btn is-primary" data-send="sms"${off(mob)}>Create an SMS Campaign</button>
+      <button type="button" class="ff-btn is-primary" data-send="email"${off(em)}>Create an Email Campaign</button>
+      <button type="button" class="rc-link" data-act="selclear">Clear</button>`;
+  }
+
+  function tickOne(id, on) {
+    if (!on) st.sel.delete(id);
+    else if (st.sel.size >= MAX_SEND) showToast(`Up to ${MAX_SEND} patients in one campaign.`);
+    else st.sel.add(id);
+    drawSel();
+  }
+  function tickAll(on) {
+    const ids = listIds();
+    if (!on) { ids.forEach((id) => st.sel.delete(id)); drawSel(); return; }
+    // A long list goes in groups: patients already put in a draft are skipped the next time
+    const left = ids.filter((id) => !st.used.has(id));
+    (ids.length > MAX_SEND && left.length ? left : ids).forEach((id) => { if (st.sel.size < MAX_SEND) st.sel.add(id); });
+    if (ids.some((id) => !st.sel.has(id))) {
+      showToast(`${st.sel.size} ticked. One campaign takes up to ${MAX_SEND}: make it, press Clear, then tick all again for the next group.`);
+    }
+    drawSel();
+  }
+
+  async function sendTicked(what) {
+    const t = ticked();
+    if (st.sending || !t.length) return;
+    const kindName = what === "sms" ? "SMS" : "Email";
+    const tab = window.open("", "_blank");   // opened now, so the browser doesn't block it
+    st.sending = true;
+    drawSel();
+    try {
+      const label = (PATIENT_TABS.find(([k]) => k === kind) || ["", "Patient list"])[1];
+      const listId = await saveList({
+        title: `${label}, ${nice(st.today)}`,
+        rows: t.map((x) => ({ pid: idOf(x.r), name: x.r.name, services: x.pkgs })),
+      });
+      const res = await callApi({ action: "marketing", op: what === "sms" ? "smsDraftFromList" : "emailDraftFromList", listId });
+      if (res.problem) throw new Error(res.problem);
+      t.forEach((x) => st.used.add(idOf(x.r)));
+      const hash = `#/tasks/marketing/campaigns/${encodeURIComponent(res.campaignId)}`;
+      if (tab) { tab.opener = null; tab.location.href = new URL(hash, location.href).href; } else location.hash = hash;
+      const n = Number(res.count) || 0;
+      showToast(`${kindName} draft made for ${plural(n, "patient")}${n < t.length ? ` (${t.length - n} couldn't be added)` : ""}. Finish and send it from there.`);
+    } catch (err) {
+      console.error(`${kindName} draft not made:`, err);
+      if (tab) tab.close();
+      showToast(err.code === "permission-denied" ? "Couldn't save the list. It may need Calendar access."
+        : err.code === "FORBIDDEN" ? "Making campaigns needs Marketing access."
+        : err.code === "BAD_REQUEST" ? "The server hasn't been updated yet. In Apps Script, deploy a new version."
+        : err.message || `Couldn't make the ${kindName} draft. Try again.`);
+    } finally {
+      st.sending = false;
+      if (barEl.isConnected) drawSel();
+    }
+  }
   async function load(fresh = false) {
     const t0 = Date.now();
     const note = "The first time can take up to a minute or two: it reads the whole appointment book. After that it's quick for 10 minutes.";
@@ -410,13 +524,17 @@ export function mountPatientReport(body, kind, staff) {
       if (s >= 5) el.textContent = `${s} seconds… ${note}`;
     }, 1000);
     try {
-      const [res, contacts] = await Promise.all([
+      const [res, contacts, canSend] = await Promise.all([
         callApi({ action: "reports", op: kind, fresh }),
         loadContacts(kind).catch((err) => { console.warn("Contacts not loaded:", err); return new Map(); }),
+        L.send ? canMarket() : false,
       ]);
       if (!out.isConnected) return;
       if (res.problem) { out.innerHTML = `<div class="tm-empty is-error">${esc(res.problem)}</div>`; return; }
       Object.assign(st, { rows: Array.isArray(res.rows) ? res.rows : [], at: res.at || "", today: res.today || todayKey(), contacts });
+      st.canSend = canSend;
+      const still = new Set(st.rows.map(idOf));
+      st.sel = new Set([...st.sel].filter((id) => still.has(id)));
       drawTools();
       draw();
     } catch (err) {
@@ -478,6 +596,7 @@ export function mountPatientReport(body, kind, staff) {
       try {
         await setDoc(doc(db, "report_contacts", `${kind}__${key}`), data);
         st.contacts.set(key, { ...data, at: new Date() });
+        st.sel.delete(idOf(r));   // just contacted: not in the next campaign unless ticked again
         dlg.close();
         showToast(outcome === "booked" ? "Saved. They come off the list once the booking is in the appointment book." : "Saved.");
         draw();
@@ -509,6 +628,8 @@ export function mountPatientReport(body, kind, staff) {
   }
 
   body.addEventListener("change", (e) => {
+    if (e.target.matches("[data-selall]")) { tickAll(e.target.checked); return; }
+    if (e.target.matches("[data-sel]")) { tickOne(e.target.dataset.sel, e.target.checked); return; }
     const k = e.target.dataset.f;
     if (!k || k === "q") return;
     if (k === "done") st.done = e.target.checked;
@@ -524,6 +645,9 @@ export function mountPatientReport(body, kind, staff) {
     qTimer = setTimeout(draw, 200);
   });
   body.addEventListener("click", (e) => {
+    const sb = e.target.closest("[data-send]");
+    if (sb) { sendTicked(sb.dataset.send); return; }
+    if (e.target.closest('[data-act="selclear"]')) { st.sel.clear(); drawSel(); return; }
     const pk = e.target.closest("[data-pick]");
     if (pk) {
       const same = st.pick && st.pick.g === pk.dataset.pick && st.pick.v === pk.dataset.v;
