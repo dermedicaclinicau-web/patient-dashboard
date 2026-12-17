@@ -167,15 +167,8 @@ const LISTS = {
       { k: "exp", title: "Expires", order: ["Within 30 days", "31 to 90 days", "Later", "No expiry"], of: expBucket },
       { k: "pkg", title: "Package", of: (r) => r.pkg },
     ],
-    // packages
     head: ["Package", "Visits left", "Expires", "Last visit", "Next booking", "Value"],
     sorts: [(r) => r.pkg, (r) => Number(r.left), (r) => r.expires, (r) => r.last, (r) => r.next, (r) => Number(r.value)],
-    // ssp
-    head: ["Skin Script", "Expires", "Last visit", "Next booking"],
-    sorts: [(r) => r.date, (r) => r.expires, (r) => r.last, (r) => r.next],
-    // newpts
-    head: ["Their visit", "Treatment", "With"],
-    sorts: [(r) => r.first, firstKind, (r) => r.firstStaff],
     cells: (r, today) => {
       const d = between(today, r.expires);
       return [
@@ -235,6 +228,7 @@ const LISTS = {
       { k: "by", title: "Skin Script made by", of: (r) => r.by || "Not recorded" },
     ],
     head: ["Skin Script", "Expires", "Last visit", "Next booking"],
+    sorts: [(r) => r.date, (r) => r.expires, (r) => r.last, (r) => r.next],
     cells: (r, today) => {
       const d = between(today, r.expires);
       return [
@@ -286,6 +280,7 @@ const LISTS = {
       { k: "staff", title: "Seen by", of: (r) => r.firstStaff },
     ],
     head: ["Their visit", "Treatment", "With"],
+    sorts: [(r) => r.first, firstKind, (r) => r.firstStaff],
     cells: (r, today) => {
       const d = between(r.first, today);
       const kind = firstKind(r);
