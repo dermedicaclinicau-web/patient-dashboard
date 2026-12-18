@@ -1,6 +1,6 @@
 // Inventory → Kits → Kit days: one injector's kit, day by day. Start count + units in − used − other out = should be left,
 // checked against the End of Day count and the next Start of Day count. Open a day to see every line, with the balance.
-import { listProducts, listKits, isKitProduct, kitDaysLedger, kitBoardLedger, dayKey } from "./inventory-api.js";
+import { listProducts, listKits, isKitProduct, kitDaysLedger, kitBoardLedger, dayKey, listCounts, plural } from "./inventory-api.js";
 import { callApi } from "./appointments.js";
 
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -34,6 +34,23 @@ const vialWord = (n, unit) => `${Math.abs(n)} ${unit}${Math.abs(n) === 1 ? "" : 
 const vialHint = (n, tol) => (!n ? "" : n > 0
   ? `Looks like ${vialWord(n, tol.unit)} (${fmt(n * tol.per)} ${tol.dose}) went into the kit without being recorded: a restock from the Shelf, or one from a colleague.`
   : `Looks like ${vialWord(n, tol.unit)} (${fmt(-n * tol.per)} ${tol.dose}) left the kit without being recorded: returned to the Shelf, discarded or given to a colleague.`);
+// The latest opening count of a product's Shelf (batches added together). counts: newest first.
+function lastShelfCount(counts, pid) {
+  for (const c of counts || []) {
+    if (c.kind !== "opening" || c.superseded) continue;
+    const ls = (c.lines || []).filter((l) => l.productId === pid && l.loc === "shelf");
+    if (!ls.length) continue;
+    return {
+      counted: ls.reduce((a, l) => a + (Number(l.counted) || 0), 0),
+      system: ls.reduce((a, l) => a + (Number(l.system) || 0), 0),
+      dateKey: String(c.dateKey || ""), at: c.at, by: String(c.by || ""),
+      batchOff: ls.some((l) => (Number(l.counted) || 0) !== (Number(l.system) || 0)),
+    };
+  }
+  return null;
+}
+
+
 const keyDate = (k) => { const [y, m, d] = k.split("-").map(Number); return new Date(y, m - 1, d); };
 const addDays = (k, n) => { const d = keyDate(k); d.setDate(d.getDate() + n); return dayKey(d); };
 const shortDay = (k) => keyDate(k).toLocaleDateString("en-AU", { day: "numeric", month: "short" });
@@ -394,7 +411,8 @@ function flagsHtml(r, waiting = ["", "In progress"]) {
 export function openKitBoard({ staff, date = "" } = {}) {
   injectCss();
   const today = dayKey();
-  const st = { key: date && date <= today ? date : today, people: null, staffMissing: false, data: null, seq: 0, changed: new Set() };
+  const st = { key: date && date <= today ? date : today, people: null, staffMissing: false, data: null, seq: 0, changed: new Set(),
+    counts: null };
   const dlg = document.createElement("dialog");
   dlg.className = "lh-dialog kdx";
   dlg.innerHTML = `
@@ -471,10 +489,14 @@ export function openKitBoard({ staff, date = "" } = {}) {
     try {
       const people = await loadPeople();
       const next = key < today ? addDays(key, 1) : "";
-      const data = await kitBoardLedger(addDays(key, -LOOK_BACK), next || key, people);
+      const [data, counts] = await Promise.all([
+        kitBoardLedger(addDays(key, -LOOK_BACK), next || key, people),
+        listCounts({ from: addDays(today, -60) }).catch((err) => { console.warn("Shelf counts not loaded:", err); return null; }),
+      ]);
       if (my !== st.seq || !dlg.isConnected) return;
       st.next = next;
       st.data = data;
+      st.counts = counts;
       st.changed = changedKeys(before, boardSigs());
       draw();
       setStamp(stamp, !!before, st.changed.size, "row");
@@ -517,8 +539,15 @@ export function openKitBoard({ staff, date = "" } = {}) {
     })).filter((g) => g.rows.length);
   }
   // One line per person per product, to see what changed after Refresh
-  const boardSigs = () => new Map(boardGroups().flatMap((g) => g.rows.map((x) =>
-    [`${g.p.id}|${x.uid}`, `${daySig(x.r)}|${x.nx && x.nx.start ? x.nx.start.value : ""}`])));
+  const boardSigs = () => new Map([
+    ...boardGroups().flatMap((g) => g.rows.map((x) =>
+      [`${g.p.id}|${x.uid}`, `${daySig(x.r)}|${x.nx && x.nx.start ? x.nx.start.value : ""}`])),
+    // The Shelf and JT storage numbers above each product
+    ...st.data.products.filter(isKitProduct).map((p) => {
+      const c = lastShelfCount(st.counts, p.id);
+      return [`stock|${p.id}`, [p.stock.shelf, p.stock.jt, c ? `${c.dateKey}|${c.counted}` : ""].join("|")];
+    }),
+  ]);
 
   function draw() {
     const groups = boardGroups();
@@ -563,6 +592,29 @@ export function openKitBoard({ staff, date = "" } = {}) {
       : '<span class="kdx-flag is-ok">✓ Matches</span>';
     return `<b>${fmt(nx.start.value)}</b> ${flag}<small>${esc(timeOf(nx.start.at))}</small>`;
   }
+  // Stock now, above each product: the last opening count of the Shelf, and the Shelf and JT storage in the portal now
+  function stockStrip(p) {
+    const per = Number(p.dosePer) || 0;
+    const u = p.doseUnit || "units";
+    const qty = (n) => `<b>${esc(plural(n, p.stockUnit))}</b>${per ? `<small>${fmt(n * per)} ${esc(u)}</small>` : ""}`;
+    const c = lastShelfCount(st.counts, p.id);
+    const off = !!c && (c.counted !== c.system || c.batchOff);
+    const when = c ? [c.dateKey === today ? "today" : rowDay(c.dateKey), timeOf(c.at) && `at ${timeOf(c.at)}`,
+      c.by && `by ${c.by}`].filter(Boolean).join(" ") : "";
+    const counted = st.counts === null ? "<b>—</b><small>Couldn't load the counts. Press Refresh.</small>"
+      : !c ? "<b>—</b><small>No opening count in the last 60 days</small>"
+      : `${qty(c.counted)}<small>Counted ${esc(when)}</small>
+        <small class="kdx-sc-flag">${!off ? "✓ Matched digital" : c.counted === c.system
+          ? "Total matched, but the batches didn't" : `Digital said ${esc(String(c.system))} then`}</small>`;
+    const card = (label, inner, tone = "") => `<div class="kdx-sc${tone ? ` is-${tone}` : ""}"><span>${esc(label)}</span>${inner}</div>`;
+    return `<div class="kdx-stock${st.changed.has(`stock|${p.id}`) ? " is-changed" : ""}">
+      <span class="kdx-stock-h">Stock now</span>
+      <div class="kdx-stock-g">
+        ${card("Shelf · counted", counted, c ? (off ? "warn" : "ok") : "")}
+        ${card("Shelf · digital", `${qty(p.stock.shelf)}<small>In the portal now</small>`)}
+        ${card("JT storage", `${qty(p.stock.jt)}<small>In the portal now</small>`)}
+      </div></div>`;
+  }
 
   function groupHtml({ p, rows }) {
     const u = p.doseUnit || "units";
@@ -587,6 +639,7 @@ export function openKitBoard({ staff, date = "" } = {}) {
       <td>${nextCell(x)}</td></tr>`;
     };
     return `<section class="kdx-sec"><h4>${esc(p.name)} <small>(${esc(u)})</small>${tolNote(tolOf(p), u)}</h4>
+      ${stockStrip(p)}
       <div class="kdx-scroll"><table class="kdx-table kdx-wide">
         <thead><tr><th>Injector</th><th class="n">Start</th><th class="n">In</th><th>Used on patients</th><th class="n">Other out</th>
           <th class="n">Should be left</th><th class="n">End</th><th>Check</th><th class="n">Expect next opening</th><th>Next opening</th></tr></thead>
@@ -655,6 +708,18 @@ function injectCss() {
 .kdx-stamp.is-bad{color:#b91c1c}
 .kdx [data-role="body"].is-busy{opacity:.55;pointer-events:none;transition:opacity .15s}
 .kdx-day.is-changed>td{background:#fffbeb}
-.kdx-day.is-changed>td:first-child::after{content:"Changed";margin-left:8px;padding:1px 7px;border-radius:99px;background:#fde68a;color:#92400e;font-size:11px;font-weight:600}`;
+.kdx-day.is-changed>td:first-child::after{content:"Changed";margin-left:8px;padding:1px 7px;border-radius:99px;background:#fde68a;color:#92400e;font-size:11px;font-weight:600}
+.kdx-stock{margin:0 0 12px;padding:10px;border:1px solid #e5e7eb;border-radius:12px;background:#fff}
+.kdx-stock.is-changed{background:#fffbeb;border-color:#fde68a}
+.kdx-stock-h{display:block;margin:0 0 8px;font-size:11.5px;font-weight:700;letter-spacing:.04em;text-transform:uppercase;color:#64748b}
+.kdx-stock-g{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:8px}
+.kdx-sc{padding:8px 12px;border-radius:10px;background:#f8fafc;border:1px solid #eef0f3}
+.kdx-sc span,.kdx-sc small{display:block;font-size:12px;color:#64748b}
+.kdx-sc b{display:block;font-size:18px;color:#0f172a}
+.kdx-sc.is-ok{background:#f0fdf4;border-color:#bbf7d0}
+.kdx-sc.is-warn{background:#fffbeb;border-color:#fde68a}
+.kdx-sc .kdx-sc-flag{font-weight:600}
+.kdx-sc.is-ok .kdx-sc-flag{color:#166534}
+.kdx-sc.is-warn .kdx-sc-flag{color:#92400e}`;
   document.head.appendChild(s);
 }

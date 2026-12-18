@@ -536,7 +536,9 @@ service cloud.firestore {
   allow read: if isStaff() && (
       dayId.split('__')[0] == request.auth.uid
       || isAdmin()
-      || can('inventory.manage'));   // investigation page: an injector's End / Start of Day
+      || can('inventory.manage')     // investigation page: an injector's End / Start of Day
+      || can('inventory.jt')         // Kits → Everyone's day and Kit days
+      || can('menu.reports'));
       allow create, update: if isStaff()
         && request.resource.data.staffUid == request.auth.uid
         && request.resource.data.dateKey is string
