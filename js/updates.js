@@ -84,7 +84,7 @@ export function initUpdateCheck({ canAutoReload } = {}) {
   if (started) return;          // already running: only the rule above changes
   started = true;
   check(true);
-  setInterval(() => check(true), CHECK_EVERY);
+  setInterval(() => { if (!document.hidden) check(true); }, CHECK_EVERY);   // dormant in the background
   document.addEventListener("visibilitychange", () => { if (!document.hidden) check(); });
   window.addEventListener("focus", () => check());
 }

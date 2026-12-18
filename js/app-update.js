@@ -96,7 +96,8 @@ async function liveVersion() {
 }
 
 async function check() {
-  if (ready || checking || updating || !navigator.onLine || Date.now() < backoffUntil) return;
+  // A tab in the background (or a computer left on another tab) doesn't ask at all; it checks when it's looked at again
+  if (ready || checking || updating || !navigator.onLine || document.hidden || Date.now() < backoffUntil) return;
   checking = true;
   lastCheck = Date.now();
   let v = null;
@@ -135,7 +136,7 @@ async function offer() {
   }
   if (Date.now() >= snoozeUntil) showBar();
 }
-async function update(btn) {
+async function update(btn, soon = false) {
   if (updating) return;
   updating = true;
   // Never reload over a recording, in this tab or another (the Consultation tab). It updates once the recording ends.
@@ -146,7 +147,7 @@ async function update(btn) {
     return;
   }
   // Updating by itself: wait a random 0–5 minutes, so the clinic's devices don't all download at once
-  if (!btn) {
+  if (!btn && !soon) {
     await new Promise((res) => setTimeout(res, Math.random() * 5 * 60000));
     const inUse = Date.now() - lastInput < 60000 && !(await scannerIdle());
     if (inUse || pageBusy() || (await recordingActive())) { updating = false; return; }   // tries again later
@@ -217,6 +218,6 @@ window.addEventListener("online", () => { if (!ready) check(); });
 // Moving to another page: a natural moment to update (a short pause first, so the page just left can finish saving)
 window.addEventListener("hashchange", () => {
   if (!QUIET || !ready || updating) return;
-  setTimeout(() => { if (ready && !updating && !pageBusy()) update(); }, 2000);
+  setTimeout(() => { if (ready && !updating && !pageBusy()) update(null, true); }, 2000);   // changing page: update now
 });
 window.dmCheckUpdate = () => { lastCheck = 0; return check(); };   // for testing from the console
