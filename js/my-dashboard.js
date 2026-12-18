@@ -389,10 +389,14 @@ export async function mountMyDashboard(container, { staff } = {}) {
   let loadedAt = 0;
   let taskMap = new Map();
   let taskState = { tasks: [], myCreated: [], myDone: [], doneErr: false };
-  // Done tab: how many to show, and what's typed in its search
-  const DONE_STEP = 15;
+  // Done tab: its filters, sort and how many rows show (kept while the page is open)
+  const DONE_STEP = 25;
   let doneShown = DONE_STEP;
   let doneQ = "";
+  let donePeriod = "30";   // "today", "7", "30" or "90" (days)
+  let doneFrom = "";       // who assigned it ("" = anyone)
+  let doneWho = "";        // "" anyone, "me", "other"
+  let doneSort = { k: "done", dir: -1 };
   // For me: by any of my staff IDs, or my name. doneByMe: I'm the one who ticked it.
   const nmMe = (s) => String(s || "").toLowerCase().replace(/\s+/g, " ").trim();
   const myIdList = () => [...new Set([myUid(), staff && staff.id, staff && staff.staffId, staff && staff.uid].filter(Boolean).map(String))];
@@ -860,18 +864,33 @@ export async function mountMyDashboard(container, { staff } = {}) {
       <ul class="md-tlist">${list.slice(0, 10).map((t) => taskRow(t, who, done)).join("")}</ul>
       ${list.length > 10 ? `<small class="muted">and ${list.length - 10} more</small>` : ""}` : "");
 
-    // Done: what I've finished (or was for me), grouped by when, with a 7-day chart and a search
-    const DONE_BUCKETS = ["Today", "Yesterday", "Earlier in the last 7 days", "Earlier in the last 30 days", "Up to 90 days ago"];
+    // Done: what I've finished (or was for me), as a table with filters, search and sorting
     const yKey = (() => { const d = new Date(today); d.setDate(d.getDate() - 1); return dayKey(d); })();
-    const bucketOf = (t) => {
-      const ms = doneMs(t);
+    const doneDay = (t) => dayKey(new Date(doneMs(t)));
+    const madeMs = (t) => toMs(t.createdAt);
+    const thisYear = new Date().getFullYear();
+    const dShort = (ms) => { const d = new Date(ms); return d.toLocaleDateString("en-AU", { day: "numeric", month: "short",
+      ...(d.getFullYear() !== thisYear ? { year: "numeric" } : {}) }); };
+    const tShort = (ms) => new Date(ms).toLocaleTimeString("en-AU", { hour: "numeric", minute: "2-digit" });
+    const doneWhenText = (ms) => {
+      if (!ms) return "—";
       const k = dayKey(new Date(ms));
-      return k === todayKey ? 0 : k === yKey ? 1 : now - ms < 7 * DAY ? 2 : now - ms < 30 * DAY ? 3 : 4;
+      return `${k === todayKey ? "Today" : k === yKey ? "Yesterday" : dShort(ms)}, ${tShort(ms)}`;
     };
+    const tookText = (t) => {
+      const a = madeMs(t), b = doneMs(t);
+      if (!a || !b || b < a) return "—";
+      const h = (b - a) / 36e5;
+      if (h < 1) return "Under 1 h";
+      if (h < 24) return `${Math.round(h)} h`;
+      const d = Math.round(h / 24);
+      return `${d} day${d === 1 ? "" : "s"}`;
+    };
+
     const doneSummaryHtml = () => {
       const list = taskState.myDone;
       const days = [...Array(7)].map((_, i) => { const d = new Date(today); d.setDate(d.getDate() - (6 - i)); return d; });
-      const counts = days.map((d) => { const k = dayKey(d); return list.filter((t) => dayKey(new Date(doneMs(t))) === k).length; });
+      const counts = days.map((d) => { const k = dayKey(d); return list.filter((t) => doneDay(t) === k).length; });
       const max = Math.max(1, ...counts);
       const week = counts.reduce((a, b) => a + b, 0);
       const month = list.filter((t) => now - doneMs(t) < 30 * DAY).length;
@@ -887,23 +906,80 @@ export async function mountMyDashboard(container, { staff } = {}) {
             <small>${esc(d.toLocaleDateString("en-AU", { weekday: "narrow" }))}</small></span>`).join("")}
         </div></div>`;
     };
+
+    const doneFiltersHtml = () => {
+      const froms = [...new Set(taskState.myDone.map((t) => t.createdBy).filter(Boolean))].sort((a, b) => a.localeCompare(b));
+      return `<div class="md-dt-bar">
+        <div class="md-dt-seg" role="group" aria-label="When">${[["today", "Today"], ["7", "7 days"], ["30", "30 days"], ["90", "90 days"]]
+          .map(([v, l]) => `<button type="button" data-done-period="${v}" aria-pressed="${donePeriod === v}">${l}</button>`).join("")}</div>
+        <select class="fb-select" data-done-from aria-label="Assigned by"><option value="">From anyone</option>${froms.map((n) =>
+          `<option value="${esc(n)}"${n === doneFrom ? " selected" : ""}>From ${esc(n)}</option>`).join("")}</select>
+        <select class="fb-select" data-done-who aria-label="Done by">
+          <option value="">Done by anyone</option>
+          <option value="me"${doneWho === "me" ? " selected" : ""}>Done by me</option>
+          <option value="other"${doneWho === "other" ? " selected" : ""}>Done by someone else</option></select>
+        <input type="search" class="fe-input md-dt-q" data-done-q value="${esc(doneQ)}"
+          placeholder="Search a task, patient or who assigned it" aria-label="Search your finished tasks" />
+      </div>`;
+    };
+
+    const doneFiltered = () => {
+      const q = doneQ.trim().toLowerCase();
+      const cut = now - Number(donePeriod) * DAY;
+      const list = taskState.myDone.filter((t) => {
+        if (donePeriod === "today" ? doneDay(t) !== todayKey : doneMs(t) < cut) return false;
+        if (doneFrom && (t.createdBy || "") !== doneFrom) return false;
+        if (doneWho === "me" && !doneByMe(t)) return false;
+        if (doneWho === "other" && doneByMe(t)) return false;
+        return !q || [t.taskText, t.patientName, t.createdBy, t.taskName, t.completedBy].join(" ").toLowerCase().includes(q);
+      });
+      const key = {
+        done: doneMs, made: madeMs,
+        took: (t) => (madeMs(t) && doneMs(t) ? doneMs(t) - madeMs(t) : Infinity),
+        task: (t) => String(t.taskText || "").toLowerCase(),
+        patient: (t) => String(t.patientName || "~").toLowerCase(),
+        from: (t) => String(t.createdBy || "~").toLowerCase(),
+      }[doneSort.k] || doneMs;
+      return list.sort((a, b) => { const x = key(a), y = key(b); return (x < y ? -1 : x > y ? 1 : 0) * doneSort.dir; });
+    };
+
+    const doneRowHtml = (t) => {
+      const notesL = Array.isArray(t.notes) ? t.notes : [];
+      const last = notesL.length ? notesL[notesL.length - 1] : null;
+      const pt = !t.patientName ? '<span class="muted">—</span>' : t.patientId
+        ? `<a href="#/patient/${encodeURIComponent(t.patientId)}">${esc(t.patientName)}</a>` : esc(t.patientName);
+      return `<tr>
+        <td class="md-dt-task"><button type="button" class="md-dt-open" data-task-open="${esc(t.id)}" title="${esc(t.taskText || "Task")}">
+            <span class="md-dt-title">${esc(t.taskText || "Untitled reminder")}</span></button>
+          ${last ? `<small class="md-dt-note" title="${esc(last.text)}">“${esc(last.text)}”${last.by ? ` · ${esc(last.by)}` : ""}</small>` : ""}</td>
+        <td data-l="Patient">${pt}</td>
+        <td data-l="From">${esc(t.createdBy || "—")}</td>
+        <td data-l="Created">${madeMs(t) ? esc(dShort(madeMs(t))) : "—"}</td>
+        <td data-l="Completed" class="md-dt-done">${esc(doneWhenText(doneMs(t)))}</td>
+        <td data-l="Took">${esc(tookText(t))}</td>
+        <td data-l="Done by">${doneByMe(t) ? "<b>You</b>" : esc(t.completedBy || "—")}</td>
+        <td class="md-dt-act"><button type="button" class="lh-btn is-quiet" data-task-reopen="${esc(t.id)}">Reopen</button></td>
+      </tr>`;
+    };
+
+    const DONE_COLS = [["task", "Task"], ["patient", "Patient"], ["from", "From"], ["made", "Created"], ["done", "Completed"], ["took", "Took"]];
     const doneListHtml = () => {
       if (taskState.doneErr) return '<p class="tb-none tb-bad">Couldn\'t load your finished tasks. Press Refresh to try again.</p>';
-      const all = taskState.myDone;
-      if (!all.length) return '<p class="tb-none">Nothing finished in the last 90 days yet. Tasks you mark as done show here.</p>';
-      const q = doneQ.trim().toLowerCase();
-      const list = q ? all.filter((t) => [t.taskText, t.patientName, t.createdBy, t.taskName, t.completedBy]
-        .join(" ").toLowerCase().includes(q)) : all;
-      if (!list.length) return '<p class="tb-none">Nothing matches that search.</p>';
-      const shownList = list.slice(0, doneShown);
-      const left = list.length - shownList.length;
-      return DONE_BUCKETS.map((label, i) => {
-        const inB = shownList.filter((t) => bucketOf(t) === i);
-        if (!inB.length) return "";
-        const total = list.filter((t) => bucketOf(t) === i).length;
-        return `<p class="md-grp">${esc(label)} <em>${total}</em></p>
-          <ul class="md-tlist">${inB.map((t) => taskRow(t, "from", true)).join("")}</ul>`;
-      }).join("") + (left ? `<button type="button" class="lh-btn is-quiet md-tmore" data-done-more>Show ${Math.min(DONE_STEP, left)} more</button>` : "");
+      if (!taskState.myDone.length) return '<p class="tb-none">Nothing finished in the last 90 days yet. Tasks you mark as done show here.</p>';
+      const list = doneFiltered();
+      const count = `<p class="md-dt-count">${list.length} task${list.length === 1 ? "" : "s"}</p>`;
+      if (!list.length) return count + '<p class="tb-none">Nothing matches. Try a longer time, or clear the search.</p>';
+      const rows = list.slice(0, doneShown);
+      const th = (k, l) => {
+        const on = doneSort.k === k;
+        return `<th${on ? ` aria-sort="${doneSort.dir > 0 ? "ascending" : "descending"}"` : ""}><button type="button" data-done-sort="${k}">
+          ${l}<span aria-hidden="true">${on ? (doneSort.dir > 0 ? "▲" : "▼") : "↕"}</span></button></th>`;
+      };
+      return count + `<div class="md-dt-wrap"><table class="md-dt">
+          <thead><tr>${DONE_COLS.map(([k, l]) => th(k, l)).join("")}<th>Done by</th><th><span class="sr-only">Reopen</span></th></tr></thead>
+          <tbody>${rows.map(doneRowHtml).join("")}</tbody></table></div>`
+        + (list.length > rows.length
+          ? `<button type="button" class="lh-btn is-quiet md-tmore" data-done-more>Show ${Math.min(DONE_STEP, list.length - rows.length)} more</button>` : "");
     };
     drawDoneList = () => {
       const el = body.querySelector('[data-role="done-list"]');
@@ -918,9 +994,7 @@ export async function mountMyDashboard(container, { staff } = {}) {
         ["created", `I assigned (${createdList.length})`], ["all", "Everyone"]]
         .map(([k, l]) => `<button type="button" class="md-ttab${tab === k ? " is-on" : ""}" data-ttab="${k}">${esc(l)}</button>`).join("")}</div>`;
       if (tab === "done") {
-        return tabs + (taskState.myDone.length ? doneSummaryHtml() : "")
-          + (taskState.myDone.length > 5 ? `<input type="search" class="fe-input md-dsearch" data-done-q value="${esc(doneQ)}"
-              placeholder="Search what you've done: a task, a patient, who assigned it" aria-label="Search your finished tasks" />` : "")
+        return tabs + (taskState.myDone.length ? doneSummaryHtml() + doneFiltersHtml() : "")
           + `<div class="md-done-list" data-role="done-list">${doneListHtml()}</div>`;
       }
       if (tab === "created") {
@@ -935,21 +1009,25 @@ export async function mountMyDashboard(container, { staff } = {}) {
       const td = mineList.filter((t) => t.dueDate === todayKey);
       const soon = mineList.filter((t) => !t.dueDate || (t.dueDate > todayKey && t.dueDate <= in7));
       const later = mineList.filter((t) => t.dueDate && t.dueDate > in7);
-      const doneToday = taskState.myDone.filter((t) => bucketOf(t) === 0);
+      // What's done today: one line, not the whole list
+      const doneToday = taskState.myDone.filter((t) => doneDay(t) === todayKey);
+      const strip = doneToday.length
+        ? `<button type="button" class="md-donestrip" data-ttab="done" data-done-period="today">
+            <span class="md-donestrip-ic" aria-hidden="true">✓</span>
+            <span><strong>${doneToday.length} done today</strong><small>Last: ${esc(doneToday[0].taskText || "Task")}</small></span>
+            <em>See them →</em></button>`
+        : taskState.myDone.length ? `<button type="button" class="md-tlink" data-ttab="done">See everything you've done${
+          doneWeek ? ` (${doneWeek} this week)` : ""} →</button>` : "";
       return tabs + (mineList.length
         ? group("Overdue", od, "from") + group("Today", td, "from") + group("Next 7 days", soon, "from")
           + group("Later", later, "from")
           + (!od.length && !td.length && !soon.length && !later.length ? '<p class="tb-none">Nothing due this week. 👍</p>' : "")
-        : '<p class="tb-none">Nothing assigned to you. 👍</p>')
-        + (doneToday.length ? `<div class="md-donetoday">${group("Done today", doneToday, "from", true)}</div>` : "")
-        + (taskState.myDone.length ? `<button type="button" class="md-tlink" data-ttab="done">See everything you've done${
-          doneWeek ? ` (${doneWeek} this week)` : ""} →</button>` : "");
+        : '<p class="tb-none">Nothing assigned to you. 👍</p>') + strip;
     };
     drawTasks = () => {
       const el = body.querySelector('[data-role="tasks-card"]');
       if (el) el.innerHTML = tasksInner();
-    };
-    
+    };    
     const tasksHtml = card("Tasks", `<div data-role="tasks-card">${tasksInner()}</div>`, "md-tasks-card");
 
     /* ---------- My refunds: steps waiting on me ---------- */
@@ -1258,6 +1336,23 @@ export async function mountMyDashboard(container, { staff } = {}) {
     const nb = e.target.closest("[data-notes]");
     if (nb) { showSoapPanel(nb.dataset.notes, { mode: "open" }); return; }
     if (e.target.closest("[data-done-more]")) { doneShown += DONE_STEP; drawDoneList(); return; }
+    const ds = e.target.closest("[data-done-sort]");
+    if (ds) {
+      const k = ds.dataset.doneSort;
+      doneSort = doneSort.k === k ? { k, dir: -doneSort.dir } : { k, dir: k === "done" || k === "made" ? -1 : 1 };
+      drawDoneList();
+      return;
+    }
+    const dp = e.target.closest("[data-done-period]");
+    if (dp) {
+      donePeriod = dp.dataset.donePeriod;
+      doneShown = DONE_STEP;
+      if (dp.dataset.ttab) { saveTaskTab(dp.dataset.ttab); drawTasks(); return; }   // the green "done today" line on Mine
+      root.querySelectorAll(".md-dt-seg [data-done-period]").forEach((b) =>
+        b.setAttribute("aria-pressed", String(b.dataset.donePeriod === donePeriod)));
+      drawDoneList();
+      return;
+    }
     const tt = e.target.closest("[data-ttab]");
     if (tt) {
       saveTaskTab(tt.dataset.ttab);
@@ -1296,10 +1391,17 @@ export async function mountMyDashboard(container, { staff } = {}) {
       openTask(e.target.dataset.taskOpen);
     }
   });
-  // Done tab: searching redraws only the list, so the search box keeps its place
+  // Done tab: searching and the filters redraw only the table, so the search box keeps its place
   root.addEventListener("input", (e) => {
     if (!e.target.matches("[data-done-q]")) return;
     doneQ = e.target.value;
+    doneShown = DONE_STEP;
+    drawDoneList();
+  });
+  root.addEventListener("change", (e) => {
+    if (e.target.matches("[data-done-from]")) doneFrom = e.target.value;
+    else if (e.target.matches("[data-done-who]")) doneWho = e.target.value;
+    else return;
     doneShown = DONE_STEP;
     drawDoneList();
   });
