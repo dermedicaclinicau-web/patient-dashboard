@@ -2888,6 +2888,14 @@ export async function mountInventory(container, { param = "", staff = null } = {
                 <div class="fe-num"><input name="warnLeft" type="number" min="0" step="1" placeholder="2 treatments' worth" value="${val(x.warnLeft)}" />
                   <span data-role="warnunit">lines</span></div>
                 <small class="fe-note">Shows Running low on treatment records, Stock and Room top-ups.</small></label>
+              <label class="lh-field" data-role="kitrow"><span class="lh-label">OK if a kit count is short by up to</span>
+                <div class="fe-num"><input name="kitOkShort" type="number" min="0" step="any" placeholder="0" value="${val(x.kitOkShort)}" />
+                  <span data-role="kitunit">units</span></div>
+                <small class="fe-note">e.g. 5 for what's lost drawing up. Kit days shows it as within range instead of missing.</small></label>
+              <label class="lh-field" data-role="kitrow"><span class="lh-label">OK if a kit count is over by up to</span>
+                <div class="fe-num"><input name="kitOkOver" type="number" min="0" step="any" placeholder="0" value="${val(x.kitOkOver)}" />
+                  <span data-role="kitunit">units</span></div>
+                <small class="fe-note">Leave at 0 if a kit should never have more than the records say.</small></label>
             </div>
           </section>
 
@@ -2992,6 +3000,8 @@ export async function mountInventory(container, { param = "", staff = null } = {
       dlg.querySelectorAll('[data-role="shrow"]').forEach((el) => { el.style.display = sh ? "" : "none"; });
       dlg.querySelectorAll('[data-role="perrow"]').forEach((el) => { el.style.display = sh || mc ? "" : "none"; });
       dlg.querySelectorAll('[data-role="mcrow"]').forEach((el) => { el.style.display = mc ? "" : "none"; });
+      dlg.querySelectorAll('[data-role="kitrow"]').forEach((el) => { el.style.display = kit ? "" : "none"; });
+      dlg.querySelectorAll('[data-role="kitunit"]').forEach((el) => { el.textContent = f.doseUnit.value.trim() || "units"; });
       dlg.querySelector('[data-role="blrow"]').style.display = f.tracked.checked ? "" : "none";
       dlg.querySelector('[data-role="perunit"]').textContent = f.doseUnit.value.trim() || (mc ? "lines" : "mL");
       dlg.querySelector('[data-role="warnunit"]').textContent = f.doseUnit.value.trim() || "lines";
@@ -3201,6 +3211,7 @@ export async function mountInventory(container, { param = "", staff = null } = {
           usage: f.usage.value,
           perUse: f.perUse.value, openDays: f.openDays.value,
           machine: f.machine ? f.machine.value : "", warnLeft: f.warnLeft ? f.warnLeft.value : "",
+          kitOkShort: f.kitOkShort ? f.kitOkShort.value : "", kitOkOver: f.kitOkOver ? f.kitOkOver.value : "",
           batchLabel: f.batchLabel.value,
           countFreq: f.countFreq.value, countDay: f.countDay.value, countWhere: f.countWhere.value,
           shelfPos: f.shelfPos.value, jtPos: f.jtPos.value,

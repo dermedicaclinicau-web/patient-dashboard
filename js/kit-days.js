@@ -9,6 +9,31 @@ const fmt = (n) => String(r1(n));
 const signed = (n) => `${n > 0 ? "+" : n < 0 ? "−" : ""}${fmt(Math.abs(n))}`;
 const sum = (list) => r1(list.reduce((a, e) => a + e.units, 0));
 const isOff = (n) => n !== null && Math.abs(n) >= 0.05;
+// How far a kit count can be off and still be fine (Products → Edit → How it's used), and the size of one vial
+const tolOf = (p) => ({ short: Math.max(0, Number(p && p.kitOkShort) || 0), over: Math.max(0, Number(p && p.kitOkOver) || 0),
+  per: Number(p && p.dosePer) || 0, unit: String((p && p.stockUnit) || "vial"), dose: String((p && p.doseUnit) || "units") });
+// "" (no difference) · "ok" (within the accepted range) · "off"
+const levelOf = (d, tol) => (d === null || d === undefined || !isOff(d) ? ""
+  : (d < 0 ? -d <= tol.short + 0.001 : d <= tol.over + 0.001) ? "ok" : "off");
+// " · accepted: up to 5 units missing" next to a product's name
+const tolNote = (tol, u) => {
+  const parts = [tol.short && `${fmt(tol.short)} ${u} missing`, tol.over && `${fmt(tol.over)} ${u} extra`].filter(Boolean);
+  return parts.length ? ` <small>· accepted: up to ${esc(parts.join(" or "))}</small>` : "";
+};
+// A difference that's about a whole number of vials (give or take the accepted range, or 5% of a vial):
+// most likely a vial went in or out without being recorded. → how many (+ in, − out), or 0
+function vialsOf(d, tol) {
+  if (!isOff(d) || !(tol.per > 0)) return 0;
+  const n = Math.round(d / tol.per);
+  const rest = r1(d - n * tol.per);
+  const slack = Math.max(rest < 0 ? tol.short : tol.over, tol.per * 0.05);
+  return n && Math.abs(rest) <= slack + 0.001 ? n : 0;
+}
+const vialWord = (n, unit) => `${Math.abs(n)} ${unit}${Math.abs(n) === 1 ? "" : "s"}`;
+// What a whole-vial difference most likely was
+const vialHint = (n, tol) => (!n ? "" : n > 0
+  ? `Looks like ${vialWord(n, tol.unit)} (${fmt(n * tol.per)} ${tol.dose}) went into the kit without being recorded: a restock from the Shelf, or one from a colleague.`
+  : `Looks like ${vialWord(n, tol.unit)} (${fmt(-n * tol.per)} ${tol.dose}) left the kit without being recorded: returned to the Shelf, discarded or given to a colleague.`);
 const keyDate = (k) => { const [y, m, d] = k.split("-").map(Number); return new Date(y, m - 1, d); };
 const addDays = (k, n) => { const d = keyDate(k); d.setDate(d.getDate() + n); return dayKey(d); };
 const shortDay = (k) => keyDate(k).toLocaleDateString("en-AU", { day: "numeric", month: "short" });
@@ -45,12 +70,13 @@ const inKit = (e) => e.countsInKit !== false && !e.adjust;
 
 const countOf = (part, pid) => {
   const it = part && (part.items || []).find((x) => x.productId === pid);
-  return it ? { value: r1(it.counted), at: part.at, batches: [...new Set((it.rows || []).map((r) => r.batch).filter(Boolean))] } : null;
+  return it ? { value: r1(it.counted), at: part.at, batches: [...new Set((it.rows || []).map((r) => r.batch).filter(Boolean))],
+    unknown: [...new Set((it.unknown || []).map((u) => u.batch).filter(Boolean))] } : null;
 };
 
 // Every day for one product, oldest first, with the balance carried from day to day. Each count resets the balance,
 // so a difference shows once, on the count that found it.
-function buildDays(pid, data) {
+function buildDays(pid, data, tol = { short: 0, over: 0, per: 0, unit: "vial", dose: "units" }) {
   let bal = null;
   return [...data].map(([key, { day, events }]) => {
     const list = events.filter((e) => e.productId === pid);
@@ -74,11 +100,17 @@ function buildDays(pid, data) {
     walk(pre);
     const startExpected = bal;   // what the start count should have been
     const startDiff = start && bal !== null ? r1(start.value - bal) : null;
-    if (start) { bal = start.value; seq.push({ count: "Start of day count", c: start, diff: startDiff, bal }); }
+    const startLvl = levelOf(startDiff, tol);
+    const startVials = startLvl === "off" ? vialsOf(startDiff, tol) : 0;
+    const startHint = vialHint(startVials, tol);
+    if (start) { bal = start.value; seq.push({ count: "Start of day count", c: start, diff: startDiff, lvl: startLvl, hint: startHint, bal }); }
     walk(mid);
     const should = bal;
     const endDiff = end && should !== null ? r1(end.value - should) : null;
-    if (end) { bal = end.value; seq.push({ count: "End of day count", c: end, diff: endDiff, bal }); }
+    const endLvl = levelOf(endDiff, tol);
+    const endVials = endLvl === "off" ? vialsOf(endDiff, tol) : 0;
+    const endHint = vialHint(endVials, tol);
+    if (end) { bal = end.value; seq.push({ count: "End of day count", c: end, diff: endDiff, lvl: endLvl, hint: endHint, bal }); }
     walk(post);
 
     const kit = list.filter(inKit);
@@ -89,11 +121,12 @@ function buildDays(pid, data) {
     const noEnd = past && !end && (!!start || kit.length > 0);
     return {
       key, start, end, startDiff, startExpected, endDiff, should, left: bal, notInjecting, seq, moves, uses, past, noStart, noEnd,
+      startLvl, endLvl, startVials, endVials, startHint, endHint, unit: tol.unit,
       used: r1(-sum(uses)), patients: new Set(uses.map((e) => e.patientId || e.patientName)).size,
       offKit: r1(-sum(list.filter((e) => e.kind === "use" && e.countsInKit === false))),
       unitsIn: sum(moves.filter((e) => e.units > 0)), unitsOut: sum(moves.filter((e) => e.units < 0)),
       quiet: !list.length && !start && !end && !notInjecting,
-      check: isOff(startDiff) || isOff(endDiff) || noStart || noEnd || (notInjecting && uses.length > 0),
+      check: startLvl === "off" || endLvl === "off" || noStart || noEnd || (notInjecting && uses.length > 0),
     };
   });
 }
@@ -238,7 +271,8 @@ export async function openKitDays({ staff, canAll = false, staffUid = "", name =
 
   function productHtml(p) {
     const u = p.doseUnit || "units";
-    const days = buildDays(p.id, st.data).filter((r) => r.key >= firstDay());
+    const tol = tolOf(p);
+    const days = buildDays(p.id, st.data, tol).filter((r) => r.key >= firstDay());
     const live = days.filter((r) => !r.quiet);
     if (!live.length) return "";
     const all = (pick) => r1(live.reduce((a, r) => a + pick(r), 0));
@@ -255,15 +289,18 @@ export async function openKitDays({ staff, canAll = false, staffUid = "", name =
     const shown = (st.quiet ? days : live).slice().reverse();
     const hidden = days.length - live.length;
 
-    return `<section class="kdx-sec"><h4>${esc(p.name)}</h4>
+    return `<section class="kdx-sec"><h4>${esc(p.name)}${tolNote(tol, u)}</h4>
       <div class="kdx-tiles">
         ${tile("Restocked", signed(ofKind("kit-take")), u, "in")}
         ${tile("Used on patients", fmt(used), `${treatments} treatment${treatments === 1 ? "" : "s"}${offKit ? ` · ${fmt(offKit)} more not from this kit` : ""}`)}
         ${colleagues ? tile("Colleagues", signed(colleagues), "taken or given") : ""}
         ${out ? tile("Discarded or returned", signed(out), u) : ""}
         ${tile(st.to === today ? "Should be in the kit now" : "Left at the end", left === null ? "—" : fmt(left), left === null ? "needs a count" : u)}
-        ${tile("Not accounted for", net ? signed(net) : "0", toCheck ? `${toCheck} day${toCheck === 1 ? "" : "s"} to check` : "every day adds up",
-          isOff(net) || toCheck ? "warn" : "ok")}
+        ${tile("Not accounted for", net ? signed(net) : "0",
+          toCheck ? `${toCheck} day${toCheck === 1 ? "" : "s"} to check`
+            : !isOff(net) ? "every day adds up"
+            : levelOf(net, tol) === "off" ? "each day is within range, but it adds up" : "within the accepted range",
+          toCheck || levelOf(net, tol) === "off" ? "warn" : "ok")}
       </div>
       <div class="kdx-scroll"><table class="kdx-table">
         <thead><tr><th>Day</th><th class="n">Start</th><th class="n">In</th><th>Used on patients</th><th class="n">Other out</th>
@@ -287,19 +324,22 @@ export async function openKitDays({ staff, canAll = false, staffUid = "", name =
         <td class="n">${n(r.unitsOut)}</td>
         <td class="n">${r.should === null ? '<span class="kdx-dim">—</span>' : fmt(r.should)}</td>
         <td class="n">${c(r.end)}</td><td>${flagsHtml(r)}</td></tr>
-      ${open ? `<tr class="kdx-detail"><td colspan="8">${r.seq.length ? r.seq.map((x) => lineHtml(x, u)).join("")
+      ${open ? `<tr class="kdx-detail"><td colspan="8">${r.seq.length ? r.seq.map((x) => lineHtml(x, u, r)).join("")
         : '<p class="kdx-note">Nothing recorded this day.</p>'}</td></tr>` : ""}`;
   }
 
-  function lineHtml(x, u) {
+  function lineHtml(x, u, r) {
     const balance = `<span class="kdx-bal">${x.bal === null ? "" : `${fmt(x.bal)} left`}</span>`;
     if (x.count) {
       const d = x.diff;
-      const note = isOff(d) ? `${fmt(Math.abs(d))} ${esc(u)} ${d < 0 ? "fewer" : "more"} than expected`
+      const note = isOff(d) ? `${fmt(Math.abs(d))} ${esc(u)} ${d < 0 ? "fewer" : "more"} than expected${x.lvl === "ok" ? " (within the accepted range)" : ""}`
         : d === null ? "Nothing earlier to compare it with" : "Matches what was expected";
-      return `<div class="kdx-line is-count${isOff(d) ? " is-off" : ""}"><span class="kdx-time">${esc(timeOf(x.c.at))}</span>
+      const hints = [x.hint, (x.c.unknown || []).length
+        ? `${x.c.unknown.length === 1 ? "Batch" : "Batches"} ${x.c.unknown.join(", ")} counted, but not in their kit records.` : ""].filter(Boolean);
+      return `<div class="kdx-line is-count${x.lvl === "off" ? " is-off" : ""}"><span class="kdx-time">${esc(timeOf(x.c.at))}</span>
         <span class="kdx-main"><strong>${x.count}: ${fmt(x.c.value)} ${esc(u)}</strong>
-          <small>${note}${x.c.batches.length ? ` · Batch ${esc(x.c.batches.join(", "))}` : ""}</small></span><span></span>${balance}</div>`;
+          <small>${note}${x.c.batches.length ? ` · Batch ${esc(x.c.batches.join(", "))}` : ""}</small>
+          ${hints.map((t) => `<small class="kdx-hint">${esc(t)}</small>`).join("")}</span><span></span>${balance}</div>`;
     }
     const e = x.e;
     let main = esc(e.text || "");
@@ -311,14 +351,22 @@ export async function openKitDays({ staff, canAll = false, staffUid = "", name =
       const form = esc(e.formName || "record");
       main = `${who} · ${link ? `<a href="${link}" target="_blank" rel="noopener">${form}</a>` : form}`;
     }
+    // A time only means something when it was saved that day. Entered on another day (a correction, a paper record
+    // typed in later): that day's date shows instead, and the tag says when it was really entered
+    const ok = e.at instanceof Date && !isNaN(e.at);
+    const sameDay = ok && dayKey(e.at) === r.key;
+    const endAt = r.end && r.end.at instanceof Date && !isNaN(r.end.at) ? r.end.at : null;
+    const when = e.paper || !ok ? "" : sameDay ? timeOf(e.at) : shortDay(dayKey(e.at));
     const tags = [
       e.batch && `Batch ${e.batch}`, e.paper && "Paper",
+      !e.paper && ok && !sameDay && `Entered ${shortDay(dayKey(e.at))} at ${timeOf(e.at)}, for this day`,
+      e.kind === "use" && sameDay && endAt && e.at > endAt && "Saved after the End of Day count, so it's counted before it",
       e.status && (e.status === "unconfirmed" ? "Waiting for confirmation" : e.status === "disputed" ? "Disputed" : "Confirmed"),
       e.short > 0 && `Saved short by ${fmt(e.short)}`,
       e.adjust && "Portal record corrected, the kit didn't change",
       e.fromOtherKit ? "From a colleague's kit" : e.countsInKit === false && `From the opened vial ${e.from === "shelf" ? "on the Shelf" : "in JT storage"}`,
     ].filter(Boolean).join(" · ");
-    return `<div class="kdx-line${inKit(e) ? "" : " is-info"}"><span class="kdx-time">${esc(e.paper ? "" : timeOf(e.at))}</span>
+    return `<div class="kdx-line${inKit(e) ? "" : " is-info"}"><span class="kdx-time">${esc(when)}</span>
       <span class="kdx-main">${main}${tags ? `<small>${esc(tags)}</small>` : ""}</span>
       <span class="kdx-amt ${e.units > 0 ? "is-in" : "is-out"}">${signed(e.units)}</span>${balance}</div>`;
   }
@@ -328,10 +376,13 @@ export async function openKitDays({ staff, canAll = false, staffUid = "", name =
 // What to say about one day. waiting: the label for a day still going
 function flagsHtml(r, waiting = ["", "In progress"]) {
   const f = [];
-  const gap = (label, n) => f.push([n < 0 ? "bad" : "warn", `${label}: ${fmt(Math.abs(n))} ${n < 0 ? "missing" : "extra"}`]);
+  const gap = (label, n, lvl, vials = 0) => f.push(lvl === "ok"
+    ? ["near", `${label}: ${fmt(Math.abs(n))} ${n < 0 ? "missing" : "extra"}, within range`]
+    : [n < 0 ? "bad" : "warn", `${label}: ${fmt(Math.abs(n))} ${n < 0 ? "missing" : "extra"}${
+      vials ? ` · ${vialWord(vials, r.unit || "vial")} not recorded?` : ""}`]);
   if (r.notInjecting) f.push(r.uses.length ? ["warn", "Said not injecting"] : ["", "Not injecting"]);
-  if (isOff(r.startDiff)) gap("Start", r.startDiff);
-  if (isOff(r.endDiff)) gap("End", r.endDiff);
+  if (r.startLvl) gap("Start", r.startDiff, r.startLvl, r.startVials);
+  if (r.endLvl) gap("End", r.endDiff, r.endLvl, r.endVials);
   if (r.noStart) f.push(["warn", "No start count"]);
   if (r.noEnd) f.push(["warn", "No end count"]);
   if (!r.past && !r.end && !r.notInjecting && !r.quiet) f.push(waiting);
@@ -444,8 +495,8 @@ export function openKitBoard({ staff, date = "" } = {}) {
 
 
   const isWaiting = (r) => !r.end && !r.notInjecting;
-  const isProblem = (r) => isOff(r.startDiff) || isOff(r.endDiff) || r.noStart || (r.notInjecting && r.uses.length > 0);
-  const nextOff = (x) => !!(x.nx && x.nx.start && isOff(x.nx.startDiff));
+  const isProblem = (r) => r.startLvl === "off" || r.endLvl === "off" || r.noStart || (r.notInjecting && r.uses.length > 0);
+  const nextOff = (x) => !!(x.nx && x.nx.start && x.nx.startLvl === "off");
   // Still to count first, then anything that doesn't add up (that day or next morning), then the rest
   const rank = (x) => (!x.r.quiet && isWaiting(x.r) ? 0
     : nextOff(x) || (!x.r.quiet && isProblem(x.r)) ? 1 : x.r.quiet || x.r.notInjecting ? 3 : 2);
@@ -458,7 +509,7 @@ export function openKitBoard({ staff, date = "" } = {}) {
     return st.data.products.filter(isKitProduct).map((p) => ({
       p,
       rows: [...st.data.people].map(([uid, x]) => {
-        const days = buildDays(p.id, x.days);
+        const days = buildDays(p.id, x.days, tolOf(p));
         return { uid, name: x.name, r: days.find((d) => d.key === st.key), nx: st.next ? days.find((d) => d.key === st.next) : null };
       })
         .filter((x) => x.r && (!x.r.quiet || (x.nx && x.nx.start)))
@@ -487,7 +538,7 @@ export function openKitBoard({ staff, date = "" } = {}) {
       ${st.staffMissing ? '<p class="kdx-note is-warn">The staff list didn\'t load, so someone with nothing recorded may be missing. Press Refresh.</p>' : ""}
       ${rows.length ? `<div class="kdx-tiles">
         ${tile(waiting.size, "No End of Day count", st.key === today ? "still to count" : "never counted", "warn")}
-        ${tile(problem.size, "To check", "a difference that day, or no start count", "warn")}
+        ${tile(problem.size, "To check", "outside the accepted range, or no start count", "warn")}
         ${tile(opening.size, "Next opening didn't match", st.next ? `${st.next === today ? "this morning's" : "next day's"} count` : "shows tomorrow", "warn")}
         ${tile(done, "All done", "adds up, or not injecting", "ok")}
       </div>
@@ -506,7 +557,9 @@ export function openKitBoard({ staff, date = "" } = {}) {
     }
     const d = nx.startDiff;
     const flag = d === null ? '<span class="kdx-flag">Nothing to compare</span>'
-      : isOff(d) ? `<span class="kdx-flag is-${d < 0 ? "bad" : "warn"}">${fmt(Math.abs(d))} ${d < 0 ? "missing" : "extra"}</span>`
+      : nx.startLvl === "ok" ? `<span class="kdx-flag is-near">${fmt(Math.abs(d))} ${d < 0 ? "missing" : "extra"}, within range</span>`
+      : isOff(d) ? `<span class="kdx-flag is-${d < 0 ? "bad" : "warn"}"${nx.startHint ? ` title="${esc(nx.startHint)}"` : ""}>${fmt(Math.abs(d))} ${
+        d < 0 ? "missing" : "extra"}${nx.startVials ? ` · ${vialWord(nx.startVials, nx.unit || "vial")} not recorded?` : ""}</span>`
       : '<span class="kdx-flag is-ok">✓ Matches</span>';
     return `<b>${fmt(nx.start.value)}</b> ${flag}<small>${esc(timeOf(nx.start.at))}</small>`;
   }
@@ -533,7 +586,7 @@ export function openKitBoard({ staff, date = "" } = {}) {
       <td class="n kdx-exp">${exp === null ? dim : `<b>${fmt(exp)}</b><small>${r.end ? "from End of Day" : "from the records"}</small>`}</td>
       <td>${nextCell(x)}</td></tr>`;
     };
-    return `<section class="kdx-sec"><h4>${esc(p.name)} <small>(${esc(u)})</small></h4>
+    return `<section class="kdx-sec"><h4>${esc(p.name)} <small>(${esc(u)})</small>${tolNote(tolOf(p), u)}</h4>
       <div class="kdx-scroll"><table class="kdx-table kdx-wide">
         <thead><tr><th>Injector</th><th class="n">Start</th><th class="n">In</th><th>Used on patients</th><th class="n">Other out</th>
           <th class="n">Should be left</th><th class="n">End</th><th>Check</th><th class="n">Expect next opening</th><th>Next opening</th></tr></thead>
@@ -582,6 +635,8 @@ function injectCss() {
 .kdx-dim{color:#cbd5e1}.is-in{color:#0f766e}.kdx-amt.is-out{color:#b45309}
 .kdx-flag{display:inline-block;margin:1px 0;padding:2px 9px;border-radius:99px;background:#f1f5f9;color:#475569;font-size:11.5px;font-weight:600;white-space:nowrap}
 .kdx-flag.is-ok{background:#dcfce7;color:#166534}.kdx-flag.is-warn{background:#fef3c7;color:#92400e}.kdx-flag.is-bad{background:#fee2e2;color:#b91c1c}
+.kdx-flag.is-near{background:#e0f2fe;color:#075985}
+.kdx-table td small.kdx-hint{color:#92400e;font-weight:600;margin-top:2px}
 .kdx-detail>td{background:#f8fafc;padding:8px 14px 12px}
 .kdx-line{display:grid;grid-template-columns:72px minmax(0,1fr) 70px 80px;gap:10px;align-items:center;padding:7px 0;border-top:1px solid #e9edf2}
 .kdx-line:first-child{border-top:0}.kdx-line.is-info{opacity:.65}

@@ -597,6 +597,9 @@ export function cleanProduct(p = {}) {
     // Machine consumables (e.g. an Ulthera transducer): the machine it's fitted to, and when it's running low
     machine: p.usage === "machine" && /^[a-z0-9-]{1,40}$/.test(p.machine || "") ? p.machine : "",
     warnLeft: p.usage === "machine" ? intOrNull(p.warnLeft) : null,
+    // Kit products: how far a kit count can be off and still be fine (e.g. 5 units lost drawing up)
+    kitOkShort: p.usage === "kit" ? dosePerOf(p.kitOkShort) : null,
+    kitOkOver: p.usage === "kit" ? dosePerOf(p.kitOkOver) : null,
     openDays: p.usage === "shared" && intOrNull(p.openDays) ? Math.min(3650, intOrNull(p.openDays)) : null,    
     packSize: Math.max(1, intOrNull(p.packSize) || 1),
     cost: moneyOrNull(p.cost),
