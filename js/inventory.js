@@ -213,6 +213,31 @@ const REQ_CSS = `
 @media (max-width:640px){.pow-steps span{display:none}.pow-item{flex-wrap:wrap}.pow-sup{min-width:0;width:100%}}
 @media (max-width:800px){.rq2-stats{grid-template-columns:repeat(2,minmax(0,1fr))}.rq2-body{padding-left:14px}}
 `;
+
+// Kits tab: the Stock now strip above the injectors
+const KST_CSS = `
+.kst{margin:0 0 14px;padding:14px 16px;border:1px solid #e5e7eb;border-radius:16px;background:#fff}
+.kst-h{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:10px}
+.kst-h strong{display:block;font-size:15px}
+.kst-h small{font-size:12.5px;color:#64748b}
+.kst-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:10px}
+.kst-card{padding:10px 14px;border:1px solid #eef0f3;border-radius:12px;background:#f8fafc}
+.kst-card > span,.kst-card small{display:block;font-size:12px;color:#64748b}
+.kst-card b{display:block;margin:2px 0;font-size:20px;color:#0f172a}
+.kst-card.is-ok{background:#f0fdf4;border-color:#bbf7d0}
+.kst-card.is-warn{background:#fffbeb;border-color:#fde68a}
+.kst-flag{font-weight:600}
+.kst-card.is-ok .kst-flag{color:#166534}
+.kst-card.is-warn .kst-flag{color:#92400e}
+.kst-card .inv-pd-fix{margin-top:8px}`;
+function injectKitStockCss() {
+  if (document.getElementById("inv-kst-css")) return;
+  const s = document.createElement("style");
+  s.id = "inv-kst-css";
+  s.textContent = KST_CSS;
+  document.head.appendChild(s);
+}
+
 function injectReqCss() {
   if (document.getElementById("inv-req-css")) return;
   const s = document.createElement("style");
@@ -753,7 +778,50 @@ export async function mountInventory(container, { param = "", staff = null } = {
 
   const KT_FILTERS = [["", "Everyone"], ["low", "Running low"], ["exp", "Expiry to check"], ["today", "Not counted today"]];
   const ktOk = (x) => !st.kf || (st.kf === "low" ? x.flags.low : st.kf === "exp" ? x.flags.exp : x.flags.notToday);
+  // Kits: each kit product's stock now. Shelf counted (the last opening count), Shelf and JT storage digital, and in kits.
+  function kitStockHtml() {
+    const kitPs = st.products.filter((p) => p.active && isKitProduct(p));
+    if (!kitPs.length || !st.kitNow) return "";
+    const tm = (d) => (d instanceof Date && !isNaN(d) ? d.toLocaleTimeString("en-AU", { hour: "numeric", minute: "2-digit" }) : "");
+    return kitPs.map((p) => {
+      const u = p.doseUnit || "units";
+      const per = Number(p.dosePer) || 0;
+      const vials = (n) => `<b>${esc(plural(n, p.stockUnit))}</b>${per ? `<small>${esc(fmtN(n * per))} ${esc(u)}</small>` : ""}`;
+      const card = (label, inner, tone = "") => `<div class="kst-card${tone ? ` is-${tone}` : ""}"><span>${esc(label)}</span>${inner}</div>`;
 
+      // The last opening count of the Shelf, against digital at the moment it was counted
+      const c = st.lastCounts.get(`${p.id}|shelf`);
+      const off = !!c && (c.counted !== c.system || c.statuses.some((s) => s !== "ok"));
+      const inv = c ? c.invIds.map((iid) => st.invs.find((v) => v.id === iid)).find(Boolean) : null;
+      const flag = !c ? "" : !off ? "✓ Matched digital"
+        : c.counted === c.system ? "Total matched, but the batches didn't" : `Digital said ${c.system} then`;
+      const counted = !c
+        ? `<b>—</b><small>${(p.countFreq || "never") !== "never" && p.countWhere !== "jt" ? "No opening count yet" : "Not in the opening count"}</small>`
+        : `${vials(c.counted)}<small>Counted ${esc(countDay(c.dateKey))}${tm(c.at) ? ` at ${esc(tm(c.at))}` : ""}${c.by ? ` by ${esc(c.by)}` : ""}</small>
+          <small class="kst-flag">${esc(flag)}${inv ? ` · <a href="#/inventory/investigations/${esc(inv.id)}">Investigating</a>` : ""}</small>
+          ${fixBtn(p.id, "shelf")}`;
+
+      // Everyone's kits
+      const ks = st.kitNow.kits.filter((k) => k.productId === p.id);
+      const kitU = ks.reduce((a, k) => a + k.sealed * (k.dosePer || per) + k.open, 0);
+      const who = new Set(ks.map((k) => k.staffUid)).size;
+      const sealed = ks.reduce((a, k) => a + k.sealed, 0);
+      const inKits = `<b>${esc(fmtN(kitU))} ${esc(u)}</b><small>${esc(who
+        ? `${plural(who, "injector")}${sealed ? ` · ${plural(sealed, p.stockUnit)} unopened` : ""}` : "Nobody is carrying any")}</small>`;
+      const total = (p.stock.shelf + p.stock.jt) * per + kitU;
+
+      return `<section class="kst">
+        <div class="kst-h"><div><strong>${esc(p.name)}</strong>
+          <small>Stock now${per ? ` · ${esc(fmtN(total))} ${esc(u)} in the clinic altogether` : ""}</small></div>
+          <button type="button" class="lh-btn is-quiet" data-product="${esc(p.id)}">Details</button></div>
+        <div class="kst-grid">
+          ${card("Shelf · counted", counted, c ? (off ? "warn" : "ok") : "")}
+          ${card("Shelf · digital", `${vials(p.stock.shelf)}<small>In the portal now</small>`, lowAt(p, "shelf") ? "warn" : "")}
+          ${card("JT storage", `${vials(p.stock.jt)}<small>In the portal now</small>`, lowAt(p, "jt") ? "warn" : "")}
+          ${card("In kits", inKits)}
+        </div></section>`;
+    }).join("");
+  }
   function drawKitsNow() {
     const box = body.querySelector('[data-role="kitsnow"]');
     if (!box || !st.kitNow) return;
@@ -768,7 +836,9 @@ export async function mountInventory(container, { param = "", staff = null } = {
     const expiredN = kits.filter((k) => expiryState(k.expiry) === "expired").length;
     const tile = (n, label, tone = "") => `<div class="kt-stat${n && tone ? ` is-${tone}` : ""}"><b>${n}</b><span>${esc(label)}</span></div>`;
     const count = (fn) => people.filter(fn).length;
+    injectKitStockCss();
     box.innerHTML = `
+      ${kitStockHtml()}
       <div class="kt-stats">
         ${tile(count((x) => x.kits.length), "Carrying a kit")}
         ${tile(kits.reduce((a, k) => a + k.sealed, 0), "Unopened vials")}
