@@ -82,30 +82,36 @@ async function loadedStamp(url) {
   return running.get(url);
 }
 
+// version.json (written at every deploy) says which version is live. Asking for it is one request,
+// instead of one for every script and style. With every device behind the clinic's one address, that hit GitHub's limit.
+let runningVer = "";     // the version this page started with
+let readyFiles = [];     // the files that changed, if version.json lists them
+let backoffUntil = 0;    // GitHub said "too many": don't ask again for a while
+async function liveVersion() {
+  const r = await fetch(`./version.json?m=${Math.floor(Date.now() / 60000)}`, { cache: "no-store" }).catch(() => null);
+  if (!r) return null;
+  if (r.status === 429) { backoffUntil = Date.now() + 30 * 60000; return null; }
+  if (!r.ok) return null;
+  try { return await r.json(); } catch { return null; }
+}
+
 async function check() {
-  if (ready || checking || updating || !navigator.onLine) return;
+  if (ready || checking || updating || !navigator.onLine || Date.now() < backoffUntil) return;
   checking = true;
   lastCheck = Date.now();
-  const changed = [];
-  try {
-    await inBatches(ownFiles(), async (url) => {
-      const was = await loadedStamp(url);
-      if (!was) return;
-      const r = await fetch(url, { method: "HEAD", cache: "no-store" }).catch(() => null);
-      const now = stampOf(r);
-      if (now && now !== was) changed.push(`${url} ${now}`);
-    });
-  } finally {
-    checking = false;
-  }
-  if (!changed.length) return;
-  const sig = changed.sort().join("\n");
+  let v = null;
+  try { v = await liveVersion(); } finally { checking = false; }
+  const ver = String((v && (v.version || v.v)) || "");
+  if (!ver) return;
+  if (!runningVer) { runningVer = ver; return; }   // the first look: this is what we're running
+  if (ver === runningVer) return;
   let last = "";
   try { last = localStorage.getItem(LAST_KEY) || ""; } catch { /* private mode */ }
-  if (sig === last) { console.warn("Portal update: same change as the last update, not offered again", changed); return; }
+  if (ver === last) { console.warn("Portal update: already updated to", ver); return; }
   ready = true;
-  readySig = sig;
-  console.log(`Portal update ready: ${changed.length} file(s) changed`);
+  readySig = ver;
+  readyFiles = Array.isArray(v.files) ? v.files.filter((f) => typeof f === "string") : [];
+  console.log(`Portal update ready: version ${ver}`);
   offer();
 }
 
@@ -139,10 +145,19 @@ async function update(btn) {
     console.warn("Portal update waiting: a recording is in progress");
     return;
   }
+  // Updating by itself: wait a random 0–5 minutes, so the clinic's devices don't all download at once
+  if (!btn) {
+    await new Promise((res) => setTimeout(res, Math.random() * 5 * 60000));
+    const inUse = Date.now() - lastInput < 60000 && !(await scannerIdle());
+    if (inUse || pageBusy() || (await recordingActive())) { updating = false; return; }   // tries again later
+  }
   if (btn) { btn.disabled = true; btn.textContent = "Updating…"; }
   if (readySig) { try { localStorage.setItem(LAST_KEY, readySig); } catch { /* private mode */ } }
-  // The new files go into the browser's copy first, so the reload uses them
-  await inBatches(ownFiles(), (url) => fetch(url, { cache: "reload" }).then((r) => r.arrayBuffer()).catch(() => {}));
+  // Only the files that changed (when version.json lists them), otherwise this page's scripts and styles
+  const list = readyFiles.length
+    ? [pageUrl(), ...readyFiles.map((f) => { try { return new URL(f, location.href).href; } catch { return ""; } }).filter(Boolean)]
+    : ownFiles();
+  await inBatches(list, (url) => fetch(url, { cache: "reload" }).then((r) => r.arrayBuffer()).catch(() => {}));
   location.reload();
 }
 
