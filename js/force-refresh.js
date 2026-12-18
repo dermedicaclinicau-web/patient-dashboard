@@ -10,6 +10,7 @@ const COUNTDOWN = 15;                 // seconds
 const SNOOZE = 5 * 60 * 1000;
 const MAX_SNOOZES = 2;
 const TYPING = 60 * 1000;             // typed in the last minute (while in a text box): wait
+const SPREAD = 3 * 60 * 1000;         // each device picks its own moment in the next 3 minutes, so they don't all hit GitHub at once
 
 /* ---------- Is anything going on that a refresh would lose? ---------- */
 // Recordings: every recorder started anywhere in the portal is tracked (this file loads first)
@@ -98,6 +99,7 @@ function hideBar() { if (bar) { bar.hidden = true; bar.dataset.kind = ""; } }
 function step() {
   if (!pending || reloading) return;
   if (Date.now() < snoozeUntil) return;
+  if (Date.now() < pending.startAt) return;   // this device's moment hasn't come yet
   const why = blocker();
   if (why) {
     countdown = null;
@@ -122,7 +124,8 @@ async function hardReload() {
     if (!document.hidden || blocker()) { reloading = false; countdown = null; return; }
   }
   if (bar) bar.innerHTML = "<span>Refreshing…</span>";
-  await freshReload([], { jitterMs: 0 });
+  const went = await freshReload([], { jitterMs: 0 });
+  if (!went) console.warn("Refresh postponed: the website is busy. Trying again in 5 minutes.");
   // Still here (e.g. "Leave site?" was cancelled): try again in 5 minutes
   setTimeout(() => { reloading = false; countdown = null; snoozeUntil = Date.now() + SNOOZE; hideBar(); }, 3000);
 }
@@ -145,7 +148,7 @@ onAuthStateChanged(auth, (u) => {
     // Sent to some people only (Chat → Refresh their portal): everyone else ignores it
     const uids = Array.isArray(x.uids) ? x.uids.map(String) : [];
     if (uids.length && !uids.includes(u.uid)) return;
-    pending = { id, by: String(x.by || "") };
+    pending = { id, by: String(x.by || ""), startAt: Date.now() + Math.random() * SPREAD };
     countdown = null;
     snoozes = 0;
     snoozeUntil = 0;

@@ -275,7 +275,10 @@ if (meRefresh) meRefresh.addEventListener("click", async () => {
   }
   meRefresh.disabled = true;
   showToast("Getting the latest version…");
-  await freshReload();
+  if (!(await freshReload())) {
+    showToast("The portal's website is busy right now. Nothing is lost. Try again in a few minutes.");
+    meRefresh.disabled = false;
+  }
 });
 els.profileCancel.addEventListener("click", () => els.profileDialog.close());
 
