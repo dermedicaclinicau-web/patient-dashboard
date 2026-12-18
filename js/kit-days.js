@@ -48,6 +48,7 @@ function lastShelfCount(counts, pid) {
       system: ls.reduce((a, l) => a + (Number(l.system) || 0), 0),
       dateKey: String(c.dateKey || ""), at: c.at, by: String(c.by || ""),
       batchOff: ls.some((l) => (Number(l.counted) || 0) !== (Number(l.system) || 0)),
+      open: ls.some((l) => l.status === "open" || l.status === "investigating"),   // still waiting to be sorted out
     };
   }
   return null;
@@ -546,10 +547,12 @@ export async function findMissedRestocks({ products, counts, people }) {
     const list = (counts || []).filter((c) => c.kind === "opening" && !c.superseded && c.at && shelf(c).length);   // newest first
     if (!list.length) return;
     const c0 = list[0];
-    const tot = (k) => shelf(c0).reduce((a, l) => a + (Number(l[k]) || 0), 0);
-    const short = tot("system") - tot("counted");
+    // Only differences still waiting: once one is accepted, explained, fixed or investigated, it's been dealt with
+    const waiting = (l) => l.status === "open" || l.status === "investigating";
+    const short = shelf(c0).filter(waiting).reduce((a, l) => a + (Number(l.system) || 0) - (Number(l.counted) || 0), 0);
     if (!(short > 0)) return;
-    const prev = list.slice(1).find((c) => shelf(c).every((l) => (Number(l.counted) || 0) === (Number(l.system) || 0)));
+    // Look back to the last count with nothing left to sort out
+    const prev = list.slice(1).find((c) => shelf(c).every((l) => !waiting(l)));
     let since = prev ? prev.at : keyDate(addDays(today, -30));
     if (since < floor) since = floor;
     want.push({ p, short, c0, since, matched: !!prev, until: keyDate(addDays(c0.dateKey, 1)) });
@@ -579,7 +582,7 @@ export function missedLeadsHtml(m) {
   injectCss();   // also used on the Kits tab, where Kit days hasn't been opened yet
   const unit = m.p.stockUnit;
   const canFix = can("inventory.manage");
-  const since = m.matched ? `since the last count that matched (${shortDay(dayKey(m.since))})` : `in the last ${m.since <= keyDate(addDays(dayKey(), -45)) ? 45 : 30} days`;
+  const since = m.matched ? `since the last count with nothing left to sort out (${shortDay(dayKey(m.since))})` : `in the last ${m.since <= keyDate(addDays(dayKey(), -45)) ? 45 : 30} days`;
   const rows = m.leads.map((l, i) => `<li><span><b>${esc(l.name)}</b> · ${esc(rowDay(l.day))} ${l.which === "end" ? "End" : "Start"} of Day count${
     timeOf(l.count.at) ? ` (${esc(timeOf(l.count.at))})` : ""}: ${esc(plural(l.vials, unit))} not recorded</span>
     ${canFix ? `<button type="button" class="lh-btn kdx-fix" data-lead="${esc(`${m.p.id}|${i}`)}">Record it</button>` : ""}</li>`).join("");
@@ -804,20 +807,21 @@ export function openKitBoard({ staff, date = "" } = {}) {
     const qty = (n) => `<b>${esc(plural(n, p.stockUnit))}</b>${per ? `<small>${fmt(n * per)} ${esc(u)}</small>` : ""}`;
     const c = lastShelfCount(st.counts, p.id);
     const off = !!c && (c.counted !== c.system || c.batchOff);
+    const todo = off && c.open;   // a difference still waiting to be sorted out
     const when = c ? [c.dateKey === today ? "today" : rowDay(c.dateKey), timeOf(c.at) && `at ${timeOf(c.at)}`,
       c.by && `by ${c.by}`].filter(Boolean).join(" ") : "";
     const counted = st.counts === null ? "<b>—</b><small>Couldn't load the counts. Press Refresh.</small>"
       : !c ? "<b>—</b><small>No opening count in the last 60 days</small>"
       : `${qty(c.counted)}<small>Counted ${esc(when)}</small>
-        <small class="kdx-sc-flag">${!off ? "✓ Matched digital" : c.counted === c.system
-          ? "Total matched, but the batches didn't" : `Digital said ${esc(String(c.system))} then`}</small>`;
+        <small class="kdx-sc-flag">${!off ? "✓ Matched digital" : `${c.counted === c.system
+          ? "Total matched, but the batches didn't" : `Digital said ${esc(String(c.system))} then`}${todo ? "" : " · sorted since"}`}</small>`;
     const card = (label, inner, tone = "") => `<div class="kdx-sc${tone ? ` is-${tone}` : ""}"><span>${esc(label)}</span>${inner}</div>`;
     return `<div class="kdx-stock${st.changed.has(`stock|${p.id}`) ? " is-changed" : ""}">
       <div class="kdx-stock-top"><span class="kdx-stock-h">Stock now</span>
         <button type="button" class="lh-btn is-quiet kdx-fix" data-trace="${esc(`${p.id}|${st.key}`)}"
           title="Every place it's kept: what's really missing, and what only moved without being recorded">Trace</button></div>
       <div class="kdx-stock-g">
-        ${card("Shelf · counted", counted, c ? (off ? "warn" : "ok") : "")}
+        ${card("Shelf · counted", counted, c ? (todo ? "warn" : "ok") : "")}
         ${card("Shelf · digital", `${qty(p.stock.shelf)}<small>In the portal now</small>`)}
         ${card("JT storage", `${qty(p.stock.jt)}<small>In the portal now</small>`)}
       </div>${missedLeadsHtml(st.leads && st.leads.get(p.id))}</div>`;

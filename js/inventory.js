@@ -808,8 +808,10 @@ export async function mountInventory(container, { param = "", staff = null } = {
       const c = st.lastCounts.get(`${p.id}|shelf`);
       const off = !!c && (c.counted !== c.system || c.statuses.some((s) => s !== "ok"));
       const inv = c ? c.invIds.map((iid) => st.invs.find((v) => v.id === iid)).find(Boolean) : null;
+      // A difference already accepted, explained or fixed: still shown, but not as something to do
+      const todo = off && (c.statuses.includes("open") || !!inv);
       const flag = !c ? "" : !off ? "✓ Matched digital"
-        : c.counted === c.system ? "Total matched, but the batches didn't" : `Digital said ${c.system} then`;
+        : `${c.counted === c.system ? "Total matched, but the batches didn't" : `Digital said ${c.system} then`}${todo ? "" : " · sorted since"}`;
       const counted = !c
         ? `<b>—</b><small>${(p.countFreq || "never") !== "never" && p.countWhere !== "jt" ? "No opening count yet" : "Not in the opening count"}</small>`
         : `${vials(c.counted)}<small>Counted ${esc(countDay(c.dateKey))}${tm(c.at) ? ` at ${esc(tm(c.at))}` : ""}${c.by ? ` by ${esc(c.by)}` : ""}</small>
@@ -832,7 +834,7 @@ export async function mountInventory(container, { param = "", staff = null } = {
             title="Every place it's kept: what's really missing, and what only moved without being recorded">Trace</button>
             <button type="button" class="lh-btn is-quiet" data-product="${esc(p.id)}">Details</button></span></div>
         <div class="kst-grid">
-          ${card("Shelf · counted", counted, c ? (off ? "warn" : "ok") : "")}
+          ${card("Shelf · counted", counted, c ? (todo ? "warn" : "ok") : "")}
           ${card("Shelf · digital", `${vials(p.stock.shelf)}<small>In the portal now</small>`, lowAt(p, "shelf") ? "warn" : "")}
           ${card("JT storage", `${vials(p.stock.jt)}<small>In the portal now</small>`, lowAt(p, "jt") ? "warn" : "")}
           ${card("In kits", inKits)}
