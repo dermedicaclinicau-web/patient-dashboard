@@ -2872,6 +2872,31 @@ async function countKitLine(l, ownOnly) {
   };
 }
 
+// How far a kit count can be off and still be fine (Products → Edit → How it's used). d: counted − expected
+export function withinKitRange(p, d) {
+  const n = Number(d) || 0;
+  if (Math.abs(n) < 0.05) return true;
+  const short = Math.max(0, Number(p && p.kitOkShort) || 0);
+  const over = Math.max(0, Number(p && p.kitOkOver) || 0);
+  return n < 0 ? -n <= short + 0.001 : n <= over + 0.001;
+}
+// A person's kit product off by no more than its accepted range: its lines are marked "near", not "open".
+// Batches that cancel each other out (total 0) stay open: that's a batch mix-up to look at.
+function markKitNear(lines, products) {
+  const groups = new Map();
+  lines.forEach((l) => {
+    if (l.loc !== "kit" || l.status !== "open") return;
+    const k = `${l.staffUid}|${l.productId}`;
+    groups.set(k, [...(groups.get(k) || []), l]);
+  });
+  groups.forEach((list) => {
+    const p = products.get(list[0].productId);
+    const total = round1(list.reduce((a, l) => a + (Number(l.variance) || 0), 0));
+    if (!p || Math.abs(total) < 0.05 || !withinKitRange(p, total)) return;
+    list.forEach((l) => { l.status = "near"; l.note = `Within the accepted range (${total > 0 ? "+" : ""}${total} ${l.unit})`; });
+  });
+}
+
 // Saves a count. The system's numbers are read fresh at the moment of saving (never shown beforehand).
 // Nothing changes stock. Differences either open an investigation (per the product's setting)
 // or are saved as "open" for Reporting → Count differences.
@@ -2887,6 +2912,8 @@ export async function saveCount({ kind, lines, note = "" }, staff) {
     const line = await countKitLine(l, isKitCheck);
     if (line) out.push(line);
   }
+  // A person's kit product that's off by no more than its accepted range doesn't need reviewing
+  if (out.length) markKitNear(out, new Map((await listProducts().catch(() => [])).map((p) => [p.id, p])));
   const shelfLines = isKitCheck ? [] : lines.filter((x) => !x.kit);
   if (shelfLines.length) {
     const [list, lots] = await Promise.all([listProducts(), listAllLots()]);
@@ -2973,13 +3000,19 @@ export async function saveCount({ kind, lines, note = "" }, staff) {
   await batch.commit();
   if (openCount) queueNotify("count.difference", { countId: cRef.id });
   if (opened.length) pingNotify();
+  // Within the accepted range: the kit record is set to what was counted, so small losses don't add up day after day
+  for (let i = 0; i < out.length; i++) {
+    if (out[i].status !== "near") continue;
+    await resolveCountLine(cRef.id, i, { action: "accept", note: out[i].note }, staff)
+      .catch((err) => console.warn("Kit difference within range not applied:", err));
+  }
   return { id: cRef.id, lines: out, openCount, investigations: opened.length };
 }
 
 /* ===================== Reporting: count differences ===================== */
 
 export const COUNT_STATUS = { open: "To review", ok: "Matched", accepted: "Accepted", explained: "Explained", investigating: "Investigating",
-  baseline: "Starting stock" };
+  baseline: "Starting stock", near: "Within range" };
 // Counts with a difference still to review, or every count from a date on (dateKey "YYYY-MM-DD")
 export async function listCounts({ from = "", openOnly = false } = {}) {
   const col = collection(db, "inv_counts");
@@ -3004,7 +3037,7 @@ export async function resolveCountLine(countId, index, { action, note = "" }, st
     const lines = (Array.isArray(cSnap.data().lines) ? cSnap.data().lines : []).map((l) => ({ ...l }));
     const l = lines[index];
     if (!l) throw new Error("This line no longer exists. Reload and try again.");
-    if (l.status !== "open") throw new Error("Someone has already reviewed this difference. Reload to see it.");
+    if (l.status !== "open" && l.status !== "near") throw new Error("Someone has already reviewed this difference. Reload to see it.");
     const diff = Number(l.variance) || 0;
 
     if (accept && diff) {
@@ -3027,7 +3060,7 @@ export async function resolveCountLine(countId, index, { action, note = "" }, st
           type: "kit-count", productId: l.productId, productName: l.productName, unit: l.unit,
           staffUid: l.staffUid || "", deltaUnits: diff,   // whose kit, and by how much (for Kit reconciliation)
           lines: dS ? [{ loc: "kit", batch: l.batch || "", expiry: l.expiry || "", delta: dS }] : [],
-          reason: "Count difference accepted", ref: countId,
+          reason: l.status === "near" ? "Within the accepted range" : "Count difference accepted", ref: countId,
           note: [`${l.staffName || "Injector"}'s kit`, `${diff > 0 ? "+" : ""}${diff} ${l.unit}`, text].filter(Boolean).join(" · "),
         });
       } else {
@@ -5046,7 +5079,9 @@ export async function saveKitDayStart({ notInjecting = false, items = [] }, staf
       const expected = round1(endCounted + moved);
       const gap = round1(s.counted - expected);
       overnight = { compared: true, fromDateKey: lastEnd.dateKey, endCounted, moved, expected, gap, investigationId: earlierInv(p.id) };
-      if (Math.abs(gap) >= 0.05 && !overnight.investigationId) {   // one investigation per product per day
+      // Off by no more than the accepted range (Products → Edit): noted, but no investigation
+      overnight.withinRange = Math.abs(gap) >= 0.05 && withinKitRange(p, gap);
+      if (Math.abs(gap) >= 0.05 && !overnight.withinRange && !overnight.investigationId) {   // one investigation per product per day
         const iRef = doc(collection(db, "inv_investigations"));
         overnight.investigationId = iRef.id;
         opened.push(iRef.id);
@@ -5075,7 +5110,7 @@ export async function saveKitDayStart({ notInjecting = false, items = [] }, staf
   if (opened.length) {
     batch.set(doc(collection(db, "notify_outbox")), outboxDoc("investigation.opened", { ids: opened, countId: count ? count.id : "" }, me));
   }
-  const differences = count ? count.lines.filter((l) => l.status !== "ok").length : 0;
+  const differences = count ? count.lines.filter((l) => l.status === "open").length : 0;
   batch.set(ref, {
     staffUid: me, staffName: by, dateKey: key,
     start: { at: startAt, notInjecting: false, blind: true, items: out, countId: count ? count.id : "",
@@ -5146,7 +5181,7 @@ export async function saveKitDayEnd({ items = [], answers = [] }, staff) {
     value: typeof a.value === "number" && Number.isFinite(a.value) ? a.value : clip(a.value, 2000),
     text: clip(a.text, 2000),
   }));
-  const differences = count ? count.lines.filter((l) => l.status !== "ok").length : 0;
+  const differences = count ? count.lines.filter((l) => l.status === "open").length : 0;
 
   await setDoc(ref, {
     staffUid: me, staffName: by, dateKey: key,
@@ -6310,7 +6345,9 @@ function kitEventsInto(out, staffUid, moveDocs, loans, useDocs, products) {
     } else if (m.type === "kit-count" && m.staffUid === staffUid) {
       units = Number(m.deltaUnits) || 0;
       adjust = true;
-      text = m.reason === "Kit set by admin" ? `Kit set by ${m.by || "an admin"}` : `Count difference accepted by ${m.by || "an admin"}`;
+      text = m.reason === "Kit set by admin" ? `Kit set by ${m.by || "an admin"}`
+        : m.reason === "Within the accepted range" ? "Kit record matched to the count (within the accepted range)"
+        : `Count difference accepted by ${m.by || "an admin"}`;
     } else if (m.type === "kit-correct" && otherRecord) {
       units = kd;
       text = `Usage corrected by ${m.by || "an admin"}`;
