@@ -50,7 +50,8 @@ async function recordingActive() {
   try {
     if (!navigator.locks || !navigator.locks.query) return false;
     const s = await navigator.locks.query();
-    return (s.held || []).some((l) => l.name === "dm-mic");
+    // Recording or paused (dm-mic), or a recording still uploading (recorder.js keeps dm-rec-… until it's on the server)
+    return (s.held || []).some((l) => l.name === "dm-mic" || String(l.name).startsWith("dm-rec-"));
   } catch { return false; }
 }
 
