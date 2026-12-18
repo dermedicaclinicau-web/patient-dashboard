@@ -18961,3 +18961,113 @@ dialog.lh-dialog.cmv-dlg { width: min(500px, calc(100vw - 2rem)); }
 .pr-sort:focus-visible { outline: 2px solid #0f766e; outline-offset: 2px; border-radius: 4px; }
 
 .pr-acts { display: flex; flex-wrap: wrap; gap: 6px; }
+
+/* ===================== Recall: phones, iPads and touch screens ===================== */
+
+/* "Text them" bar: sits under the top bar, not behind it */
+.page.rc .rc-bulkbar { top: calc(var(--topbar-h) + var(--recbar-h, 0px) + 8px); z-index: 8; }
+
+/* Keyboard users can see where they are */
+.page.rc :is(.rc-chip, .rc-active, .rc-qb, .rc-tile, .rc-via-b, .rc-call-ic, .rc-call, .rc-x, .rc-start, .rc-next-go):focus-visible {
+  outline: 2px solid #0f766e; outline-offset: 2px; }
+.page.rc .rc-bar .rc-tab:focus-visible { outline: 2px solid #0f766e; outline-offset: -3px; }
+
+/* iPads and phones: the card slides in under the recording bar too, and its header stays at the top */
+@media (max-width: 1279px) {
+  .page.rc .rc-panel:not([hidden]) { top: calc(var(--topbar-h) + var(--recbar-h, 0px));
+    padding-bottom: calc(18px + env(safe-area-inset-bottom)); }
+  .page.rc .rc-layout:has(> .rc-panel:not([hidden]))::before { inset: calc(var(--topbar-h) + var(--recbar-h, 0px)) 0 0 0; }
+  .page.rc .rc-panel .rc-ph { position: sticky; top: -18px; z-index: 3; margin: -18px -18px 0; padding: 18px 18px 12px;
+    background: #fff; border-bottom: 1px solid #eef2f6; }
+}
+
+/* Touch screens (iPad and phone): bigger things to tap, and no zooming in when typing */
+@media (pointer: coarse) {
+  .page.rc .rc-bar .rc-tab { min-height: 44px; }
+  .page.rc .rc-chip, .page.rc .rc-active { min-height: 36px; padding: 0 12px; display: inline-flex; align-items: center; }
+  .page.rc .rc-qb { min-height: 40px; padding: 0 14px; }
+  .page.rc .rc-tile { min-height: 56px; }
+  .page.rc .rc-call-ic { width: 44px; height: 44px; }
+  .page.rc .rc-x { width: 44px; height: 44px; }
+  .page.rc .rc-contact .lh-btn { height: 44px; }
+  .page.rc .rc-cb-picks > * { min-height: 40px; }
+  .page.rc :is(input:not([type="checkbox"]):not([type="radio"]):not([type="range"]), select, textarea) { font-size: 16px; }
+  .rc-ub-undo, .rc-ub-send { min-height: 44px; }
+  .rc-ub-x { width: 40px; height: 40px; }
+}
+
+/* Phones */
+@media (max-width: 640px) {
+  /* Top: title, then a big Start calling, then the other links */
+  .page.rc .rc-top { flex-wrap: wrap; gap: 8px; }
+  .page.rc .rc-top h2 { order: -2; flex: 1 1 100%; font-size: 1.3rem; }
+  .page.rc .rc-start { order: -1; flex: 1 1 100%; justify-content: center; min-height: 48px; font-size: 1rem; }
+  .page.rc .rc-top .lh-btn { flex: 1 1 auto; justify-content: center; min-height: 40px; }
+
+  /* Numbers: 2 × 2, a little tighter */
+  .page.rc .rc-stats2 { gap: 8px; margin-bottom: 12px; }
+  .page.rc .rc-stat2 { gap: 10px; padding: 10px 12px; }
+  .page.rc .rc-stat2 strong { font-size: 1.35rem; }
+  .page.rc .rc-stat2 small { font-size: .76rem; }
+
+  /* Tabs swipe sideways; search on its own line */
+  .page.rc .rc-bar { gap: 8px; }
+  .page.rc .rc-bar .rc-tabs { display: flex; width: 100%; overflow-x: auto; scrollbar-width: none; -webkit-overflow-scrolling: touch; }
+  .page.rc .rc-bar .rc-tabs::-webkit-scrollbar { display: none; }
+  .page.rc .rc-bar .rc-tab { flex: none; white-space: nowrap; }
+  .page.rc .rc-q { flex: 1 1 100%; min-width: 0; }
+  .page.rc .rc-who { flex: 1 1 auto; min-width: 0; }
+
+  /* Filters open as a sheet above the bottom menu */
+  .page.rc .rc-fpop { position: fixed; left: 12px; right: 12px; top: auto; z-index: 46; width: auto;
+    bottom: calc(5.5rem + env(safe-area-inset-bottom)); max-height: 70dvh; overflow-y: auto;
+    box-shadow: 0 -10px 40px rgba(15, 23, 42, .25); }
+
+  /* Treatment chips: one row you can swipe */
+  .page.rc .rc-chips { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; margin: 8px -12px 12px; padding: 0 12px 2px; }
+  .page.rc .rc-chips::-webkit-scrollbar { display: none; }
+  .page.rc .rc-chip, .page.rc .rc-active { flex: none; white-space: nowrap; }
+
+  /* Each patient: name and Call on the first line, tags underneath */
+  .page.rc .rc-item { flex-wrap: wrap; gap: 6px 10px; padding: 12px; }
+  .page.rc .rc-av { flex-basis: 32px; height: 32px; font-size: 12px; }
+  .page.rc .rc-main { flex: 1 1 calc(100% - 100px); }
+  .page.rc .rc-main strong { font-size: 15px; }
+  .page.rc .rc-item > :is(.rc-call-ic, .rc-call) { order: 2; }
+  .page.rc .rc-item > :is(.rc-tag, .rc-nomob, .rc-dnc, .rc-side, .rc-reach, .rc-tier) { order: 3; }
+  .page.rc .rc-quick { padding: 2px 12px 12px; }
+
+  /* The card: full screen, a little less padding */
+  .page.rc .rc-panel:not([hidden]) { padding: 16px 14px calc(18px + env(safe-area-inset-bottom)); }
+  .page.rc .rc-panel .rc-ph { top: -16px; margin: -16px -14px 0; padding: 16px 14px 12px; }
+  .page.rc .rc-ctx { gap: 8px 12px; padding: 10px 12px; }
+  .page.rc .rc-next { flex-wrap: wrap; }
+  .page.rc .rc-next-go { margin-left: 44px; }
+  .page.rc .rc-work-foot { flex-wrap: wrap; }
+  .page.rc .rc-work-foot .lh-btn { flex: 1 1 auto; }
+
+  /* Saved / Undo bar: above the bottom menu (at the very bottom while a card is open, as the card covers the menu) */
+  .rc-ub { bottom: calc(5.25rem + env(safe-area-inset-bottom)); }
+  body:has(.page.rc .rc-panel:not([hidden])) .rc-ub { bottom: calc(10px + env(safe-area-inset-bottom)); }
+  .rc-ub-line { flex-wrap: wrap; }
+  .rc-ub-note { margin-left: 0; }
+
+  /* "Text them" bar: buttons share the width */
+  .page.rc .rc-bulkbar { padding: 10px 12px; }
+  .page.rc .rc-bulkbar > .lh-btn, .page.rc .rc-bulkbar > button { flex: 1 1 auto; }
+
+  /* Calling session */
+  .rc-ss-who, .rc-ss-work { padding: 14px; }
+  .rc-ss-head h3 { font-size: 1.2rem; }
+  .rc-av-xl { width: 48px; height: 48px; font-size: 1rem; }
+  .rc-ss-num { margin: 12px 0 8px; font-size: 1.35rem; }
+  .rc-ss-top .lh-btn { flex: 1 1 auto; justify-content: center; }
+
+  /* Opted out and bulk text windows: slide up from the bottom */
+  .rc-oo, .rc-bulk { width: 100vw; max-width: 100vw; max-height: 92dvh; margin: auto 0 0; border-radius: 18px 18px 0 0;
+    padding-bottom: calc(18px + env(safe-area-inset-bottom)); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .rc-ub, .rc-oncall-dot { animation: none; }
+}
