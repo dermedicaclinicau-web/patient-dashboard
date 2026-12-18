@@ -19071,3 +19071,31 @@ dialog.lh-dialog.cmv-dlg { width: min(500px, calc(100vw - 2rem)); }
 @media (prefers-reduced-motion: reduce) {
   .rc-ub, .rc-oncall-dot { animation: none; }
 }
+
+/* My dashboard → Tasks → Done */
+.md-ttabs { max-width: 100%; overflow-x: auto; scrollbar-width: none; }
+.md-ttabs::-webkit-scrollbar { display: none; }
+.md-ttab { flex: none; white-space: nowrap; }
+.md-dsum { display: flex; flex-wrap: wrap; align-items: flex-end; justify-content: space-between; gap: 12px 20px; margin: 0 0 12px;
+  padding: 12px 14px; border: 1px solid #dcfce7; border-radius: 14px; background: linear-gradient(135deg, #f0fdf4 0%, #fff 70%); }
+.md-dstats { display: flex; gap: 22px; }
+.md-dstats div { display: flex; flex-direction: column; }
+.md-dstats strong { font-size: 1.6rem; line-height: 1.1; color: #15803d; font-variant-numeric: tabular-nums; }
+.md-dstats span { font-size: .76rem; color: var(--muted); }
+.md-dbars { display: flex; align-items: flex-end; gap: 6px; }
+.md-dbar { display: flex; flex-direction: column; align-items: center; justify-content: flex-end; gap: 3px; width: 24px; height: 70px; }
+.md-dbar b { min-height: 13px; font-size: 10.5px; line-height: 13px; color: #15803d; }
+.md-dbar i { display: block; width: 100%; border-radius: 5px 5px 2px 2px; background: #bbf7d0; }
+.md-dbar.is-today i { background: #16a34a; }
+.md-dbar small { font-size: 10.5px; color: var(--muted); }
+.md-dbar.is-today small { font-weight: 700; color: #15803d; }
+.md-dsearch { width: 100%; box-sizing: border-box; margin: 0 0 10px; }
+.md-done-list .md-trow.is-done { background: #fbfefc; }
+.md-done-list .md-trow.is-done .md-ttitle { color: var(--text); text-decoration: none; }
+.md-donetoday { margin-top: 4px; opacity: .85; }
+.md-tlink { display: inline-flex; margin: 6px 0 0; padding: 4px 0; border: 0; background: none; color: var(--primary);
+  font: inherit; font-size: .85rem; font-weight: 600; cursor: pointer; }
+.md-tlink:hover { text-decoration: underline; }
+.md-tlink:focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; border-radius: 4px; }
+.md-tmore { display: block; width: 100%; margin-top: 6px; }
+@media (max-width: 480px) { .md-dbars { width: 100%; justify-content: space-between; } }

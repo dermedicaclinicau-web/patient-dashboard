@@ -133,6 +133,21 @@ async function myCreatedTasks(uid) {
   const snap = await getDocs(query(collection(db, "staff-task-list"), where("createdByUid", "==", uid)));
   return snap.docs.map((d) => ({ id: d.id, ...d.data() }));
 }
+// Tasks that were for me or that I finished, done in the last 90 days, newest first
+async function myDoneTasks(ids, name) {
+  const col = collection(db, "staff-task-list");
+  const idList = [...new Set((ids || []).filter(Boolean).map(String))].slice(0, 10);
+  const jobs = [];
+  if (idList.length) jobs.push(getDocs(query(col, where("assignedToId", "in", idList))));
+  if (name) jobs.push(getDocs(query(col, where("completedBy", "==", name))));
+  const res = await Promise.allSettled(jobs);
+  if (jobs.length && res.every((r) => r.status === "rejected")) throw res[0].reason;
+  const seen = new Map();
+  res.forEach((r) => { if (r.status === "fulfilled") r.value.docs.forEach((d) => seen.set(d.id, { id: d.id, ...d.data() })); });
+  const ms = (t) => toMs(t.completedAt || t.updatedAt);
+  const since = Date.now() - 90 * DAY;
+  return [...seen.values()].filter((t) => !isTaskOpen(t) && ms(t) >= since).sort((a, b) => ms(b) - ms(a));
+}
 
 // Recall call-backs due today (or missed on an earlier day) for me. Uses the same query as Recall's "My calls" count.
 async function myCallBacks(uid) {
@@ -370,9 +385,21 @@ export async function mountMyDashboard(container, { staff } = {}) {
     if (changed && root.isConnected) { showShell(); load(); }
   });
   let drawTasks = () => {};
+  let drawDoneList = () => {};
   let loadedAt = 0;
   let taskMap = new Map();
-  let taskState = { tasks: [], myCreated: [] };
+  let taskState = { tasks: [], myCreated: [], myDone: [], doneErr: false };
+  // Done tab: how many to show, and what's typed in its search
+  const DONE_STEP = 15;
+  let doneShown = DONE_STEP;
+  let doneQ = "";
+  // For me: by any of my staff IDs, or my name. doneByMe: I'm the one who ticked it.
+  const nmMe = (s) => String(s || "").toLowerCase().replace(/\s+/g, " ").trim();
+  const myIdList = () => [...new Set([myUid(), staff && staff.id, staff && staff.staffId, staff && staff.uid].filter(Boolean).map(String))];
+  const isMineTask = (t) => (!!t.assignedToId && myIdList().includes(String(t.assignedToId)))
+    || (!!t.assignedToName && nmMe(t.assignedToName) === nmMe(staff && staff.name));
+  const doneByMe = (t) => !!t.completedBy && nmMe(t.completedBy) === nmMe(staff && staff.name);
+  const doneMs = (t) => toMs(t.completedAt || t.updatedAt);
 
   // "Updated 2 min ago", kept current while the page is open
   const updatedEl = root.querySelector('[data-role="updated"]');
@@ -391,7 +418,7 @@ export async function mountMyDashboard(container, { staff } = {}) {
     const todayKey = dayKey();
     const reviewsP = safe(myUnseenReviews(me0), []);
     const toReviewP = isAdmin() && show("days") ? safe(daysToReview(), null) : Promise.resolve(null);
-    const [products, lots, kits, loans, rels, myReqs, usage, records, shorts, pos, allReqs, countsToday, appts, tasks, openCounts, allShorts, notes, formsT, invs, unrec, countCfg, myDay, myCreated, callBacks, refunds, sodOff] = await Promise.all([
+    const [products, lots, kits, loans, rels, myReqs, usage, records, shorts, pos, allReqs, countsToday, appts, tasks, openCounts, allShorts, notes, formsT, invs, unrec, countCfg, myDay, myCreated, callBacks, refunds, sodOff, myDone] = await Promise.all([
       safe(listProducts(), []),
       safe(listAllLots(), []),
       safe(listKits(), []),
@@ -420,6 +447,7 @@ export async function mountMyDashboard(container, { staff } = {}) {
       show("attention") && (can("recall.work") || can("recall.manage")) ? safe(myCallBacks(me0), []) : [],
       safe(openRefunds(), []),
       safe(isStartOfDayOff(), false),
+      show("tasks") ? safe(myDoneTasks(myIdList(), staff && staff.name), null) : [],
     ]);
     if (!root.isConnected) return;
     const [reviewNotes, dayReview] = await Promise.all([reviewsP, toReviewP]);
@@ -776,7 +804,7 @@ export async function mountMyDashboard(container, { staff } = {}) {
     /* ---------- Tasks: mine, ones I assigned, everyone ---------- */
     const in7 = dayKey(new Date(Date.now() + 7 * DAY));
     const sortDue = (a, b) => String(a.dueDate || "9999").localeCompare(String(b.dueDate || "9999"));
-    taskState = { tasks, myCreated };
+    taskState = { tasks, myCreated, myDone: myDone || [], doneErr: myDone === null };
     const taskLists = () => {
       const ts = taskState.tasks;
       return {
@@ -787,7 +815,7 @@ export async function mountMyDashboard(container, { staff } = {}) {
           .sort((a, b) => toMs(b.completedAt) - toMs(a.completedAt)),
       };
     };
-    taskMap = new Map([...tasks, ...myCreated].map((t) => [t.id, t]));
+    taskMap = new Map([...(myDone || []), ...tasks, ...myCreated].map((t) => [t.id, t]));
     const { mineList } = taskLists();   // for the tiles at the top
 
     const initials = (n) => String(n || "?").trim().split(/\s+/).map((w) => w[0]).slice(0, 2).join("").toUpperCase() || "?";
@@ -799,8 +827,10 @@ export async function mountMyDashboard(container, { staff } = {}) {
       const comments = Array.isArray(t.notes) ? t.notes.length : 0;
       const last = comments ? t.notes[comments - 1] : null;
       const doneAt = toMs(t.completedAt);
+      const doneWhen = !doneAt ? "" : dayKey(new Date(doneAt)) === todayKey
+        ? new Date(doneAt).toLocaleTimeString("en-AU", { hour: "numeric", minute: "2-digit" }) : shortDay(new Date(doneAt));
       const dueText = done
-        ? `Done by ${t.completedBy || "someone"}${doneAt ? ` · ${shortDay(new Date(doneAt))}` : ""}`
+        ? `Done by ${doneByMe(t) ? "you" : t.completedBy || "someone"}${doneWhen ? ` · ${doneWhen}` : ""}`
         : `${overdue ? "Overdue · " : t.dueDate === todayKey ? "Today · " : ""}${niceKey(t.dueDate) || "No due date"}`;
       const personHtml = who === "to"
         ? `<span class="md-twho" title="Who it's for">${t.assignedToName ? `${avatarHtml(t.assignedToName)}${esc(t.assignedToName)}` : "For anyone"}</span>`
@@ -830,11 +860,69 @@ export async function mountMyDashboard(container, { staff } = {}) {
       <ul class="md-tlist">${list.slice(0, 10).map((t) => taskRow(t, who, done)).join("")}</ul>
       ${list.length > 10 ? `<small class="muted">and ${list.length - 10} more</small>` : ""}` : "");
 
+    // Done: what I've finished (or was for me), grouped by when, with a 7-day chart and a search
+    const DONE_BUCKETS = ["Today", "Yesterday", "Earlier in the last 7 days", "Earlier in the last 30 days", "Up to 90 days ago"];
+    const yKey = (() => { const d = new Date(today); d.setDate(d.getDate() - 1); return dayKey(d); })();
+    const bucketOf = (t) => {
+      const ms = doneMs(t);
+      const k = dayKey(new Date(ms));
+      return k === todayKey ? 0 : k === yKey ? 1 : now - ms < 7 * DAY ? 2 : now - ms < 30 * DAY ? 3 : 4;
+    };
+    const doneSummaryHtml = () => {
+      const list = taskState.myDone;
+      const days = [...Array(7)].map((_, i) => { const d = new Date(today); d.setDate(d.getDate() - (6 - i)); return d; });
+      const counts = days.map((d) => { const k = dayKey(d); return list.filter((t) => dayKey(new Date(doneMs(t))) === k).length; });
+      const max = Math.max(1, ...counts);
+      const week = counts.reduce((a, b) => a + b, 0);
+      const month = list.filter((t) => now - doneMs(t) < 30 * DAY).length;
+      return `<div class="md-dsum">
+        <div class="md-dstats">
+          <div><strong>${counts[6]}</strong><span>Today</span></div>
+          <div><strong>${week}</strong><span>Last 7 days</span></div>
+          <div><strong>${month}</strong><span>Last 30 days</span></div>
+        </div>
+        <div class="md-dbars" role="img" aria-label="${esc(`Tasks done each day: ${days.map((d, i) => `${shortDay(d)} ${counts[i]}`).join(", ")}`)}">
+          ${days.map((d, i) => `<span class="md-dbar${i === 6 ? " is-today" : ""}" title="${esc(shortDay(d))}: ${counts[i]} done">
+            <b>${counts[i] || ""}</b><i style="height:${counts[i] ? Math.max(6, Math.round((counts[i] / max) * 40)) : 3}px"></i>
+            <small>${esc(d.toLocaleDateString("en-AU", { weekday: "narrow" }))}</small></span>`).join("")}
+        </div></div>`;
+    };
+    const doneListHtml = () => {
+      if (taskState.doneErr) return '<p class="tb-none tb-bad">Couldn\'t load your finished tasks. Press Refresh to try again.</p>';
+      const all = taskState.myDone;
+      if (!all.length) return '<p class="tb-none">Nothing finished in the last 90 days yet. Tasks you mark as done show here.</p>';
+      const q = doneQ.trim().toLowerCase();
+      const list = q ? all.filter((t) => [t.taskText, t.patientName, t.createdBy, t.taskName, t.completedBy]
+        .join(" ").toLowerCase().includes(q)) : all;
+      if (!list.length) return '<p class="tb-none">Nothing matches that search.</p>';
+      const shownList = list.slice(0, doneShown);
+      const left = list.length - shownList.length;
+      return DONE_BUCKETS.map((label, i) => {
+        const inB = shownList.filter((t) => bucketOf(t) === i);
+        if (!inB.length) return "";
+        const total = list.filter((t) => bucketOf(t) === i).length;
+        return `<p class="md-grp">${esc(label)} <em>${total}</em></p>
+          <ul class="md-tlist">${inB.map((t) => taskRow(t, "from", true)).join("")}</ul>`;
+      }).join("") + (left ? `<button type="button" class="lh-btn is-quiet md-tmore" data-done-more>Show ${Math.min(DONE_STEP, left)} more</button>` : "");
+    };
+    drawDoneList = () => {
+      const el = body.querySelector('[data-role="done-list"]');
+      if (el) el.innerHTML = doneListHtml();
+    };
+
     const tasksInner = () => {
       const { mineList, createdList, dueNowList, doneRecent } = taskLists();
+      const doneWeek = taskState.myDone.filter((t) => now - doneMs(t) < 7 * DAY).length;
       const tab = readTaskTab();
-      const tabs = `<div class="md-ttabs">${[["mine", `Mine (${mineList.length})`], ["created", `I assigned (${createdList.length})`], ["all", "Everyone"]]
+      const tabs = `<div class="md-ttabs">${[["mine", `Mine (${mineList.length})`], ["done", `Done${doneWeek ? ` (${doneWeek})` : ""}`],
+        ["created", `I assigned (${createdList.length})`], ["all", "Everyone"]]
         .map(([k, l]) => `<button type="button" class="md-ttab${tab === k ? " is-on" : ""}" data-ttab="${k}">${esc(l)}</button>`).join("")}</div>`;
+      if (tab === "done") {
+        return tabs + (taskState.myDone.length ? doneSummaryHtml() : "")
+          + (taskState.myDone.length > 5 ? `<input type="search" class="fe-input md-dsearch" data-done-q value="${esc(doneQ)}"
+              placeholder="Search what you've done: a task, a patient, who assigned it" aria-label="Search your finished tasks" />` : "")
+          + `<div class="md-done-list" data-role="done-list">${doneListHtml()}</div>`;
+      }
       if (tab === "created") {
         return tabs + (createdList.length || doneRecent.length
           ? group("Waiting on others", createdList, "to") + group("Done in the last 7 days", doneRecent, "to", true)
@@ -847,16 +935,21 @@ export async function mountMyDashboard(container, { staff } = {}) {
       const td = mineList.filter((t) => t.dueDate === todayKey);
       const soon = mineList.filter((t) => !t.dueDate || (t.dueDate > todayKey && t.dueDate <= in7));
       const later = mineList.filter((t) => t.dueDate && t.dueDate > in7);
+      const doneToday = taskState.myDone.filter((t) => bucketOf(t) === 0);
       return tabs + (mineList.length
         ? group("Overdue", od, "from") + group("Today", td, "from") + group("Next 7 days", soon, "from")
           + group("Later", later, "from")
           + (!od.length && !td.length && !soon.length && !later.length ? '<p class="tb-none">Nothing due this week. 👍</p>' : "")
-        : '<p class="tb-none">Nothing assigned to you. 👍</p>');
+        : '<p class="tb-none">Nothing assigned to you. 👍</p>')
+        + (doneToday.length ? `<div class="md-donetoday">${group("Done today", doneToday, "from", true)}</div>` : "")
+        + (taskState.myDone.length ? `<button type="button" class="md-tlink" data-ttab="done">See everything you've done${
+          doneWeek ? ` (${doneWeek} this week)` : ""} →</button>` : "");
     };
     drawTasks = () => {
       const el = body.querySelector('[data-role="tasks-card"]');
       if (el) el.innerHTML = tasksInner();
     };
+    
     const tasksHtml = card("Tasks", `<div data-role="tasks-card">${tasksInner()}</div>`, "md-tasks-card");
 
     /* ---------- My refunds: steps waiting on me ---------- */
@@ -885,8 +978,10 @@ export async function mountMyDashboard(container, { staff } = {}) {
     if (show("tasks")) {
       const od = mineList.filter((t) => t.dueDate && t.dueDate < todayKey).length;
       const due = mineList.filter((t) => t.dueDate && t.dueDate <= todayKey).length;
+      const doneTodayN = taskState.myDone.filter((t) => dayKey(new Date(doneMs(t))) === todayKey).length;
       kpis.push({ label: "My tasks due", icon: ICON.ok, value: due, tone: od ? "bad" : due ? "warn" : "ok",
-        sub: od ? `${od} overdue` : due ? "Due today" : "All clear", attr: 'data-ttab="mine" data-goto="tasks"' });
+        sub: od ? `${od} overdue` : due ? "Due today" : doneTodayN ? `All clear · ${doneTodayN} done today ✓` : "All clear",
+        attr: 'data-ttab="mine" data-goto="tasks"' });
     }
     if (countLeft !== null) {
       kpis.push({ label: "Opening count", icon: ICON.count, value: countLeft || "Done", unit: countLeft ? "left" : "",
@@ -985,6 +1080,8 @@ export async function mountMyDashboard(container, { staff } = {}) {
       if (show("tasks")) {
         const due = mineList.filter((t) => t.dueDate && t.dueDate <= todayKey).length;
         if (due) bits.push(`${due} task${due === 1 ? "" : "s"} due`);
+        const dn = taskState.myDone.filter((t) => dayKey(new Date(doneMs(t))) === todayKey).length;
+        if (dn) bits.push(`${dn} done today`);
       }
       bits.push(att.length ? `${att.length} thing${att.length === 1 ? " needs" : "s need"} you` : "nothing needs you right now");
       const line = bits.join(" · ");
@@ -1089,6 +1186,9 @@ export async function mountMyDashboard(container, { staff } = {}) {
     if (isTaskOpen(nt)) put(taskState.tasks);
     else taskState.tasks = taskState.tasks.filter((x) => x.id !== nt.id);
     if (nt.createdByUid === myUid()) put(taskState.myCreated);
+    // Done: in as soon as it's ticked (for me, or by me); out again if it's reopened
+    taskState.myDone = taskState.myDone.filter((x) => x.id !== nt.id);
+    if (!isTaskOpen(nt) && (isMineTask(nt) || doneByMe(nt))) taskState.myDone.unshift(nt);
     taskMap.set(nt.id, nt);
     drawTasks();
   }
@@ -1157,6 +1257,7 @@ export async function mountMyDashboard(container, { staff } = {}) {
     }
     const nb = e.target.closest("[data-notes]");
     if (nb) { showSoapPanel(nb.dataset.notes, { mode: "open" }); return; }
+    if (e.target.closest("[data-done-more]")) { doneShown += DONE_STEP; drawDoneList(); return; }
     const tt = e.target.closest("[data-ttab]");
     if (tt) {
       saveTaskTab(tt.dataset.ttab);
@@ -1194,6 +1295,13 @@ export async function mountMyDashboard(container, { staff } = {}) {
       e.preventDefault();
       openTask(e.target.dataset.taskOpen);
     }
+  });
+  // Done tab: searching redraws only the list, so the search box keeps its place
+  root.addEventListener("input", (e) => {
+    if (!e.target.matches("[data-done-q]")) return;
+    doneQ = e.target.value;
+    doneShown = DONE_STEP;
+    drawDoneList();
   });
 
   /* ---------- Customise: which cards, and in what order ---------- */
