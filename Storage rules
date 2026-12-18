@@ -122,7 +122,7 @@ service firebase.storage {
     match /soc_med_files/{allPaths=**} {
       allow get: if true;
       allow list: if false;
-      allow create: if request.resource.size < 20 * 1024 * 1024
+      allow create: if isStaff() && request.resource.size < 20 * 1024 * 1024
                     && (request.resource.contentType.matches('image/.*')
                      || request.resource.contentType.matches('video/.*')
                      || request.resource.contentType.matches('audio/.*'));

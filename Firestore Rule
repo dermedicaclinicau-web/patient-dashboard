@@ -378,6 +378,11 @@ service cloud.firestore {
             && get(/databases/$(database)/documents/scans/$(request.resource.data.ref)).data.kind == 'docket'
             && !(get(/databases/$(database)/documents/scans/$(request.resource.data.ref)).data.status in ['received', 'transferred', 'deleted']))
           || (invKit() && request.resource.data.type in ['kit-take', 'kit-open', 'kit-return', 'kit-discard', 'kit-use', 'kit-borrow'])
+          // A kit count within the product's accepted range: the injector's own kit record is matched to their own count
+          || (invKit() && request.resource.data.type == 'kit-count'
+            && request.resource.data.reason == 'Within the accepted range'
+            && request.resource.data.staffUid == request.auth.uid
+            && get(/databases/$(database)/documents/inv_counts/$(request.resource.data.ref)).data.byUid == request.auth.uid)
           || (invJt() && request.resource.data.type == 'release')
           || (invUse() && request.resource.data.type in ['use', 'sale', 'shared-open', 'vial-open', 'room-use'])
           || (invSell() && request.resource.data.type == 'sale')

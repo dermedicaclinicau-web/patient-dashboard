@@ -2912,8 +2912,10 @@ export async function saveCount({ kind, lines, note = "" }, staff) {
     const line = await countKitLine(l, isKitCheck);
     if (line) out.push(line);
   }
-  // A person's kit product that's off by no more than its accepted range doesn't need reviewing
-  if (out.length) markKitNear(out, new Map((await listProducts().catch(() => [])).map((p) => [p.id, p])));
+  // A person's kit product that's off by no more than its accepted range doesn't need reviewing.
+  // Only the counter's own kit: anyone else's difference still goes to Count differences for an admin.
+  const mine = out.filter((l) => l.staffUid === me);
+  if (mine.length) markKitNear(mine, new Map((await listProducts().catch(() => [])).map((p) => [p.id, p])));
   const shelfLines = isKitCheck ? [] : lines.filter((x) => !x.kit);
   if (shelfLines.length) {
     const [list, lots] = await Promise.all([listProducts(), listAllLots()]);
