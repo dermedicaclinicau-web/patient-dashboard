@@ -6,6 +6,7 @@ import { can } from "./perms.js";
 import { escapeHtml, showToast } from "./utils.js";
 import { openStartOfDayEdit } from "./start-of-day.js";
 import { kitCountHtml, wireKitCount, readKitCount, kitBatchOptions } from "./kit-count.js";
+import { askMissedVials } from "./missed-vial.js";
 import { isRecorderBusy } from "./recorder.js";
 import { myFinish, minToText, hhmmToMin } from "./shift.js";
 import { callApi } from "./appointments.js";
@@ -612,15 +613,30 @@ function renderForm(dlg, staff, cfg, day, kit, lead = "", seo = null) {
       if (t) answers.push({ id: "q_seo", label: "SEO tasks", type: "long", value: t, text: t });
     }
     const btns = form.querySelectorAll('button[type="submit"]');
+    const label = (b) => (b.value === "logout" ? "Save and log out" : "Save");
     btns.forEach((b) => { b.disabled = true; });
+    if (e.submitter) e.submitter.textContent = "Checking…";
+    // Counted about a whole vial more than the kit should have: ask before saving
+    let missed = [];
+    if (items.length) {
+      const m = await askMissedVials({ which: "end", items, products: kit.map((k) => k.p), staff });
+      if (m.recount) {
+        btns.forEach((b) => { b.disabled = false; b.textContent = label(b); });
+        const box = form.querySelector(`[data-pid="${CSS.escape(m.recount)}"]`);
+        const el = (box && box.querySelector('[data-f="units"], input')) || form.querySelector('[data-f="units"]');
+        showErr("Take your time. Count it again, then press Save.", el);
+        return;
+      }
+      missed = m.answers;
+    }
     if (e.submitter) e.submitter.textContent = "Saving…";
     try {
-      const r = await saveKitDayEnd({ items, answers }, staff);
+      const r = await saveKitDayEnd({ items, answers, missed }, staff);
       clearDraft();
       setLabel(true, new Date());
       window.dispatchEvent(new Event("kitday:changed"));
       if (seoR) await sendSeo(seoR);
-      done(dlg, r, andLogout, day);
+      done(dlg, r, andLogout, day, missed);
     } catch (ex) {
       console.error("End of day save failed:", ex);
       showErr(errText(ex, "Couldn't save. Check your connection and try again."));
@@ -646,10 +662,12 @@ function recapHtml(items, day) {
   }).join("")}</ul>`;
 }
 
-function done(dlg, r, andLogout, day) {
+function done(dlg, r, andLogout, day, missed = []) {
+  const told = missed.some((m) => m.answer === "yes");
   if (andLogout) {
     dlg.close();
-    showToast(r.differences ? "Day ended. A kit difference will be reviewed." : "Day ended. Have a lovely evening!");
+    showToast(told ? "Day ended. Thanks for telling us about the vial: an admin will record it."
+      : r.differences ? "Day ended. A kit difference will be reviewed." : "Day ended. Have a lovely evening!");
     if (onLogout) onLogout();
     return;
   }
@@ -657,6 +675,7 @@ function done(dlg, r, andLogout, day) {
     <div class="lh-dialog-head"><h3>All done 🌙</h3><p>Thanks for today. Have a lovely evening!</p></div>
     ${r.items.length ? `<section class="eod-sec"><h4>Your kit today</h4>${recapHtml(r.items, day)}
       ${r.differences ? `<p class="tb-info">${esc(plural(r.differences, "difference"))} will be reviewed by an admin.</p>` : ""}</section>` : ""}
+    ${told ? `<p class="tb-info">Thanks for telling us about the vial. An admin will record it, so there's nothing else for you to do.</p>` : ""}
     <div class="lh-actions">
       <button type="button" class="lh-btn" data-act="close">Close</button>
       ${onLogout ? '<button type="button" class="lh-btn is-primary" data-act="logout">Log out</button>' : ""}

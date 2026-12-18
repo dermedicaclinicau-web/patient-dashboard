@@ -37,6 +37,18 @@ const vialWord = (n, unit) => `${Math.abs(n)} ${unit}${Math.abs(n) === 1 ? "" : 
 const vialHint = (n, tol) => (!n ? "" : n > 0
   ? `Looks like ${vialWord(n, tol.unit)} (${fmt(n * tol.per)} ${tol.dose}) went into the kit without being recorded: a restock from the Shelf, or one from a colleague.`
   : `Looks like ${vialWord(n, tol.unit)} (${fmt(-n * tol.per)} ${tol.dose}) left the kit without being recorded: returned to the Shelf, discarded or given to a colleague.`);
+// What the injector said when their count came out about a whole vial more (End / Start of Day)
+const SAID_FROM = { shelf: "the Shelf", jt: "JT storage", colleague: "a colleague" };
+export function saidText(s, who = "They", unit = "vial") {
+  if (!s) return "";
+  if (s.answer !== "yes") return `${who} said they didn't take a ${unit}.`;
+  const from = s.from === "colleague" && s.colleague ? s.colleague : SAID_FROM[s.from] || "somewhere";
+  return `${who} said they took ${vialWord(Number(s.n) || Number(s.vials) || 1, unit)} from ${from} ${
+    s.when === "yesterday" ? "yesterday" : "today"}${s.note ? `: “${s.note}”` : "."}`;
+}
+const saidShort = (s) => (!s ? "" : s.answer !== "yes" ? "Said: didn't take one"
+  : `Said: took ${Number(s.n) || 1} from ${s.from === "colleague" ? s.colleague || "a colleague" : s.from === "jt" ? "JT storage" : "the Shelf"}`);
+
 // The latest opening count of a product's Shelf (batches added together). counts: newest first.
 function lastShelfCount(counts, pid) {
   for (const c of counts || []) {
@@ -103,7 +115,8 @@ const countOf = (part, pid) => {
   const it = part && (part.items || []).find((x) => x.productId === pid);
   return it ? { value: r1(it.counted), at: part.at, countId: String(part.countId || ""),
     batches: [...new Set((it.rows || []).map((r) => r.batch).filter(Boolean))],
-    unknown: [...new Set((it.unknown || []).map((u) => u.batch).filter(Boolean))] } : null;
+    unknown: [...new Set((it.unknown || []).map((u) => u.batch).filter(Boolean))],
+    said: ((part && part.missed) || []).find((m) => m && m.productId === pid) || null } : null;
 };
 
 // Every day for one product, oldest first, with the balance carried from day to day. Each count resets the balance,
@@ -391,6 +404,7 @@ export async function openKitDays({ staff, canAll = false, staffUid = "", name =
         <span class="kdx-main"><strong>${x.count}: ${fmt(x.c.value)} ${esc(u)}</strong>
           <small>${note}${x.c.batches.length ? ` · Batch ${esc(x.c.batches.join(", "))}` : ""}</small>
           ${hints.map((t) => `<small class="kdx-hint">${esc(t)}</small>`).join("")}
+          ${x.c.said ? `<small class="kdx-said">${esc(saidText(x.c.said, st.name || "They", r.unit || "vial"))}</small>` : ""}
           ${canFix && x.vials > 0 ? `<button type="button" class="lh-btn kdx-fix" data-fixvial="${esc(`${pid}|${r.key}|${x.which}`)}">
             Record the missed restock</button>` : ""}
           ${canAll && x.lvl === "off" ? `<button type="button" class="lh-btn is-quiet kdx-fix" data-trace="${esc(`${pid}|${r.key}`)}">
@@ -438,6 +452,7 @@ function flagsHtml(r, waiting = ["", "In progress"]) {
   if (r.notInjecting) f.push(r.uses.length ? ["warn", "Said not injecting"] : ["", "Not injecting"]);
   if (r.startLvl) gap("Start", r.startDiff, r.startLvl, r.startVials);
   if (r.endLvl) gap("End", r.endDiff, r.endLvl, r.endVials);
+  [r.start, r.end].forEach((c) => { if (c && c.said) f.push(["said", saidShort(c.said)]); });
   if (r.noStart) f.push(["warn", "No start count"]);
   if (r.noEnd) f.push(["warn", "No end count"]);
   if (!r.past && !r.end && !r.notInjecting && !r.quiet) f.push(waiting);
@@ -458,9 +473,13 @@ export async function missedRestockDialog({ p, uid, name, count, which, day, via
     return false;
   }
   // The batch in their kit first, then the Shelf before JT storage
+  // What the injector said, if they were asked: the place they named comes first
+  const said = count.said && count.said.answer === "yes" ? count.said : null;
+  const first = said && said.from === "jt" ? "jt" : "shelf";
   const want = new Set((count.batches || []).map(normB));
-  lots.sort((a, b) => (want.has(normB(b.batch)) - want.has(normB(a.batch)))
-    || (a.loc === "shelf" ? 0 : 1) - (b.loc === "shelf" ? 0 : 1));
+  const byLoc = (a, b) => (a.loc === first ? 0 : 1) - (b.loc === first ? 0 : 1);
+  const byBatch = (a, b) => want.has(normB(b.batch)) - want.has(normB(a.batch));
+  lots.sort((a, b) => (said ? byLoc(a, b) || byBatch(a, b) : byBatch(a, b) || byLoc(a, b)));
   const u = p.doseUnit || "units";
   const who = name || "This injector";
   const when = `${which === "end" ? "End" : "Start"} of Day count on ${rowDay(day)}${timeOf(count.at) ? ` at ${timeOf(count.at)}` : ""}`;
@@ -473,16 +492,20 @@ export async function missedRestockDialog({ p, uid, name, count, which, day, via
       <div class="lh-dialog-head"><h3>Record the missed restock</h3>
         <p>${esc(who)}'s ${esc(when)} was about ${esc(plural(vials, p.stockUnit))} (${fmt(vials * p.dosePer)} ${esc(u)})
           more than the records show.</p></div>
+      ${count.said ? `<p class="kdx-said-box">${esc(saidText(count.said, who, p.stockUnit))}${count.said.from === "colleague"
+        ? " If so, it didn't come off the Shelf or JT storage: accept both kits' differences in Count differences instead." : ""}</p>` : ""}
       ${lots.length ? `
         <label class="lh-field"><span class="lh-label">Where it came from</span>
           <select class="fb-select" name="lot">${lots.map((l, i) => `<option value="${i}">${esc([locLabel(l.loc),
             batchText(p, l.batch), expText(l.expiry) && `Exp ${expText(l.expiry)}`, `${plural(l.qty, p.stockUnit)} there`]
             .filter(Boolean).join(" · "))}</option>`).join("")}</select></label>
         <label class="lh-field"><span class="lh-label">How many</span>
-          <div class="fe-num"><input class="fe-input" name="n" type="number" min="1" max="10" step="1" inputmode="numeric" value="${vials}" />
+          <div class="fe-num"><input class="fe-input" name="n" type="number" min="1" max="10" step="1" inputmode="numeric"
+            value="${said && Number(said.n) > 0 ? Math.min(10, Number(said.n)) : vials}" />
             <span>${esc(unitPlural(p.stockUnit))}</span></div></label>
         <label class="lh-field"><span class="lh-label">What happened</span>
-          <input name="note" maxlength="300" placeholder="e.g. Took one from the Shelf at lunch and forgot to record it" /></label>
+          <input name="note" maxlength="300" placeholder="e.g. Took one from the Shelf at lunch and forgot to record it"
+            value="${esc(said ? saidText(said, who, p.stockUnit).slice(0, 300) : "")}" /></label>
         <p class="inv-hint">It comes off the place chosen and is logged as taken into ${esc(who)}'s kit just before that count,
           so the day adds up. Their kit record isn't topped up again: the count already has the vial. Opening counts done
           since then are corrected, and a Shelf investigation closes by itself once everything adds up.</p>`
@@ -584,7 +607,8 @@ export function missedLeadsHtml(m) {
   const canFix = can("inventory.manage");
   const since = m.matched ? `since the last count with nothing left to sort out (${shortDay(dayKey(m.since))})` : `in the last ${m.since <= keyDate(addDays(dayKey(), -45)) ? 45 : 30} days`;
   const rows = m.leads.map((l, i) => `<li><span><b>${esc(l.name)}</b> · ${esc(rowDay(l.day))} ${l.which === "end" ? "End" : "Start"} of Day count${
-    timeOf(l.count.at) ? ` (${esc(timeOf(l.count.at))})` : ""}: ${esc(plural(l.vials, unit))} not recorded</span>
+    timeOf(l.count.at) ? ` (${esc(timeOf(l.count.at))})` : ""}: ${esc(plural(l.vials, unit))} not recorded${
+    l.count.said ? ` <em class="kdx-said">${esc(saidShort(l.count.said))}</em>` : ""}</span>
     ${canFix ? `<button type="button" class="lh-btn kdx-fix" data-lead="${esc(`${m.p.id}|${i}`)}">Record it</button>` : ""}</li>`).join("");
   return `<div class="kdx-leads">
     <p><strong>Shelf ${esc(plural(m.short, unit))} short</strong> at the opening count ${esc(rowDay(m.count.dateKey) === "Today" ? "today" : `on ${rowDay(m.count.dateKey)}`)}, ${esc(since)}</p>
@@ -798,7 +822,8 @@ export function openKitBoard({ staff, date = "" } = {}) {
       : isOff(d) ? `<span class="kdx-flag is-${d < 0 ? "bad" : "warn"}"${nx.startHint ? ` title="${esc(nx.startHint)}"` : ""}>${fmt(Math.abs(d))} ${
         d < 0 ? "missing" : "extra"}${nx.startVials ? ` · ${vialWord(nx.startVials, nx.unit || "vial")} not recorded?` : ""}</span>`
       : '<span class="kdx-flag is-ok">✓ Matches</span>';
-    return `<b>${fmt(nx.start.value)}</b> ${flag}<small>${esc(timeOf(nx.start.at))}</small>`;
+    return `<b>${fmt(nx.start.value)}</b> ${flag}<small>${esc(timeOf(nx.start.at))}</small>${
+      nx.start.said ? `<small class="kdx-said">${esc(saidShort(nx.start.said))}</small>` : ""}`;
   }
   // Stock now, above each product: the last opening count of the Shelf, and the Shelf and JT storage in the portal now
   function stockStrip(p) {
@@ -944,6 +969,10 @@ function injectCss() {
 .kdx-stock-top{display:flex;align-items:center;justify-content:space-between;gap:10px;margin:0 0 8px}
 .kdx-stock-top .kdx-stock-h{margin:0}
 .kdx-stock-top .kdx-fix{margin-top:0}
-.kdx-fix+.kdx-fix{margin-left:6px}`;
+.kdx-fix+.kdx-fix{margin-left:6px}
+.kdx-flag.is-said{background:#ede9fe;color:#5b21b6}
+.kdx-said,.kdx-table td small.kdx-said{display:block;margin-top:2px;color:#5b21b6;font-size:12px;font-weight:600}
+.kdx-leads em.kdx-said{display:inline;font-style:normal}
+.kdx-said-box{margin:0 0 10px;padding:10px 12px;border-radius:10px;background:#f5f3ff;border:1px solid #ddd6fe;color:#4c1d95;font-size:13.5px}`;
   document.head.appendChild(s);
 }

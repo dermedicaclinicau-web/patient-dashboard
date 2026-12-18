@@ -342,7 +342,8 @@ service cloud.firestore {
         && request.resource.data.stock.keys().hasOnly(['shelf', 'jt'])
         && request.resource.data.stock.shelf is number
         && request.resource.data.stock.shelf <= resource.data.get('stock', {}).get('shelf', 0)
-        && request.resource.data.stock.get('jt', 0) == resource.data.get('stock', {}).get('jt', 0);
+        && request.resource.data.stock.get('jt', 0) is number
+        && request.resource.data.stock.get('jt', 0) <= resource.data.get('stock', {}).get('jt', 0);
       allow delete: if false;
     }
 
@@ -390,7 +391,10 @@ service cloud.firestore {
           // Checkout to room or device: anyone on staff
           || (isStaff() && request.resource.data.type in ['room-use', 'machine-fit'])
           // Marking an opened container finished (missing at the count, or empty). No stock changes.
-          || (isStaff() && request.resource.data.type == 'shared-finish'));
+          || (isStaff() && request.resource.data.type == 'shared-finish')
+          // Products used on a treatment record, logged by whoever saves the record
+          || (isStaff() && request.resource.data.type in ['use', 'shared-open', 'vial-open']
+            && request.resource.data.reason == 'Treatment'));
       allow update, delete: if false;
     }
 
@@ -455,7 +459,8 @@ service cloud.firestore {
     // (patient, form, staff and the first original are locked).
     match /inv_usage/{id} {
       allow read: if isStaff();
-      allow create: if invSell() && request.resource.data.byUid == request.auth.uid;
+      // Written with the treatment record, by whoever saves it
+      allow create: if isStaff() && request.resource.data.byUid == request.auth.uid;
       allow update: if
         (
           (invReport() || invOrder())
@@ -878,9 +883,10 @@ match /inv_count_drafts/{id} {
     match /form_submissions/{subId} {
       allow read: if isStaff();
       allow create: if isStaff()
-        && request.resource.data.keys().hasOnly(['templateId', 'templateName', 'category', 'version',
-             'patientId', 'patientPttId', 'patientName', 'recordDate', 'group',
-             'answers', 'signatures', 'createdAt', 'createdBy', 'createdByUid'])
+        // Any other details the form saves are fine; edit, delete and send history can't be set when it's created
+        && !request.resource.data.keys().hasAny(['original', 'edits', 'editCount', 'editedAt', 'editedBy', 'editedByUid',
+             'deleted', 'deletedAt', 'deletedBy', 'deletedByUid', 'deleteReason', 'deleteLog',
+             'groupFixed', 'recordChanges', 'deliveries'])
         && request.resource.data.get('group', '') is string
         && request.resource.data.templateId is string
         && request.resource.data.version is int && request.resource.data.version > 0

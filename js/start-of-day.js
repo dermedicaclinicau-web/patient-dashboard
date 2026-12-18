@@ -9,6 +9,7 @@ import { can } from "./perms.js";
 import { db } from "./firebase-config.js";
 import { collection, getDocs, query, where, FieldPath, doc, getDoc } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
 import { kitCountHtml, wireKitCount, readKitCount, kitBatchOptions } from "./kit-count.js";
+import { askMissedVials } from "./missed-vial.js";
 import { getAuth } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js";
 
 // Staff → Start of Day Off: the login token says so (applies after the next refresh)
@@ -455,9 +456,19 @@ export function showStartOfDay(staff, { kit = null, kitOnly = false, noKit = fal
       };
       const r0 = readKitCount(kitBox, kitShown);
       if (r0.error) { fail(r0.error, r0.focus); return; }
+      startBtn.textContent = "Checking…";
+      // Counted about a whole vial more than the kit should have: ask before saving
+      const m = await askMissedVials({ which: "start", items: r0.items, products: kitShown, staff });
+      if (!dlg.isConnected || mine !== session) return;
+      if (m.recount) {
+        const box = kitBox.querySelector(`[data-pid="${CSS.escape(m.recount)}"]`);
+        fail("Take your time. Count it again, then press the button.",
+          (box && box.querySelector('[data-f="units"], input')) || kitBox.querySelector('[data-f="units"]'));
+        return;
+      }
       startBtn.textContent = "Saving…";
       try {
-        const r = await saveKitDayStart({ items: r0.items }, staff);
+        const r = await saveKitDayStart({ items: r0.items, missed: m.answers }, staff);
         window.dispatchEvent(new Event("kitday:changed"));
         tellOthers("started", staff);
         close();
@@ -550,10 +561,22 @@ function renderKit(dlg, staff, kit, close) {
 
     const btn = form.querySelector('[type="submit"]');
     btn.disabled = true;
-    btn.textContent = "Saving…";
+    btn.textContent = "Checking…";
     showErr("");
+    // Counted about a whole vial more than the kit should have: ask before saving
+    const m = await askMissedVials({ which: "start", items: r0.items, products, staff });
+    if (!dlg.isConnected) return;
+    if (m.recount) {
+      btn.disabled = false;
+      btn.textContent = submitLabel;
+      const box = card.querySelector(`[data-pid="${CSS.escape(m.recount)}"]`);
+      showErr("Take your time. Count it again, then press the button.",
+        (box && box.querySelector('[data-f="units"], input')) || card.querySelector('[data-f="units"]'));
+      return;
+    }
+    btn.textContent = "Saving…";
     try {
-      const r = await saveKitDayStart({ items: r0.items }, staff);
+      const r = await saveKitDayStart({ items: r0.items, missed: m.answers }, staff);
       window.dispatchEvent(new Event("kitday:changed"));
       if (!edit) tellOthers("started", staff);
       close();

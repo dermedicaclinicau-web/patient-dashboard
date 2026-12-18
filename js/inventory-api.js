@@ -5024,6 +5024,40 @@ async function kitFlowSince(since, productsById) {
   return flow;
 }
 
+// What my kit should hold now, per product: my latest kit count plus everything recorded since (the same sum as Kit days).
+// which "start": from the last End of Day. "end": from today's Start of Day, otherwise the last End of Day.
+// → Map(productId → units). Products that weren't in that count aren't in the map.
+export async function myKitExpected(which = "end") {
+  const me = uid();
+  let base = null;
+  if (which === "end") {
+    const today = await getMyKitDay().catch(() => null);
+    const s = today && today.start;
+    if (s && !s.notInjecting && s.at && (s.items || []).length) base = { at: s.at, items: s.items };
+  }
+  if (!base) {
+    const last = await lastKitEnd(me).catch(() => null);
+    if (last) base = { at: last.end.at, items: last.end.items };
+  }
+  const out = new Map();
+  if (!base) return out;
+  const products = await listProducts();
+  const flow = await kitFlowSince(base.at, new Map(products.map((p) => [p.id, p])));
+  base.items.forEach((it) => {
+    if (it && it.productId) out.set(it.productId, round1((Number(it.counted) || 0) + (flow.get(it.productId) || 0)));
+  });
+  return out;
+}
+
+// The injector's answer when their count came out about a whole vial more (missed-vial.js). Kept with the count.
+const cleanMissed = (list) => (Array.isArray(list) ? list : []).slice(0, 10).map((m) => ({
+  productId: clip(m && m.productId, 60), vials: Math.max(0, parseInt(m && m.vials, 10) || 0),
+  answer: m && m.answer === "yes" ? "yes" : "no",
+  from: ["shelf", "jt", "colleague"].includes(m && m.from) ? m.from : "",
+  colleague: clip(m && m.colleague, 80), when: m && m.when === "yesterday" ? "yesterday" : "today",
+  n: Math.min(10, Math.max(0, parseInt(m && m.n, 10) || 0)), note: clip(m && m.note, 200), at: new Date().toISOString(),
+})).filter((m) => m.productId);
+
 // The investigation page for an overnight kit difference: everything that went in or out of that
 // injector's kit for that product between their End of Day count and the Start of Day count that opened it
 export async function kitOvernightEvidence(x) {
@@ -5107,7 +5141,7 @@ function kitCountSummary(p, m, lots, byRef) {
 // 3. Overnight: last End of Day + what was recorded since should equal what's counted now. If not, an investigation opens.
 // Saving again the same day (before End of Day) corrects it: the start time stays, the earlier count is kept in
 // start.previous and its kit check is marked as replaced. An investigation already opened stays with the admin.
-export async function saveKitDayStart({ notInjecting = false, items = [] }, staff) {
+export async function saveKitDayStart({ notInjecting = false, items = [], missed = [] }, staff) {
   const me = uid();
   const by = who(staff);
   const key = dayKey();
@@ -5224,7 +5258,7 @@ export async function saveKitDayStart({ notInjecting = false, items = [] }, staf
   batch.set(ref, {
     staffUid: me, staffName: by, dateKey: key,
     start: { at: startAt, notInjecting: false, blind: true, items: out, countId: count ? count.id : "",
-      differences, overnight: opened.length, ...editFields },
+      differences, overnight: opened.length, missed: cleanMissed(missed), ...editFields },
     updatedAt: serverTimestamp(),
   }, { merge: true });
   await batch.commit();
@@ -5254,7 +5288,7 @@ export async function saveDayStart(staff) {
 // End of Day: a blind kit count typed from the labels (injectors) and the answers to the admin's questions. Once per day.
 // items: [{ productId, productName, doseUnit, usedToday, rows: [{ batch, expiry, sealed, open }] }]   (rows: [] = "None in my kit")
 // answers: [{ id, label, type, value, text }]
-export async function saveKitDayEnd({ items = [], answers = [] }, staff) {
+export async function saveKitDayEnd({ items = [], answers = [], missed = [] }, staff) {
   const me = uid();
   const by = who(staff);
   const key = dayKey();
@@ -5295,7 +5329,8 @@ export async function saveKitDayEnd({ items = [], answers = [] }, staff) {
 
   await setDoc(ref, {
     staffUid: me, staffName: by, dateKey: key,
-    end: { at: serverTimestamp(), items: out, answers: cleanAnswers, countId: count ? count.id : "", differences },
+    end: { at: serverTimestamp(), items: out, answers: cleanAnswers, countId: count ? count.id : "", differences,
+      missed: cleanMissed(missed) },
     updatedAt: serverTimestamp(),
   }, { merge: true });
   return { differences, items: out };

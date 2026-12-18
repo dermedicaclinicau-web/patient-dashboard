@@ -6,7 +6,7 @@ import { listProducts, listKits, isKitProduct, kitBoardLedger, productLedger, li
 import { callApi } from "./appointments.js";
 import { can } from "./perms.js";
 import { showToast } from "./utils.js";
-import { buildDays, tolOf, missedRestockDialog } from "./kit-days.js";
+import { buildDays, tolOf, missedRestockDialog, saidText } from "./kit-days.js";
 
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 const r1 = (n) => Math.round((Number(n) || 0) * 10) / 10;
@@ -113,7 +113,8 @@ function analyse({ p, ledger, board, moves, lots, kits, loans, usage, booked, fr
       push({
         at: k.c.at, key: k.key, place: name, kind: "count", off: off && k.lvl === "off", near: off && k.lvl === "ok",
         text: `${k.which === "end" ? "End" : "Start"} of Day count: ${fmt(k.c.value)} ${u}${i === 0 ? " (where this period starts)"
-          : k.expected === null ? "" : `, the records said ${fmt(k.expected)}${off && k.lvl === "ok" ? " (within range)" : ""}`}`,
+          : k.expected === null ? "" : `, the records said ${fmt(k.expected)}${off && k.lvl === "ok" ? " (within range)" : ""}`}${
+          k.c.said ? ` · ${saidText(k.c.said, x.name, p.stockUnit)}` : ""}`,
         amt: i === 0 ? "" : off ? signed(k.diff) : "✓", units: i ? r1(k.diff || 0) : 0,
       });
     });
