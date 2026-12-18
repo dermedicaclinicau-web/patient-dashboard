@@ -2338,6 +2338,111 @@ export async function recordKitFromShelf({ staffUid, staffName, product, lot, vi
     });
   });
 }
+
+// Admin: a vial that went into an injector's kit without being recorded (Kit days: "1 vial not recorded?").
+// One transaction: it comes off the Shelf (or JT storage) and is logged as taken into their kit, timed just before the
+// count that found it, so Kit days adds up that day. Their kit record isn't topped up again (the count already has it):
+// if that count's difference is still waiting in Count differences it's accepted now, and a kit-count line makes the
+// kit record's changes add up to what really happened, so Kit reconciliation counts the vial once.
+// Opening counts done after that day are corrected, and a Shelf investigation it explains closes by itself.
+export async function recordMissedRestock({ staffUid, staffName, product, lot, vials, at = null, dateKey: dk = "", countId = "", note = "" }, staff) {
+  if (!isKitProduct(product)) throw new Error("This product isn't carried in kits.");
+  const target = clip(staffUid, 128);
+  if (!target) throw new Error("Choose the injector.");
+  if (!lot || !["shelf", "jt"].includes(lot.loc)) throw new Error("Choose where the vial came from.");
+  const n = Math.max(1, parseInt(vials, 10) || 0);
+  const why = clip(note, 300);
+  if (why.length < 3) throw new Error("Add a note saying what happened.");
+  const when = at instanceof Date && !isNaN(at) ? new Date(at.getTime() - 60000)
+    : KEY_RE.test(dk) ? new Date(`${dk}T12:00:00`) : null;
+  if (!when || when > new Date()) throw new Error("Choose the day it happened.");
+  const day = dayKey(when);
+  const per = Number(product.dosePer) || 0;
+  const unit = product.doseUnit || "units";
+  const name = clip(staffName, 120) || "the injector";
+  const by = who(staff);
+  const me = uid();
+  const from = locLabel(lot.loc);
+  const pRef = doc(db, "inv_products", product.id);
+  const lRef = doc(db, "inv_lots", lot.id);
+  const cRef = countId ? doc(db, "inv_counts", clip(countId, 60)) : null;
+  const mRef = doc(collection(db, "inv_moves"));
+  let accepted = 0, settled = 0;
+
+  await runTransaction(db, async (tx) => {
+    // ---- Reads ----
+    accepted = 0; settled = 0;
+    const pSnap = await tx.get(pRef);
+    const lSnap = await tx.get(lRef);
+    const cSnap = cRef ? await tx.get(cRef) : null;
+    if (!pSnap.exists()) throw new Error("This product no longer exists.");
+    const have = lSnap.exists() ? Number(lSnap.data().qty) || 0 : 0;
+    if (have < n) throw new Error(`There ${have === 1 ? "is" : "are"} only ${plural(have, product.stockUnit)} of that batch in ${from}.`);
+    // That count's lines on their kit for this product that are still waiting in Count differences
+    const lines = cSnap && cSnap.exists() ? (Array.isArray(cSnap.data().lines) ? cSnap.data().lines : []).map((l) => ({ ...l })) : [];
+    const waiting = lines.map((l, i) => ({ l, i }))
+      .filter(({ l }) => l.loc === "kit" && l.staffUid === target && l.productId === product.id && l.status === "open");
+    const kitSnaps = [];
+    for (const w of waiting) kitSnaps.push(await tx.get(doc(db, "inv_kits", String(w.l.ref || ""))));
+
+    // ---- Writes ----
+    const s = pSnap.data().stock || {};
+    const stock = { shelf: Number(s.shelf) || 0, jt: Number(s.jt) || 0 };
+    stock[lot.loc] = Math.max(0, stock[lot.loc] - n);
+    tx.update(lRef, { qty: have - n, updatedAt: serverTimestamp() });
+    tx.update(pRef, { stock, stockAt: serverTimestamp() });
+
+    const now = new Date().toISOString();
+    waiting.forEach(({ l, i }, k) => {
+      const ks = kitSnaps[k];
+      if (!ks.exists()) return;
+      const d = l.detail || {};
+      const kd = ks.data();
+      const sealed = (parseInt(kd.sealed, 10) || 0) + (parseInt(d.sealed, 10) || 0) - (parseInt(d.systemSealed, 10) || 0);
+      const open = round1((Number(kd.open) || 0) + (Number(d.open) || 0) - (Number(d.systemOpen) || 0));
+      if (sealed < 0 || open < 0) return;   // the kit has changed since that count: left in Count differences
+      tx.update(ks.ref, { sealed, open, updatedAt: serverTimestamp() });
+      accepted = round1(accepted + (Number(l.variance) || 0));
+      settled++;
+      lines[i] = { ...l, status: "accepted", note: clip(`Missed restock: ${plural(n, product.stockUnit)} from ${from} · ${why}`, 500),
+        resolvedBy: by, resolvedByUid: me, resolvedAt: now };
+    });
+    if (settled) {
+      tx.update(cRef, {
+        lines, openCount: lines.filter((x) => x.status === "open").length, updatedAt: serverTimestamp(), updatedBy: by,
+        events: arrayUnion({ at: now, by, action: "Accepted: missed restock", note: `${name} · ${product.name}`.slice(0, 300) }),
+      });
+    }
+
+    const pname = String(pSnap.data().name || product.name);
+    tx.set(mRef, {
+      type: "kit-take", productId: product.id, productName: pname, unit: product.stockUnit, staffUid: target,
+      lines: [{ loc: lot.loc, place: lot.place || "", batch: lot.batch || "", expiry: lot.expiry || "", delta: -n },
+        { loc: "kit", batch: lot.batch || "", expiry: lot.expiry || "", delta: n }],
+      reason: "Missed restock", effectiveDate: day, atFor: Timestamp.fromDate(when), ref: cRef ? cRef.id : "",
+      note: `${n * per} ${unit} into ${name}'s kit, not recorded at the time · ${why}`.slice(0, 500),
+      by, byUid: me, at: serverTimestamp(),
+    });
+    // Kit reconciliation: the vial in, plus the kit record's own change (accepted now, earlier, or never), adds up once
+    const corr = round1(accepted - n * per);
+    if (Math.abs(corr) >= 0.05) {
+      logMove(tx, staff, {
+        type: "kit-count", productId: product.id, productName: pname, unit, staffUid: target, deltaUnits: corr, lines: [],
+        reason: "Missed restock recorded", ref: cRef ? cRef.id : "",
+        note: `${name}'s kit record: the vial was already counted, so it isn't added twice`.slice(0, 500),
+      });
+    }
+  });
+
+  // Opening counts done after that day still had the vial on the Shelf (or in JT storage)
+  const backdated = day < dayKey()
+    ? await backdateCounts([{ saleId: `${mRef.id}:0`, productId: product.id, date: day, loc: lot.loc,
+        rows: [{ batch: lot.batch || "", expiry: lot.expiry || "", place: lot.place || "", taken: n }] }], staff, { kind: "kit" })
+      .catch((err) => { console.warn("Counts not corrected:", err); return { lines: 0, closed: 0, skipped: [], failed: 1 }; })
+    : { lines: 0, closed: 0, skipped: [], failed: 0 };
+  return { accepted: settled > 0, backdated };
+}
+
 /* ---------- JT storage releases: an injector asks, Dr Teh approves, it moves JT → Shelf ---------- */
 
 export const REL_STATUS = { pending: "Waiting", approved: "On the Shelf", declined: "Declined", cancelled: "Cancelled" };
@@ -4277,6 +4382,8 @@ export const INV_OUTCOMES = {
     help: "Delivered before the count, but received in the portal afterwards. Closed automatically when it was received." },
    baseline: { label: "Starting stock set", adjust: false, system: true,
     help: "Closed when the starting stock was set from an opening count." },
+  "late-kit": { label: "Taken into a kit before the count", adjust: false, system: true,
+    help: "Taken into an injector's kit before the count, but recorded afterwards (a missed restock). Closed automatically when it was recorded." },
 };
 
 function normaliseInvestigation(d) {
@@ -4879,7 +4986,8 @@ function kitFlowEvents(moves, loans, staffUid, productsById, since, until = null
     // Already in the kit (set by hand), only taken off the Shelf later: nothing physically went into the kit
     if (m.type === "kit-take" && m.reason === "Already in kit") return;
     // A paper record: it physically left the kit on the treatment day, so that's when it counts
-    const at = KEY_RE.test(m.effectiveDate || "") ? keyDate(m.effectiveDate) : m.at;
+    // A missed restock recorded later: its own time (just before the count that found it)
+    const at = m.atFor ? toDate(m.atFor) : KEY_RE.test(m.effectiveDate || "") ? keyDate(m.effectiveDate) : m.at;
     if ((m.staffUid || m.byUid) !== staffUid || !inWin(at) || (productId && m.productId !== productId)) return;
     const kitDelta = (m.lines || []).filter((l) => l.loc === "kit").reduce((a, l) => a + (Number(l.delta) || 0), 0);
     let units;
@@ -5515,6 +5623,13 @@ export async function backdateCounts(applied, staff, { kind = "sale", before = n
       inv: "It was delivered before the count, but received in the portal afterwards. Stock wasn't changed.",
       fixed: "Corrected: delivered before the count, received later", closed: "Closed: delivered before the count, received later",
       what: "delivered before the count", count: "Corrected for a delivery received after the count",
+    },
+    // A vial taken into an injector's kit before the count, recorded later (Kit days → Record the missed restock)
+    kit: {
+      outcome: "late-kit", line: "Taken into a kit before the count; recorded later",
+      inv: "Taken into an injector's kit before the count; recorded afterwards. Stock wasn't changed.",
+      fixed: "Corrected: taken into a kit before the count, recorded later", closed: "Closed: taken into a kit before the count, recorded later",
+      what: "taken into a kit before the count", count: "Corrected for a missed kit restock",
     },
     // Returns put stock back, so the count's digital goes UP instead of down
     return: {
@@ -6327,7 +6442,7 @@ function kitEventsInto(out, staffUid, moveDocs, loans, useDocs, products) {
     seen.add(d.id);
     const m = d.data() || {};
     if (String(m.staffUid || m.byUid || "") !== staffUid) return;   // done by them, but for someone else's kit
-    const at = toDate(m.at);
+    const at = toDate(m.atFor) || toDate(m.at);   // a missed restock: when it really went in
     const slot = out.get(KEY_RE.test(m.effectiveDate || "") ? m.effectiveDate : at ? dayKey(at) : "");
     if (!slot) return;
     const kitLines = (Array.isArray(m.lines) ? m.lines : []).filter((l) => l.loc === "kit");
@@ -6338,7 +6453,10 @@ function kitEventsInto(out, staffUid, moveDocs, loans, useDocs, products) {
     if (m.type === "kit-take") {
       units = kd * each;
       adjust = m.reason === "Already in kit";
-      text = adjust ? "Taken off the Shelf later (it was already in the kit)" : "Restock: taken from the Shelf";
+      const src = ((m.lines || [])[0] || {}).loc === "jt" ? "JT storage" : "the Shelf";
+      text = adjust ? "Taken off the Shelf later (it was already in the kit)"
+        : m.reason === "Missed restock" ? `Restock from ${src}, recorded later by ${m.by || "an admin"}`
+        : "Restock: taken from the Shelf";
     } else if (m.type === "kit-return") { units = kd * each; text = "Returned to the Shelf"; }
     else if (m.type === "kit-discard") {
       const du = Number(m.discardUnits);
@@ -6349,6 +6467,7 @@ function kitEventsInto(out, staffUid, moveDocs, loans, useDocs, products) {
       adjust = true;
       text = m.reason === "Kit set by admin" ? `Kit set by ${m.by || "an admin"}`
         : m.reason === "Within the accepted range" ? "Kit record matched to the count (within the accepted range)"
+        : m.reason === "Missed restock recorded" ? "Kit record matched (missed restock recorded)"
         : `Count difference accepted by ${m.by || "an admin"}`;
     } else if (m.type === "kit-correct" && otherRecord) {
       units = kd;

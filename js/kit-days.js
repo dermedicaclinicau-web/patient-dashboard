@@ -1,7 +1,10 @@
 // Inventory → Kits → Kit days: one injector's kit, day by day. Start count + units in − used − other out = should be left,
 // checked against the End of Day count and the next Start of Day count. Open a day to see every line, with the balance.
-import { listProducts, listKits, isKitProduct, kitDaysLedger, kitBoardLedger, dayKey, listCounts, plural } from "./inventory-api.js";
+import { listProducts, listKits, isKitProduct, kitDaysLedger, kitBoardLedger, dayKey, listCounts, plural, unitPlural,
+  recordMissedRestock, listLotsForProduct, batchText, locLabel } from "./inventory-api.js";
 import { callApi } from "./appointments.js";
+import { can } from "./perms.js";
+import { showToast } from "./utils.js";
 
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 const r1 = (n) => Math.round((Number(n) || 0) * 10) / 10;
@@ -87,7 +90,8 @@ const inKit = (e) => e.countsInKit !== false && !e.adjust;
 
 const countOf = (part, pid) => {
   const it = part && (part.items || []).find((x) => x.productId === pid);
-  return it ? { value: r1(it.counted), at: part.at, batches: [...new Set((it.rows || []).map((r) => r.batch).filter(Boolean))],
+  return it ? { value: r1(it.counted), at: part.at, countId: String(part.countId || ""),
+    batches: [...new Set((it.rows || []).map((r) => r.batch).filter(Boolean))],
     unknown: [...new Set((it.unknown || []).map((u) => u.batch).filter(Boolean))] } : null;
 };
 
@@ -120,14 +124,14 @@ function buildDays(pid, data, tol = { short: 0, over: 0, per: 0, unit: "vial", d
     const startLvl = levelOf(startDiff, tol);
     const startVials = startLvl === "off" ? vialsOf(startDiff, tol) : 0;
     const startHint = vialHint(startVials, tol);
-    if (start) { bal = start.value; seq.push({ count: "Start of day count", c: start, diff: startDiff, lvl: startLvl, hint: startHint, bal }); }
+    if (start) { bal = start.value; seq.push({ count: "Start of day count", which: "start", vials: startVials, c: start, diff: startDiff, lvl: startLvl, hint: startHint, bal }); }
     walk(mid);
     const should = bal;
     const endDiff = end && should !== null ? r1(end.value - should) : null;
     const endLvl = levelOf(endDiff, tol);
     const endVials = endLvl === "off" ? vialsOf(endDiff, tol) : 0;
     const endHint = vialHint(endVials, tol);
-    if (end) { bal = end.value; seq.push({ count: "End of day count", c: end, diff: endDiff, lvl: endLvl, hint: endHint, bal }); }
+    if (end) { bal = end.value; seq.push({ count: "End of day count", which: "end", vials: endVials, c: end, diff: endDiff, lvl: endLvl, hint: endHint, bal }); }
     walk(post);
 
     const kit = list.filter(inKit);
@@ -149,13 +153,15 @@ function buildDays(pid, data, tol = { short: 0, over: 0, per: 0, unit: "vial", d
 }
 
 // canAll: choose any injector (Admins and JT approvers). Otherwise only the person logged in.
-export async function openKitDays({ staff, canAll = false, staffUid = "", name = "", date = "" } = {}) {
+// openKeys: days to show opened up (otherwise the date given)
+export async function openKitDays({ staff, canAll = false, staffUid = "", name = "", date = "", openKeys = [] } = {}) {
   injectCss();
   const today = dayKey();
   const from0 = date && date <= today ? date : "";
   const st = {
     uid: staffUid || staff.uid, name: name || (!staffUid || staffUid === staff.uid ? staff.name || "" : ""),
-    range: 14, to: from0 || today, quiet: false, open: new Set(from0 ? [from0] : []), products: null, data: null, seq: 0,
+    range: 14, to: from0 || today, quiet: false, products: null, data: null, seq: 0,
+    open: new Set(openKeys.filter((k) => k <= today).length ? openKeys.filter((k) => k <= today) : from0 ? [from0] : []),
     changed: new Set(),
   };
   const dlg = document.createElement("dialog");
@@ -179,6 +185,7 @@ export async function openKitDays({ staff, canAll = false, staffUid = "", name =
   dlg.showModal();
   const $ = (r) => dlg.querySelector(`[data-role="${r}"]`);
   const firstDay = () => addDays(st.to, -(st.range - 1));
+  const canFix = can("inventory.manage");   // Record the missed restock
 
   function syncTools() {
     $("who").textContent = `${st.name ? `${st.name}: ` : ""}what went in, what was used, and whether it adds up each day.`;
@@ -202,6 +209,8 @@ export async function openKitDays({ staff, canAll = false, staffUid = "", name =
   }
 
   dlg.addEventListener("click", (e) => {
+    const fv = e.target.closest("[data-fixvial]");
+    if (fv) { fixVial(fv.dataset.fixvial); return; }
     const rg = e.target.closest("[data-range]");
     if (rg) { st.range = Number(rg.dataset.range); load(); return; }
     const a = e.target.closest("[data-act]");
@@ -341,11 +350,23 @@ export async function openKitDays({ staff, canAll = false, staffUid = "", name =
         <td class="n">${n(r.unitsOut)}</td>
         <td class="n">${r.should === null ? '<span class="kdx-dim">—</span>' : fmt(r.should)}</td>
         <td class="n">${c(r.end)}</td><td>${flagsHtml(r)}</td></tr>
-      ${open ? `<tr class="kdx-detail"><td colspan="8">${r.seq.length ? r.seq.map((x) => lineHtml(x, u, r)).join("")
+      ${open ? `<tr class="kdx-detail"><td colspan="8">${r.seq.length ? r.seq.map((x) => lineHtml(x, u, r, pid)).join("")
         : '<p class="kdx-note">Nothing recorded this day.</p>'}</td></tr>` : ""}`;
   }
 
-  function lineHtml(x, u, r) {
+  // Kit days → "1 vial not recorded?" → Record the missed restock
+  async function fixVial(key) {
+    const [pid, day, which] = key.split("|");
+    const p = st.products.find((x) => x.id === pid);
+    if (!p) return;
+    const r = buildDays(pid, st.data, tolOf(p)).find((d) => d.key === day);
+    const c = r && (which === "end" ? r.end : r.start);
+    const n = r ? (which === "end" ? r.endVials : r.startVials) : 0;
+    if (!c || !(n > 0)) return;
+    if (await missedRestockDialog({ p, uid: st.uid, name: st.name, count: c, which, day, vials: n, staff })) load({ recheck: true });
+  }
+
+  function lineHtml(x, u, r, pid) {
     const balance = `<span class="kdx-bal">${x.bal === null ? "" : `${fmt(x.bal)} left`}</span>`;
     if (x.count) {
       const d = x.diff;
@@ -356,7 +377,9 @@ export async function openKitDays({ staff, canAll = false, staffUid = "", name =
       return `<div class="kdx-line is-count${x.lvl === "off" ? " is-off" : ""}"><span class="kdx-time">${esc(timeOf(x.c.at))}</span>
         <span class="kdx-main"><strong>${x.count}: ${fmt(x.c.value)} ${esc(u)}</strong>
           <small>${note}${x.c.batches.length ? ` · Batch ${esc(x.c.batches.join(", "))}` : ""}</small>
-          ${hints.map((t) => `<small class="kdx-hint">${esc(t)}</small>`).join("")}</span><span></span>${balance}</div>`;
+          ${hints.map((t) => `<small class="kdx-hint">${esc(t)}</small>`).join("")}
+          ${canFix && x.vials > 0 ? `<button type="button" class="lh-btn kdx-fix" data-fixvial="${esc(`${pid}|${r.key}|${x.which}`)}">
+            Record the missed restock</button>` : ""}</span><span></span>${balance}</div>`;
     }
     const e = x.e;
     let main = esc(e.text || "");
@@ -406,6 +429,95 @@ function flagsHtml(r, waiting = ["", "In progress"]) {
   if (!f.length && r.end) f.push(["ok", "✓ Adds up"]);
   return f.map(([t, l]) => `<span class="kdx-flag${t ? ` is-${t}` : ""}">${esc(l)}</span>`).join(" ");
 }
+// The window for Record the missed restock. Resolves true once it's saved.
+const normB = (s) => String(s || "").trim().toUpperCase().replace(/[^A-Z0-9]/g, "");
+const expText = (k) => (/^\d{4}-\d{2}-\d{2}$/.test(k || "") ? keyDate(k).toLocaleDateString("en-AU", { month: "short", year: "numeric" }) : "");
+async function missedRestockDialog({ p, uid, name, count, which, day, vials, staff }) {
+  let lots;
+  try {
+    lots = (await listLotsForProduct(p.id)).filter((l) => l.qty > 0 && !l.place && (l.loc === "shelf" || l.loc === "jt"));
+  } catch (err) {
+    console.error("Batches not loaded:", err);
+    showToast("Couldn't load the Shelf and JT storage. Try again.");
+    return false;
+  }
+  // The batch in their kit first, then the Shelf before JT storage
+  const want = new Set((count.batches || []).map(normB));
+  lots.sort((a, b) => (want.has(normB(b.batch)) - want.has(normB(a.batch)))
+    || (a.loc === "shelf" ? 0 : 1) - (b.loc === "shelf" ? 0 : 1));
+  const u = p.doseUnit || "units";
+  const who = name || "This injector";
+  const when = `${which === "end" ? "End" : "Start"} of Day count on ${rowDay(day)}${timeOf(count.at) ? ` at ${timeOf(count.at)}` : ""}`;
+
+  return new Promise((resolve) => {
+    let saved = false;
+    const dlg = document.createElement("dialog");
+    dlg.className = "lh-dialog kdx-mr";
+    dlg.innerHTML = `<form class="lh-form" novalidate>
+      <div class="lh-dialog-head"><h3>Record the missed restock</h3>
+        <p>${esc(who)}'s ${esc(when)} was about ${esc(plural(vials, p.stockUnit))} (${fmt(vials * p.dosePer)} ${esc(u)})
+          more than the records show.</p></div>
+      ${lots.length ? `
+        <label class="lh-field"><span class="lh-label">Where it came from</span>
+          <select class="fb-select" name="lot">${lots.map((l, i) => `<option value="${i}">${esc([locLabel(l.loc),
+            batchText(p, l.batch), expText(l.expiry) && `Exp ${expText(l.expiry)}`, `${plural(l.qty, p.stockUnit)} there`]
+            .filter(Boolean).join(" · "))}</option>`).join("")}</select></label>
+        <label class="lh-field"><span class="lh-label">How many</span>
+          <div class="fe-num"><input class="fe-input" name="n" type="number" min="1" max="10" step="1" inputmode="numeric" value="${vials}" />
+            <span>${esc(unitPlural(p.stockUnit))}</span></div></label>
+        <label class="lh-field"><span class="lh-label">What happened</span>
+          <input name="note" maxlength="300" placeholder="e.g. Took one from the Shelf at lunch and forgot to record it" /></label>
+        <p class="inv-hint">It comes off the place chosen and is logged as taken into ${esc(who)}'s kit just before that count,
+          so the day adds up. Their kit record isn't topped up again: the count already has the vial. Opening counts done
+          since then are corrected, and a Shelf investigation closes by itself once everything adds up.</p>`
+        : `<p class="tb-none">There's no ${esc(p.name)} on the Shelf or in JT storage to take it from. Do a count first.</p>`}
+      <p class="lh-error" role="alert" hidden></p>
+      <div class="lh-actions">
+        <button type="button" class="lh-btn is-quiet" data-act="cancel">Cancel</button>
+        ${lots.length ? '<button type="submit" class="lh-btn is-primary">Record it</button>' : ""}
+      </div></form>`;
+    document.body.appendChild(dlg);
+    const form = dlg.querySelector("form");
+    const err = dlg.querySelector(".lh-error");
+    const fail = (t) => { err.textContent = t; err.hidden = false; };
+    dlg.querySelector('[data-act="cancel"]').addEventListener("click", () => dlg.close());
+    form.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      err.hidden = true;
+      const f = form.elements;
+      const n = parseInt(f.n.value, 10);
+      if (!(n >= 1)) { fail("Enter how many (1 or more)."); return; }
+      if (f.note.value.trim().length < 3) { fail("Add a note saying what happened."); f.note.focus(); return; }
+      const btn = form.querySelector('[type="submit"]');
+      btn.disabled = true;
+      btn.textContent = "Saving…";
+      try {
+        const res = await recordMissedRestock({
+          staffUid: uid, staffName: name, product: p, lot: lots[Number(f.lot.value)], vials: n,
+          at: count.at, dateKey: day, countId: count.countId, note: f.note.value,
+        }, staff);
+        saved = true;
+        dlg.close();
+        const bd = res.backdated || {};
+        showToast([`Recorded: ${plural(n, p.stockUnit)} into ${who}'s kit.`,
+          res.accepted ? "Their count difference was accepted." : "",
+          bd.lines ? `${bd.lines} opening count line${bd.lines === 1 ? "" : "s"} corrected${
+            bd.closed ? `, ${bd.closed} investigation${bd.closed === 1 ? "" : "s"} closed` : ""}.` : "",
+          bd.skipped && bd.skipped.length ? `Already reviewed, so not changed: ${bd.skipped.join(", ")}.` : ""].filter(Boolean).join(" "));
+      } catch (ex) {
+        console.error("Missed restock not saved:", ex);
+        fail(ex && ex.code === "permission-denied" ? "You need Manage inventory to do this."
+          : ex && ex.message && !ex.code ? ex.message : "Couldn't save. Try again.");
+        btn.disabled = false;
+        btn.textContent = "Record it";
+      }
+    });
+    dlg.addEventListener("close", () => { dlg.remove(); resolve(saved); });
+    dlg.showModal();
+    const note = form.elements.note;
+    if (note) note.focus();
+  });
+}
 
 // Inventory → Kits → Everyone's day: every injector's kit on one day, the ones still to count first.
 export function openKitBoard({ staff, date = "" } = {}) {
@@ -450,7 +562,9 @@ export function openKitBoard({ staff, date = "" } = {}) {
     const row = e.target.closest("[data-uid]");
     if (!row || !st.data) return;
     const x = st.data.people.get(row.dataset.uid);
-    openKitDays({ staff, canAll: true, staffUid: row.dataset.uid, name: x ? x.name : "", date: st.key });
+    // The day shown and the next morning, both opened (a jump at the next Start of Day has its button there)
+    openKitDays({ staff, canAll: true, staffUid: row.dataset.uid, name: x ? x.name : "", date: st.next || st.key,
+      openKeys: [st.key, st.next].filter(Boolean) });
   });
 
   // Staff ticked as an injector, and anyone holding a kit
@@ -720,6 +834,8 @@ function injectCss() {
 .kdx-sc.is-warn{background:#fffbeb;border-color:#fde68a}
 .kdx-sc .kdx-sc-flag{font-weight:600}
 .kdx-sc.is-ok .kdx-sc-flag{color:#166534}
-.kdx-sc.is-warn .kdx-sc-flag{color:#92400e}`;
+.kdx-sc.is-warn .kdx-sc-flag{color:#92400e}
+.kdx-fix{margin-top:6px;padding:5px 12px;font-size:12.5px}
+.lh-dialog.kdx-mr{width:min(520px,94vw)}`;
   document.head.appendChild(s);
 }
