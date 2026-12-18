@@ -432,7 +432,8 @@ function flagsHtml(r, waiting = ["", "In progress"]) {
 // The window for Record the missed restock. Resolves true once it's saved.
 const normB = (s) => String(s || "").trim().toUpperCase().replace(/[^A-Z0-9]/g, "");
 const expText = (k) => (/^\d{4}-\d{2}-\d{2}$/.test(k || "") ? keyDate(k).toLocaleDateString("en-AU", { month: "short", year: "numeric" }) : "");
-async function missedRestockDialog({ p, uid, name, count, which, day, vials, staff }) {
+export async function missedRestockDialog({ p, uid, name, count, which, day, vials, staff }) {
+  injectCss();
   let lots;
   try {
     lots = (await listLotsForProduct(p.id)).filter((l) => l.qty > 0 && !l.place && (l.loc === "shelf" || l.loc === "jt"));
@@ -518,13 +519,69 @@ async function missedRestockDialog({ p, uid, name, count, which, day, vials, sta
     if (note) note.focus();
   });
 }
+// Stock now: the Shelf found short at its last opening count, matched to injectors whose kit count went up by about
+// a whole vial since the last opening count where the Shelf matched (a vial taken without being recorded).
+// people: Map(uid → name). → Map(productId → { p, short, count, since, matched, leads, found, left })
+export async function findMissedRestocks({ products, counts, people }) {
+  const today = dayKey();
+  const out = new Map();
+  const want = [];
+  const floor = keyDate(addDays(today, -45));
+  products.filter(isKitProduct).forEach((p) => {
+    const shelf = (c) => (c.lines || []).filter((l) => l.productId === p.id && l.loc === "shelf");
+    const list = (counts || []).filter((c) => c.kind === "opening" && !c.superseded && c.at && shelf(c).length);   // newest first
+    if (!list.length) return;
+    const c0 = list[0];
+    const tot = (k) => shelf(c0).reduce((a, l) => a + (Number(l[k]) || 0), 0);
+    const short = tot("system") - tot("counted");
+    if (!(short > 0)) return;
+    const prev = list.slice(1).find((c) => shelf(c).every((l) => (Number(l.counted) || 0) === (Number(l.system) || 0)));
+    let since = prev ? prev.at : keyDate(addDays(today, -30));
+    if (since < floor) since = floor;
+    want.push({ p, short, c0, since, matched: !!prev, until: keyDate(addDays(c0.dateKey, 1)) });
+  });
+  if (!want.length) return out;
+  const fromKey = addDays(dayKey(new Date(Math.min(...want.map((w) => w.since.getTime())))), -LOOK_BACK);
+  const data = await kitBoardLedger(fromKey, today, people);
+  want.forEach((w) => {
+    const leads = [];
+    data.people.forEach((x, uid) => buildDays(w.p.id, x.days, tolOf(w.p)).forEach((r) => {
+      [["start", r.start, r.startVials], ["end", r.end, r.endVials]].forEach(([which, c, n]) => {
+        if (!c || !(n > 0) || !(c.at instanceof Date) || c.at <= w.since || c.at >= w.until) return;
+        leads.push({ uid, name: x.name, day: r.key, which, vials: n, count: c });
+      });
+    }));
+    leads.sort((a, b) => a.count.at - b.count.at);
+    const found = leads.reduce((a, l) => a + l.vials, 0);
+    out.set(w.p.id, { p: w.p, short: w.short, count: w.c0, since: w.since, matched: w.matched, leads,
+      found, left: Math.max(0, w.short - found) });
+  });
+  return out;
+}
 
+// The list under Stock now. Record it (data-lead="productId|index") is for Manage inventory.
+export function missedLeadsHtml(m) {
+  if (!m) return "";
+  injectCss();   // also used on the Kits tab, where Kit days hasn't been opened yet
+  const unit = m.p.stockUnit;
+  const canFix = can("inventory.manage");
+  const since = m.matched ? `since the last count that matched (${shortDay(dayKey(m.since))})` : `in the last ${m.since <= keyDate(addDays(dayKey(), -45)) ? 45 : 30} days`;
+  const rows = m.leads.map((l, i) => `<li><span><b>${esc(l.name)}</b> · ${esc(rowDay(l.day))} ${l.which === "end" ? "End" : "Start"} of Day count${
+    timeOf(l.count.at) ? ` (${esc(timeOf(l.count.at))})` : ""}: ${esc(plural(l.vials, unit))} not recorded</span>
+    ${canFix ? `<button type="button" class="lh-btn kdx-fix" data-lead="${esc(`${m.p.id}|${i}`)}">Record it</button>` : ""}</li>`).join("");
+  return `<div class="kdx-leads">
+    <p><strong>Shelf ${esc(plural(m.short, unit))} short</strong> at the opening count ${esc(rowDay(m.count.dateKey) === "Today" ? "today" : `on ${rowDay(m.count.dateKey)}`)}, ${esc(since)}</p>
+    ${rows ? `<ul>${rows}</ul>` : ""}
+    ${m.left ? `<p class="kdx-leads-left">${esc(plural(m.left, unit))} still not explained${m.leads.length ? "" : ": no kit count went up by a whole vial"}.</p>`
+      : `<p class="kdx-leads-ok">These kits explain it all. Record each one and the Shelf adds up.</p>`}
+  </div>`;
+}
 // Inventory → Kits → Everyone's day: every injector's kit on one day, the ones still to count first.
 export function openKitBoard({ staff, date = "" } = {}) {
   injectCss();
   const today = dayKey();
   const st = { key: date && date <= today ? date : today, people: null, staffMissing: false, data: null, seq: 0, changed: new Set(),
-    counts: null };
+    counts: null, leads: null };
   const dlg = document.createElement("dialog");
   dlg.className = "lh-dialog kdx";
   dlg.innerHTML = `
@@ -550,7 +607,21 @@ export function openKitBoard({ staff, date = "" } = {}) {
     load();
   }
   dlg.addEventListener("change", (e) => { if (e.target.dataset.f === "date") go(e.target.value); });
+  // Stock now → Record it
+  async function recordLead(btn) {
+    const [pid, i] = btn.dataset.lead.split("|");
+    const m = st.leads && st.leads.get(pid);
+    const l = m && m.leads[Number(i)];
+    if (!l) return;
+    btn.disabled = true;
+    const saved = await missedRestockDialog({ p: m.p, uid: l.uid, name: l.name, count: l.count, which: l.which,
+      day: l.day, vials: l.vials, staff });
+    btn.disabled = false;
+    if (saved) load({ recheck: true });
+  }
   dlg.addEventListener("click", (e) => {
+    const ld = e.target.closest("[data-lead]");
+    if (ld) { if (!ld.disabled) recordLead(ld); return; }
     const a = e.target.closest("[data-act]");
     if (a) {
       const act = a.dataset.act;
@@ -607,10 +678,14 @@ export function openKitBoard({ staff, date = "" } = {}) {
         kitBoardLedger(addDays(key, -LOOK_BACK), next || key, people),
         listCounts({ from: addDays(today, -60) }).catch((err) => { console.warn("Shelf counts not loaded:", err); return null; }),
       ]);
+      // The Shelf shortfall, matched to kits that went up by a whole vial (Stock now)
+      const leads = counts ? await findMissedRestocks({ products: data.products, counts, people })
+        .catch((err) => { console.warn("Missed restocks not checked:", err); return null; }) : null;
       if (my !== st.seq || !dlg.isConnected) return;
       st.next = next;
       st.data = data;
       st.counts = counts;
+      st.leads = leads;
       st.changed = changedKeys(before, boardSigs());
       draw();
       setStamp(stamp, !!before, st.changed.size, "row");
@@ -727,7 +802,7 @@ export function openKitBoard({ staff, date = "" } = {}) {
         ${card("Shelf · counted", counted, c ? (off ? "warn" : "ok") : "")}
         ${card("Shelf · digital", `${qty(p.stock.shelf)}<small>In the portal now</small>`)}
         ${card("JT storage", `${qty(p.stock.jt)}<small>In the portal now</small>`)}
-      </div></div>`;
+      </div>${missedLeadsHtml(st.leads && st.leads.get(p.id))}</div>`;
   }
 
   function groupHtml({ p, rows }) {
@@ -836,6 +911,13 @@ function injectCss() {
 .kdx-sc.is-ok .kdx-sc-flag{color:#166534}
 .kdx-sc.is-warn .kdx-sc-flag{color:#92400e}
 .kdx-fix{margin-top:6px;padding:5px 12px;font-size:12.5px}
-.lh-dialog.kdx-mr{width:min(520px,94vw)}`;
+.lh-dialog.kdx-mr{width:min(520px,94vw)}
+.kdx-leads{margin-top:8px;padding:10px 12px;border-radius:10px;background:#fffbeb;border:1px solid #fde68a;font-size:13px;color:#0f172a}
+.kdx-leads p{margin:0}
+.kdx-leads ul{list-style:none;margin:8px 0 0;padding:0}
+.kdx-leads li{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:6px 0;border-top:1px solid #fde68a}
+.kdx-leads li .kdx-fix{margin-top:0;flex:none}
+.kdx-leads .kdx-leads-left{margin-top:8px;color:#92400e;font-weight:600}
+.kdx-leads .kdx-leads-ok{margin-top:8px;color:#166534;font-weight:600}`;
   document.head.appendChild(s);
 }

@@ -32,7 +32,7 @@ import { showToast } from "./utils.js";
 import { mountReceivePo, deliveryStatus } from "./receive-po.js";
 import { listWaitingDockets } from "./scanner-api.js";
 import { renderKits } from "./inventory-kits.js";
-import { openKitDays, openKitBoard } from "./kit-days.js";
+import { openKitDays, openKitBoard, findMissedRestocks, missedLeadsHtml, missedRestockDialog } from "./kit-days.js";
 import { openProductImport, exportProductsCsv } from "./inventory-import.js";
 import { renderNotifications } from "./notifications.js";
 import { renderServiceLinks } from "./service-links.js";
@@ -730,8 +730,21 @@ export async function mountInventory(container, { param = "", staff = null } = {
         fetchStaffList().catch(() => []),
         listKitDays(new Date(Date.now() - 14 * 864e5), new Date(Date.now() + 864e5)).catch(() => []),
       ]);
-      st.kitNow = { kits, staffList, days };
+      st.kitNow = { kits, staffList, days, leads: null };
       drawKitsNow();
+      // The Shelf shortfall, matched to kits that went up by a whole vial: worked out after the page shows
+      const people = new Map();
+      staffList.forEach((s) => { if (s.injector === true || s.carriesKit === true) people.set(String(s.id || s.uid), s.name || "Unnamed"); });
+      kits.forEach((k) => { if (k.staffUid && !people.has(k.staffUid)) people.set(k.staffUid, k.staffName || "Unnamed"); });
+      const now = st.kitNow;
+      findMissedRestocks({ products: st.products, counts: st.counts, people })
+        .then((leads) => {
+          if (st.kitNow !== now || !leads.size) return;
+          now.leads = leads;
+          const el = body.querySelector('[data-role="kst"]');
+          if (el) el.innerHTML = kitStockHtml();
+        })
+        .catch((err) => console.warn("Missed restocks not checked:", err));
     } catch (err) {
       console.error("Kits not loaded:", err);
       if (box.isConnected) box.innerHTML = `<div class="tm-empty is-error">${esc(errText(err, "Couldn't load everyone's kits. Try again."))}</div>`;
@@ -819,9 +832,24 @@ export async function mountInventory(container, { param = "", staff = null } = {
           ${card("Shelf · digital", `${vials(p.stock.shelf)}<small>In the portal now</small>`, lowAt(p, "shelf") ? "warn" : "")}
           ${card("JT storage", `${vials(p.stock.jt)}<small>In the portal now</small>`, lowAt(p, "jt") ? "warn" : "")}
           ${card("In kits", inKits)}
-        </div></section>`;
+        </div>${missedLeadsHtml(st.kitNow.leads && st.kitNow.leads.get(p.id))}</section>`;
     }).join("");
   }
+
+  // Kits → Stock now → Record it: a vial that went into a kit without being recorded
+  async function recordKitLead(btn) {
+    if (btn.disabled) return;
+    const [pid, i] = btn.dataset.lead.split("|");
+    const m = st.kitNow && st.kitNow.leads && st.kitNow.leads.get(pid);
+    const l = m && m.leads[Number(i)];
+    if (!l) return;
+    btn.disabled = true;
+    const saved = await missedRestockDialog({ p: m.p, uid: l.uid, name: l.name, count: l.count, which: l.which,
+      day: l.day, vials: l.vials, staff });
+    if (btn.isConnected) btn.disabled = false;
+    if (saved) await load();
+  }
+
   function drawKitsNow() {
     const box = body.querySelector('[data-role="kitsnow"]');
     if (!box || !st.kitNow) return;
@@ -838,7 +866,7 @@ export async function mountInventory(container, { param = "", staff = null } = {
     const count = (fn) => people.filter(fn).length;
     injectKitStockCss();
     box.innerHTML = `
-      ${kitStockHtml()}
+      <div data-role="kst">${kitStockHtml()}</div>
       <div class="kt-stats">
         ${tile(count((x) => x.kits.length), "Carrying a kit")}
         ${tile(kits.reduce((a, k) => a + k.sealed, 0), "Unopened vials")}
@@ -6624,6 +6652,8 @@ export async function mountInventory(container, { param = "", staff = null } = {
       return;
     }
     if (e.target.closest('[data-act="kit-board"]')) { openKitBoard({ staff }); return; }
+    const kl = e.target.closest("[data-lead]");
+    if (kl) { recordKitLead(kl); return; }
     if (e.target.closest('[data-act="kit-from-shelf"]')) { openSetKit("", "shelf"); return; }
     if (e.target.closest('[data-act="set-kit"]')) { openSetKit(); return; }
     const kset = e.target.closest("[data-ktset]");
