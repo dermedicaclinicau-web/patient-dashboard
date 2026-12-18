@@ -244,6 +244,7 @@ const blank = () => ({ note: "", remind: "", reason: "", until: "", sms: null, s
 const allDefault = (r) => !!r && (r.dnc || /moved|pregnan|breastfeed|passed|deceased/i.test(r.label));
 const errText = (err, fallback) => (err && err.code === "permission-denied"
   ? "You don't have access to Recall. Check Recall access in Staff, and that the Firestore rules are published."
+  : err && err.code === "UNAUTHORIZED" ? "Your login has timed out. Log out and back in, then try again"
   : (err && err.message) || fallback);
 const dncTitle = (c) => `On the do-not-contact list${c.dncWhy ? ` (${c.dncWhy})` : ""}. ` +
   "No recall texts or emails. Calls and messages about their care are fine.";
@@ -446,6 +447,7 @@ export function mountRecall(container, { staff = null } = {}) {
   let offer = null;           // the text (or email) offered after a missed call
   let quietNote = "";
   let barHide = 0;
+  let lastErr = "";   // why the last save didn't go through (shown on the bar)
 
   // On a call (after pressing Call): { id, start }. A calling session: { ids, calls, booked, paused, done, waitMore }.
   let call = null, callTick = 0;
@@ -1626,19 +1628,26 @@ export function mountRecall(container, { staff = null } = {}) {
   async function act(op, extraBody, { id = sel, label = "Saving", btn = null } = {}) {
     if (!id) return false;
     if (pend && pend.id === id && !(await commit())) return false;   // the call logged just before goes first
-    if (saving.has(id)) { showToast("Still saving the last change. One moment."); return false; }
+    if (saving.has(id)) { lastErr = "Still saving the last change"; showToast("Still saving the last change. One moment."); return false; }
     const c = findCard(id);
     saving.set(id, label);
     if (btn) btn.disabled = true;
     drawList();
     if (id === sel) drawPanel(true);
     try {
+      lastErr = "";
       const res = await callApi({ action: "recall", op, id, ...extraBody });
-      if (res && res.problem) { showToast(`${c && c.patientName ? `${c.patientName}: ` : ""}${res.problem}`); return false; }
+      if (res && res.problem) {
+        lastErr = String(res.problem);
+        showToast(`${c && c.patientName ? `${c.patientName}: ` : ""}${res.problem}`);
+        return false;
+      }
       scheduleCounts(800);
       if (sel === id && !inRows(id)) keepOpen(id);
       return true;
     } catch (err) {
+      console.error(`Recall ${op} failed:`, err);
+      lastErr = errText(err, "No answer from the server");
       showToast(`${c && c.patientName ? `${c.patientName}: ` : ""}${errText(err, "Couldn't save. Try again.")}`);
       return false;
     } finally {
@@ -1721,7 +1730,7 @@ export function mountRecall(container, { staff = null } = {}) {
     if (bar && bar.id === p.id) bar.state = "saving";
     drawUndo();
     const ok = await act("log", p.body, { id: p.id, label: `Saving: ${p.label}` });
-    if (bar && bar.id === p.id) bar.state = ok ? "saved" : "failed";
+    if (bar && bar.id === p.id) { bar.state = ok ? "saved" : "failed"; bar.why = ok ? "" : lastErr; }
     if (!ok) {
       if (offer && offer.id === p.id) offer = null;
       if (root.isConnected && sel !== p.id) {
@@ -1807,7 +1816,7 @@ export function mountRecall(container, { staff = null } = {}) {
       const ic = bar.state === "failed" ? I.x : bar.state === "wait" ? I.clock : I.check;
       const st = bar.state === "wait" ? `<small>Saving in <b data-role="undoLeft">${secsLeft()}s</b></small>`
         : bar.state === "saving" ? "<small>Saving…</small>"
-        : bar.state === "failed" ? "<small>Couldn't save. It's open again so you can try again.</small>"
+        : bar.state === "failed" ? `<small>Couldn't save${bar.why ? `: ${esc(bar.why.replace(/[.\s]+$/, ""))}` : ""}. It's open again so you can try again.</small>`
         : "<small>Saved</small>";
       line = `<div class="rc-ub-line is-${bar.state}"><span class="rc-ub-ic">${ic}</span>
         <span class="rc-ub-t"><strong>${esc(bar.text)}</strong> ${st}</span>
