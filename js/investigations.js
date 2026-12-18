@@ -5,7 +5,7 @@
 import {
   INV_OUTCOMES, MOVE_TYPES, PO_STATUS, KIT_FLOW_LABELS, listInvestigations, getInvestigation, investigationEvidence,
   kitOvernightEvidence, saveRecount, allowAloneRecount, closeInvestigation, peekInvestigation,
-  listProducts, plural, unitPlural, myUid, dayKey, closeMatchedInvestigations,
+  listProducts, plural, unitPlural, myUid, dayKey, closeMatchedInvestigations, isKitProduct,
 } from "./inventory-api.js";
 import { can } from "./perms.js";
 import { billingCheck, BC_TYPES } from "./billing-check-api.js";
@@ -460,6 +460,16 @@ function clearOldDialog(open, staff, onDone) {
   drawList();
 }
 
+// Trace (kit-trace.js), loaded the first time it's opened: the week around the day the investigation was opened
+function openTrace(x, staff) {
+  const k = /^\d{4}-\d{2}-\d{2}$/.test(x.dateKey || "") ? x.dateKey : dayKey(x.openedAt || new Date());
+  const shift = (n) => { const [y, m, d] = k.split("-").map(Number); return dayKey(new Date(y, m - 1, d + n)); };
+  const today = dayKey();
+  import("./kit-trace.js")
+    .then((m) => m.openKitTrace({ staff, productId: x.productId, from: shift(-6), to: shift(2) > today ? today : shift(2) }))
+    .catch((err) => { console.error("Trace not opened:", err); showToast("Couldn't open Trace. Try again."); });
+}
+
 /* ===================== One investigation ===================== */
 
 export async function mountInvestigation(container, { id, staff } = {}) {
@@ -531,6 +541,9 @@ export async function mountInvestigation(container, { id, staff } = {}) {
       <p class="muted">${esc(whereText(x))} · ${c.kit
         ? `Overnight kit check, Start of Day ${esc(niceKey(x.dateKey) || day(x.openedAt))}`
         : `Opening count ${esc(day(x.openedAt))} by ${esc(x.openedBy || "—")}`}${x.countNote ? ` · “${esc(x.countNote)}”` : ""}</p></div>
+    ${c.p && isKitProduct(c.p) && !c.blind && (canManage || can("inventory.jt"))
+      ? `<button type="button" class="lh-btn" data-act="trace"
+          title="Every place it's kept: what's really missing, and what only moved without being recorded">Trace</button>` : ""}
     ${pill(x)}</div>`;
 
   const stepperHtml = () => `<ol class="ivx-steps">${stepsOf(x).map((s, i) => `<li class="is-${s.state}">
@@ -947,6 +960,7 @@ export async function mountInvestigation(container, { id, staff } = {}) {
     }
     const a = e.target.closest("[data-act]");
     if (!a || busy) return;
+    if (a.dataset.act === "trace") { openTrace(x, staff); return; }
     if (a.dataset.act === "show") {
       busy = true;
       a.disabled = true;

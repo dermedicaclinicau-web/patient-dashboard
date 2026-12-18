@@ -285,7 +285,7 @@ function batchTrail(p, moves, lots, kits) {
     if (!x.expiry && isKey(e)) x.expiry = e;
     return x;
   };
-  let loose = 0;
+  let loose = 0, setLoose = 0;
   moves.forEach((m) => {
     if (m.type === "undo" || m.undone) return;
     const lines = Array.isArray(m.lines) ? m.lines : [];
@@ -309,6 +309,18 @@ function batchTrail(p, moves, lots, kits) {
       const du = Number(m.discardUnits);
       if (Number.isFinite(du)) loose += Math.max(0, du - kitVials * per);
     }
+    // A kit set by hand (e.g. moved over from the old app): stock that never came in through the portal
+    if (m.type === "kit-count" && m.reason === "Kit set by admin") {
+      let vials = 0;
+      lines.forEach((l) => {
+        const d = Number(l.delta) || 0;
+        if (l.loc !== "kit" || !d) return;
+        row(l.batch, l.expiry).fixed += d * per;
+        vials += d;
+      });
+      const rest = r1((Number(m.deltaUnits) || 0) - vials * per);   // units in an opened vial: no batch saved
+      if (isOff(rest)) setLoose = r1(setLoose + rest);
+    }
   });
   lots.forEach((l) => { if ((l.loc === "shelf" || l.loc === "jt") && l.qty) row(l.batch, l.expiry).store += l.qty * per; });
   kits.forEach((k) => { if (k.productId === p.id) row(k.batch, k.expiry).kits += k.sealed * (k.dosePer || per) + k.open; });
@@ -316,8 +328,9 @@ function batchTrail(p, moves, lots, kits) {
     .map((x) => ({ ...x, gone: r1(x.came + x.fixed - x.store - x.kits - x.used - x.opened - x.discarded - x.out) }))
     .filter((x) => [x.came, x.fixed, x.store, x.kits, x.used, x.opened, x.discarded, x.out].some(isOff))
     .sort((a, b) => (a.expiry || "9999").localeCompare(b.expiry || "9999"));
-  return { list, loose: r1(loose) };
+  return { list, loose: r1(loose), setLoose };
 }
+
 
 /* ---------- The window ---------- */
 
@@ -542,9 +555,10 @@ export function openKitTrace({ staff, productId, from = "", to = "" } = {}) {
           <td class="n">${fmt(x.came)}</td><td class="n">${signed(x.fixed)}</td><td class="n">${fmt(x.store)}</td><td class="n">${fmt(x.kits)}</td>
           <td class="n">${fmt(x.used + x.opened)}</td><td class="n">${fmt(x.discarded + x.out)}</td><td class="n ktr-un">${esc(gone(x))}</td></tr>`).join("")}</tbody>
       </table></div>` : '<p class="ktr-note">No batches recorded yet.</p>'}
-      <p class="ktr-note">Corrected: Shelf and JT storage counts, starting stock and investigations. Not accounted for includes
-        differences accepted at kit counts. Used on patients includes vials opened in storage.${t.loose
-          ? ` ${fmt(t.loose)} ${esc(d.u)} were discarded from opened vials without their batch, so they can't be placed in a batch above.` : ""}</p></section>`;
+      <p class="ktr-note">Corrected: Shelf and JT storage counts, starting stock, investigations and kits set by hand. Not accounted for
+        includes differences accepted at kit counts. Used on patients includes vials opened in storage.${t.loose
+          ? ` ${fmt(t.loose)} ${esc(d.u)} were discarded from opened vials without their batch, so they can't be placed in a batch above.` : ""}${t.setLoose
+          ? ` ${fmt(Math.abs(t.setLoose))} ${esc(d.u)} in opened vials were set by hand without their batch, so a batch may show a little extra or missing.` : ""}</p></section>`;
   }
 
   load();
