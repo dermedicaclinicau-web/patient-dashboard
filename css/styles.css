@@ -19162,3 +19162,30 @@ dialog.lh-dialog.cmv-dlg { width: min(500px, calc(100vw - 2rem)); }
   .md-dt-q { flex-basis: 100%; }
   .md-donestrip em { display: none; }
 }
+
+/* My dashboard → Tasks → Scheduled */
+.md-st td.md-st-when strong { display: block; font-weight: 700; color: var(--text); }
+.md-st td.md-st-when small { display: block; font-size: .76rem; color: #2563eb; }
+.md-st tr.is-failed td { background: #fef2f2; }
+.md-st tr.is-failed td.md-st-when small { font-weight: 700; color: #b91c1c; }
+.md-st-err { display: block; margin-top: 3px; font-size: .76rem; color: #b91c1c; }
+.md-st-acts { display: inline-flex; flex-wrap: wrap; justify-content: flex-end; gap: 4px; }
+.md-st-acts .lh-btn { padding: .25rem .55rem; font-size: .78rem; }
+.md-st-acts .md-st-no { color: #b91c1c; }
+.md-dt-bar .md-link { margin-left: auto; }
+
+/* Mine: one line for scheduled emails (blue; red if one didn't go) */
+.md-donestrip.md-schedstrip { border-color: #bfdbfe; background: #eff6ff; }
+.md-donestrip.md-schedstrip:hover { border-color: #2563eb; }
+.md-schedstrip .md-donestrip-ic { background: #2563eb; }
+.md-schedstrip .md-donestrip-ic svg { width: 16px; height: 16px; }
+.md-schedstrip strong, .md-schedstrip em { color: #1d4ed8; }
+.md-donestrip.md-schedstrip.is-bad { border-color: #fecaca; background: #fef2f2; }
+.md-schedstrip.is-bad .md-donestrip-ic { background: #dc2626; }
+.md-schedstrip.is-bad strong, .md-schedstrip.is-bad em { color: #b91c1c; }
+.md-donestrip + .md-donestrip { margin-top: 6px; }
+
+@media (max-width: 700px) {
+  .md-st-acts { justify-content: flex-start; }
+  .md-dt-bar .md-link { margin-left: 0; }
+}

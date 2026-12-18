@@ -37,7 +37,7 @@ const schedTo = (s) => (s.category === "patient"
   : `${(s.staffIds || []).length} staff member${(s.staffIds || []).length === 1 ? "" : "s"}`);
 const plural = (n, w) => `${n} ${w}${n === 1 ? "" : "s"}`;
 
-function schedError(err) {
+export function schedError(err) {
   switch (err && err.code) {
     case "FORBIDDEN": return "Only the person who scheduled it, or someone who builds task types, can change it.";
     case "NOT_WAITING": return "It has already been sent or cancelled.";
@@ -66,7 +66,7 @@ async function withImages(html) {
 }
 
 // Reads one email back: a sent one (r) or a scheduled one (scheduled = true)
-function openEmail(r, scheduled) {
+export function openEmail(r, scheduled) {
   const dlg = document.createElement("dialog");
   dlg.className = "lh-dialog th-dialog";
   const to = scheduled

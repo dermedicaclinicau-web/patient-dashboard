@@ -11,7 +11,8 @@ import {
 } from "./inventory-api.js";
 import { listMySubmissions } from "./form-submissions.js";
 import { db } from "./firebase-config.js";
-import { doc, getDoc, getDocs, collection, query, where, FieldPath } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
+import { doc, getDoc, getDocs, collection, query, where, limit, FieldPath } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
+import { confirmDialog } from "./dialog.js";
 import { showSoapPanel } from "./soap-panel.js";
 import { parseRecordDate } from "./transcripts.js";
 import { callApi } from "./appointments.js";
@@ -46,6 +47,7 @@ const ICON = {
   note: '<path d="M14 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9z"/><polyline points="14 3 14 9 20 9"/><line x1="8" y1="14" x2="14" y2="14"/>',
   cal: '<rect x="3" y="4" width="18" height="18" rx="2"/><line x1="16" y1="2" x2="16" y2="6"/><line x1="8" y1="2" x2="8" y2="6"/><line x1="3" y1="10" x2="21" y2="10"/>',
   chev: '<polyline points="6 9 12 15 18 9"/>',
+  clock: '<circle cx="12" cy="12" r="9"/><polyline points="12 7 12 12 15 14"/>',
   info: '<circle cx="12" cy="12" r="10"/><line x1="12" y1="16" x2="12" y2="12"/><line x1="12" y1="8" x2="12.01" y2="8"/>',
   chat: '<path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/>',
   refund: '<path d="M3 12a9 9 0 1 0 3-6.7"/><polyline points="3 3 3 9 9 9"/><path d="M12 8v8"/>',
@@ -147,6 +149,14 @@ async function myDoneTasks(ids, name) {
   const ms = (t) => toMs(t.completedAt || t.updatedAt);
   const since = Date.now() - 90 * DAY;
   return [...seen.values()].filter((t) => !isTaskOpen(t) && ms(t) >= since).sort((a, b) => ms(b) - ms(a));
+}
+// Emails from Task Manager waiting to go out (the same list as Task history → Scheduled), soonest first
+const SCHED_WAITING = ["scheduled", "failed", "sending"];
+async function scheduledEmails() {
+  const snap = await getDocs(query(collection(db, "task_scheduled"), where("status", "in", SCHED_WAITING), limit(200)));
+  return snap.docs.map((d) => ({ id: d.id, ...d.data() }))
+    .filter((s) => SCHED_WAITING.includes(s.status))
+    .sort((a, b) => (Number(a.sendAtMs) || 0) - (Number(b.sendAtMs) || 0));
 }
 
 // Recall call-backs due today (or missed on an earlier day) for me. Uses the same query as Recall's "My calls" count.
@@ -397,6 +407,7 @@ export async function mountMyDashboard(container, { staff } = {}) {
   let doneFrom = "";       // who assigned it ("" = anyone)
   let doneWho = "";        // "" anyone, "me", "other"
   let doneSort = { k: "done", dir: -1 };
+  let schedScope = "mine";   // Scheduled tab: "mine" or "all"
   // For me: by any of my staff IDs, or my name. doneByMe: I'm the one who ticked it.
   const nmMe = (s) => String(s || "").toLowerCase().replace(/\s+/g, " ").trim();
   const myIdList = () => [...new Set([myUid(), staff && staff.id, staff && staff.staffId, staff && staff.uid].filter(Boolean).map(String))];
@@ -404,6 +415,9 @@ export async function mountMyDashboard(container, { staff } = {}) {
     || (!!t.assignedToName && nmMe(t.assignedToName) === nmMe(staff && staff.name));
   const doneByMe = (t) => !!t.completedBy && nmMe(t.completedBy) === nmMe(staff && staff.name);
   const doneMs = (t) => toMs(t.completedAt || t.updatedAt);
+  // A scheduled email I set up (by login if it was saved, otherwise by name)
+  const isMineSched = (s) => (!!s.createdByUid && s.createdByUid === myUid())
+    || (!!s.createdBy && nmMe(s.createdBy) === nmMe(staff && staff.name));
 
   // "Updated 2 min ago", kept current while the page is open
   const updatedEl = root.querySelector('[data-role="updated"]');
@@ -422,7 +436,7 @@ export async function mountMyDashboard(container, { staff } = {}) {
     const todayKey = dayKey();
     const reviewsP = safe(myUnseenReviews(me0), []);
     const toReviewP = isAdmin() && show("days") ? safe(daysToReview(), null) : Promise.resolve(null);
-    const [products, lots, kits, loans, rels, myReqs, usage, records, shorts, pos, allReqs, countsToday, appts, tasks, openCounts, allShorts, notes, formsT, invs, unrec, countCfg, myDay, myCreated, callBacks, refunds, sodOff, myDone] = await Promise.all([
+    const [products, lots, kits, loans, rels, myReqs, usage, records, shorts, pos, allReqs, countsToday, appts, tasks, openCounts, allShorts, notes, formsT, invs, unrec, countCfg, myDay, myCreated, callBacks, refunds, sodOff, myDone, sched] = await Promise.all([
       safe(listProducts(), []),
       safe(listAllLots(), []),
       safe(listKits(), []),
@@ -452,6 +466,7 @@ export async function mountMyDashboard(container, { staff } = {}) {
       safe(openRefunds(), []),
       safe(isStartOfDayOff(), false),
       show("tasks") ? safe(myDoneTasks(myIdList(), staff && staff.name), null) : [],
+      show("tasks") ? safe(scheduledEmails(), null) : null,
     ]);
     if (!root.isConnected) return;
     const [reviewNotes, dayReview] = await Promise.all([reviewsP, toReviewP]);
@@ -586,6 +601,12 @@ export async function mountMyDashboard(container, { staff } = {}) {
     const myOverdue = tasks.filter((t) => isMine(t) && t.dueDate && t.dueDate < todayKey).length;
     if (myOverdue) att.push({ tone: "bad", ttab: "mine",
       text: `${myOverdue} of your task${myOverdue === 1 ? " is" : "s are"} overdue`, act: "View" });
+    // A scheduled email of mine that didn't go
+    const schedFailed = (sched || []).filter((s) => s.status === "failed" && isMineSched(s));
+    if (schedFailed.length) att.push({ tone: "bad", ttab: "scheduled",
+      text: schedFailed.length === 1
+        ? `Scheduled email not sent: ${schedFailed[0].taskName || "Email"}${schedFailed[0].patientName ? ` (${schedFailed[0].patientName})` : ""}`
+        : `${schedFailed.length} scheduled emails weren't sent`, act: "View" });
     // Start of Day: injectors holding a kit who haven't done today's count (e.g. pressed "Remind me later")
     const sodPending = canKit && !sodOff && !(myDay && (myDay.start || myDay.end))
       && myKits.some((k) => { const p = byId.get(k.productId); return p && p.active && isKitProduct(p); });
@@ -808,7 +829,7 @@ export async function mountMyDashboard(container, { staff } = {}) {
     /* ---------- Tasks: mine, ones I assigned, everyone ---------- */
     const in7 = dayKey(new Date(Date.now() + 7 * DAY));
     const sortDue = (a, b) => String(a.dueDate || "9999").localeCompare(String(b.dueDate || "9999"));
-    taskState = { tasks, myCreated, myDone: myDone || [], doneErr: myDone === null };
+    taskState = { tasks, myCreated, myDone: myDone || [], doneErr: myDone === null, sched };
     const taskLists = () => {
       const ts = taskState.tasks;
       return {
@@ -986,13 +1007,96 @@ export async function mountMyDashboard(container, { staff } = {}) {
       if (el) el.innerHTML = doneListHtml();
     };
 
+    // Scheduled: emails waiting to go out
+    const tmrKey = (() => { const d = new Date(today); d.setDate(d.getDate() + 1); return dayKey(d); })();
+    const sendDay = (ms) => {
+      ms = Number(ms) || 0;
+      if (!ms) return "—";
+      const d = new Date(ms);
+      const k = dayKey(d);
+      const day = k === todayKey ? "Today" : k === tmrKey ? "Tomorrow"
+        : d.toLocaleDateString("en-AU", { weekday: "short", day: "numeric", month: "short" });
+      return `${day}, ${tShort(ms)}`;
+    };
+    const inText = (ms) => {
+      const m = Math.round(((Number(ms) || 0) - Date.now()) / 60000);
+      if (m <= 0) return "Any moment now";
+      if (m < 60) return `in ${m} min`;
+      const h = Math.round(m / 60);
+      if (h < 24) return `in ${h} h`;
+      const d = Math.round(h / 24);
+      return `in ${d} day${d === 1 ? "" : "s"}`;
+    };
+    const schedTo = (s) => {
+      if (s.category === "patient") {
+        const n = s.patientName || s.to || "The patient";
+        return s.patientId ? `<a href="#/patient/${encodeURIComponent(s.patientId)}">${esc(n)}</a>` : esc(n);
+      }
+      const n = (s.staffIds || []).length;
+      return `${n} staff member${n === 1 ? "" : "s"}`;
+    };
+    const schedRowHtml = (s) => {
+      const failed = s.status === "failed";
+      const sending = s.status === "sending";
+      const id = esc(s.id);
+      return `<tr class="${failed ? "is-failed" : ""}">
+        <td data-l="Sends" class="md-st-when"><strong>${esc(sendDay(s.sendAtMs))}</strong>
+          <small>${esc(failed ? "Not sent" : sending ? "Sending now…" : inText(s.sendAtMs))}</small></td>
+        <td class="md-dt-task"><button type="button" class="md-dt-open" data-sched-act="preview" data-sched-id="${id}" title="Read the email">
+            <span class="md-dt-title">${esc(s.taskName || s.subject || "Email")}</span></button>
+          ${s.subject && s.subject !== s.taskName ? `<small class="md-dt-note">${esc(s.subject)}</small>` : ""}
+          ${failed && s.lastError ? `<small class="md-st-err">${esc(s.lastError)}</small>` : ""}</td>
+        <td data-l="To">${schedTo(s)}</td>
+        <td data-l="By">${isMineSched(s) ? "<b>You</b>" : esc(s.createdBy || "—")}</td>
+        <td class="md-dt-act">${sending ? "" : `<div class="md-st-acts">
+          <button type="button" class="lh-btn is-quiet" data-sched-act="when" data-sched-id="${id}">Change time</button>
+          <button type="button" class="lh-btn is-quiet" data-sched-act="now" data-sched-id="${id}">Send now</button>
+          <button type="button" class="lh-btn is-quiet md-st-no" data-sched-act="cancel" data-sched-id="${id}">Don't send</button></div>`}</td>
+      </tr>`;
+    };
+    const schedTabHtml = () => {
+      const all = taskState.sched || [];
+      const mine = all.filter(isMineSched);
+      const list = schedScope === "all" ? all : mine;
+      const bar = `<div class="md-dt-bar">
+        <div class="md-dt-seg" role="group" aria-label="Whose emails">
+          <button type="button" data-sched-scope="mine" aria-pressed="${schedScope === "mine"}">Scheduled by me (${mine.length})</button>
+          <button type="button" data-sched-scope="all" aria-pressed="${schedScope === "all"}">Everyone (${all.length})</button></div>
+        <a class="md-link" href="#/tasks/history/scheduled">Open Task history</a></div>`;
+      if (!list.length) {
+        return bar + `<p class="tb-none">${schedScope === "all" ? "No emails are waiting to be sent."
+          : "You have no emails waiting to be sent. In Task Manager, choose <strong>Schedule</strong> instead of Send email."}</p>`;
+      }
+      return bar + `<div class="md-dt-wrap"><table class="md-dt md-st">
+        <thead><tr><th>Sends</th><th>Task</th><th>To</th><th>By</th><th><span class="sr-only">Actions</span></th></tr></thead>
+        <tbody>${list.map(schedRowHtml).join("")}</tbody></table></div>`;
+    };
+    const schedStrip = () => {
+      const mine = (taskState.sched || []).filter(isMineSched);
+      if (!mine.length) return "";
+      const failedN = mine.filter((s) => s.status === "failed").length;
+      const next = mine.find((s) => s.status === "scheduled") || mine[0];
+      return `<button type="button" class="md-donestrip md-schedstrip${failedN ? " is-bad" : ""}" data-ttab="scheduled">
+        <span class="md-donestrip-ic" aria-hidden="true">${svg(ICON.clock)}</span>
+        <span><strong>${failedN ? `${failedN} scheduled email${failedN === 1 ? "" : "s"} not sent`
+          : `${mine.length} email${mine.length === 1 ? "" : "s"} scheduled`}</strong>
+          <small>Next: ${esc(sendDay(next.sendAtMs))} · ${esc(next.taskName || next.subject || "Email")}</small></span>
+        <em>See them →</em></button>`;
+    };
+
     const tasksInner = () => {
       const { mineList, createdList, dueNowList, doneRecent } = taskLists();
       const doneWeek = taskState.myDone.filter((t) => now - doneMs(t) < 7 * DAY).length;
-      const tab = readTaskTab();
-      const tabs = `<div class="md-ttabs">${[["mine", `Mine (${mineList.length})`], ["done", `Done${doneWeek ? ` (${doneWeek})` : ""}`],
+      const hasSched = taskState.sched !== null && taskState.sched !== undefined;
+      const schedMineN = hasSched ? taskState.sched.filter(isMineSched).length : 0;
+      let tab = readTaskTab();
+      if (tab === "scheduled" && !hasSched) tab = "mine";
+      const tabs = `<div class="md-ttabs">${[["mine", `Mine (${mineList.length})`],
+        ...(hasSched ? [["scheduled", `Scheduled${schedMineN ? ` (${schedMineN})` : ""}`]] : []),
+        ["done", `Done${doneWeek ? ` (${doneWeek})` : ""}`],
         ["created", `I assigned (${createdList.length})`], ["all", "Everyone"]]
         .map(([k, l]) => `<button type="button" class="md-ttab${tab === k ? " is-on" : ""}" data-ttab="${k}">${esc(l)}</button>`).join("")}</div>`;
+      if (tab === "scheduled") return tabs + schedTabHtml();
       if (tab === "done") {
         return tabs + (taskState.myDone.length ? doneSummaryHtml() + doneFiltersHtml() : "")
           + `<div class="md-done-list" data-role="done-list">${doneListHtml()}</div>`;
@@ -1022,7 +1126,7 @@ export async function mountMyDashboard(container, { staff } = {}) {
         ? group("Overdue", od, "from") + group("Today", td, "from") + group("Next 7 days", soon, "from")
           + group("Later", later, "from")
           + (!od.length && !td.length && !soon.length && !later.length ? '<p class="tb-none">Nothing due this week. 👍</p>' : "")
-        : '<p class="tb-none">Nothing assigned to you. 👍</p>') + strip;
+        : '<p class="tb-none">Nothing assigned to you. 👍</p>') + schedStrip() + strip;
     };
     drawTasks = () => {
       const el = body.querySelector('[data-role="tasks-card"]');
@@ -1295,7 +1399,73 @@ export async function mountMyDashboard(container, { staff } = {}) {
     });
   }
 
+  /* ---------- Scheduled emails: read, change time, send now, don't send (the same as Task history) ---------- */
+  const SCHED_BUSY = { reschedule: "Saving…", sendNow: "Sending…", cancel: "Cancelling…" };
+  async function schedAction(btn) {
+    const s = (taskState.sched || []).find((x) => x.id === btn.dataset.schedId);
+    if (!s) return;
+    const a = btn.dataset.schedAct;
+    let th;
+    try { th = await import("./task-history.js"); } catch (err) { console.error(err); showToast("Couldn't open that. Try again."); return; }
+    if (a === "preview") { th.openEmail(s, true); return; }
+    let payload = null;
+    let done = "";
+    if (a === "when") {
+      const { pickSendTime, fmtSendTime } = await import("./task-later.js");
+      const pick = await pickSendTime({ title: "Change when it's sent", confirmLabel: "Save", current: s.sendAtMs });
+      if (!pick) return;
+      payload = { op: "reschedule", id: s.id, sendAt: new Date(pick.ms).toISOString() };
+      done = `Now sending ${fmtSendTime(pick.ms)}`;
+    } else if (a === "now") {
+      const ok = await confirmDialog({
+        title: "Send it now?",
+        message: `“${s.taskName || "This email"}” goes ${s.category === "patient" ? `to ${s.patientName || s.to} ` : ""}straight away, with the appointments as they are now.`,
+        confirmLabel: "Send now", tone: "info",
+      });
+      if (!ok) return;
+      payload = { op: "sendNow", id: s.id };
+      done = "Sent";
+    } else if (a === "cancel") {
+      const ok = await confirmDialog({
+        title: "Don't send this email?",
+        message: "It's cancelled and won't be sent. Run the task again to schedule a new one.",
+        confirmLabel: "Don't send it", cancelLabel: "Keep it", tone: "danger",
+      });
+      if (!ok) return;
+      payload = { op: "cancel", id: s.id };
+      done = "Cancelled. It won't be sent.";
+    } else return;
+
+    const row = btn.closest("tr");
+    const btns = row ? [...row.querySelectorAll("button")] : [btn];
+    const label = btn.textContent;
+    btns.forEach((b) => { b.disabled = true; });
+    btn.textContent = SCHED_BUSY[payload.op] || "Saving…";
+    try {
+      await callApi({ action: "scheduleTaskEmail", ...payload });
+      if (payload.op === "reschedule") {
+        const ms = Date.parse(payload.sendAt);
+        taskState.sched = taskState.sched
+          .map((x) => (x.id === s.id ? { ...x, sendAtMs: ms, status: "scheduled", lastError: "" } : x))
+          .sort((x, y) => (Number(x.sendAtMs) || 0) - (Number(y.sendAtMs) || 0));
+      } else {
+        taskState.sched = taskState.sched.filter((x) => x.id !== s.id);
+      }
+      drawTasks();
+      showToast(done);
+      load().catch(() => {});
+    } catch (err) {
+      console.error("Scheduled email change failed:", err);
+      showToast(th.schedError(err));
+      if (btn.isConnected) { btns.forEach((b) => { b.disabled = false; }); btn.textContent = label; }
+    }
+  }
+
   root.addEventListener("click", (e) => {
+    const sa = e.target.closest("[data-sched-act]");
+    if (sa) { schedAction(sa); return; }
+    const sc = e.target.closest("[data-sched-scope]");
+    if (sc) { schedScope = sc.dataset.schedScope; drawTasks(); return; }
     // Patient names open the patient's page in a new tab, so My dashboard stays open
     const pl = e.target.closest('a[href^="#/patient/"]');
     if (pl && e.button === 0 && !e.ctrlKey && !e.metaKey && !e.shiftKey && !e.altKey) {
