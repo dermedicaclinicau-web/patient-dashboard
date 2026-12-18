@@ -10,6 +10,7 @@ let autoReload = () => false;
 let seen = { version: "", at: 0 };
 let waitTimer = null;
 let started = false;   // so logging in and out doesn't start extra timers
+let pauseUntil = 0;    // GitHub said "too many requests": don't ask for a while
 
 function deployedAt(v) {
   const m = /^(\d{4})(\d{2})(\d{2})-(\d{2})(\d{2})(\d{2})$/.exec(String((v && v.version) || ""));
@@ -19,11 +20,18 @@ function deployedAt(v) {
 async function fetchVersion() {
   // Changes once a minute (not every request), so the browser doesn't keep a long list of them
   const res = await fetch(`./version.json?m=${Math.floor(Date.now() / 60000)}`, { cache: "no-store" });
-  if (!res.ok) return null;   // 429 or an error: just try again next time
+  if (res.status === 429) { pauseUntil = Date.now() + 30 * 60000; return null; }   // leave GitHub alone for 30 minutes
+  if (!res.ok) return null;   // an error: just try again next time
   return res.json();
 }
 
 async function refreshNow(v, auto = false) {
+  // One careful way to update for the whole portal (app-update.js): only this page's files, never onto GitHub's error page
+  if (typeof window.dmUpdateNow === "function") {
+    const btn = !auto && banner ? banner.querySelector('[data-act="refresh"]') : null;
+    await window.dmUpdateNow({ btn });
+    return;
+  }
   if (banner) {
     const btn = banner.querySelector('[data-act="refresh"]');
     if (btn) { btn.disabled = true; btn.textContent = "Updating…"; }
@@ -56,6 +64,7 @@ function showBanner(v) {
 async function check(force = false) {
   if (!force && Date.now() - lastCheck < 60000) return; // at most once a minute
   if (document.hidden && !force) return;
+  if (Date.now() < pauseUntil) return;
   lastCheck = Date.now();
   let v = null;
   try { v = await fetchVersion(); } catch { return; }

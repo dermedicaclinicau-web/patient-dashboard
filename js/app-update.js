@@ -1,22 +1,27 @@
 // Keeps every open portal page, and the Dermedica Scan app, on the latest version.
-// Every few minutes it asks the website whether any of this page's own files (its scripts, styles and the page itself)
-// have changed since this device loaded them. If they have:
+// version.json (written by deploy.ps1) says which version is live: one small request every 5 minutes, only while the tab
+// is on screen. When there's a new version:
+//  · it waits 11 minutes first (GitHub Pages can hand out old copies for up to 10 minutes after a push)
 //  · the Scanner on its camera screen, with nothing being read or saved, updates by itself
-//  · everywhere else, a bar offers "Update now" (or "Later": it asks again in 30 minutes)
-// Any button with data-get-latest ("Get latest version") updates straight away.
-// Updating downloads the new files first, then reloads, so nobody ends up on a mix of old and new.
-// Nothing to remember when pushing: no version number.
+//  · anywhere else it updates at a quiet moment (nobody has touched the device for 10 minutes, or they change page)
+//  · never while recording, uploading a recording, or with something half-done on screen
+// Updating downloads only the files this page uses, never the whole site, then reloads.
+// If GitHub says "too many requests", it doesn't reload (that would land on GitHub's error page) and leaves it 30 minutes.
+// Any button with data-get-latest ("Get latest version") updates straight away. updates.js uses window.dmUpdateNow.
 
-const CHECK_EVERY = 5 * 60000;    // how often it asks the website
+const CHECK_EVERY = 5 * 60000;    // how often it asks (only while the tab is on screen)
 const FIRST_CHECK = 20000;        // the first time, once the page has loaded
 const SNOOZE = 30 * 60000;        // "Later"
-const AT_ONCE = 6;                // files asked about at the same time
-const LAST_KEY = "dm.updateSig";  // the change behind the last update, so a mix-up can never reload over and over
+const AT_ONCE = 4;                // files downloaded at the same time while updating
+const LAST_KEY = "dm.updateSig";  // the version last updated to, so a mix-up can never reload over and over
 const QUIET = true;               // updates install by themselves at a quiet moment, with no bar (false: show the bar)
 const IDLE_FOR = 10 * 60000;      // "quiet": nobody has touched the device for this long
+const CDN_WAIT = 11 * 60000;      // after a new version is first seen, before updating
+const BACKOFF = 30 * 60000;       // GitHub said "too many requests": leave it alone this long
 
-const running = new Map();        // file → the version this page is running
-let lastCheck = 0, checking = false, ready = false, readySig = "", snoozeUntil = 0, bar = null, updating = false;
+let lastCheck = 0, checking = false, ready = false, readySig = "", readyAt = 0, snoozeUntil = 0, bar = null, updating = false;
+let runningVer = "";              // the version this page started with
+let backoffUntil = 0;
 let lastInput = Date.now();
 ["pointerdown", "keydown", "wheel", "touchstart"].forEach((t) =>
   window.addEventListener(t, () => { lastInput = Date.now(); }, { capture: true, passive: true }));
@@ -43,14 +48,13 @@ function pageBusy() {
   }
   return false;
 }
-try { performance.setResourceTimingBufferSize(1000); } catch { /* older browsers */ }
+try { performance.setResourceTimingBufferSize(2000); } catch { /* older browsers */ }
 
-// A consultation recording in any tab on this device (recorder.js holds the "dm-mic" lock while recording or paused)
+// A recording in any tab on this device: recording or paused (dm-mic), or still uploading (dm-rec-…, until it's on the server)
 async function recordingActive() {
   try {
     if (!navigator.locks || !navigator.locks.query) return false;
     const s = await navigator.locks.query();
-    // Recording or paused (dm-mic), or a recording still uploading (recorder.js keeps dm-rec-… until it's on the server)
     return (s.held || []).some((l) => l.name === "dm-mic" || String(l.name).startsWith("dm-rec-"));
   } catch { return false; }
 }
@@ -59,7 +63,7 @@ const pageUrl = () => location.origin + location.pathname + location.search;
 // This site's own scripts and styles this page has loaded (Firebase and other sites are left out).
 // Kept with their ?v= so they match the copy the browser really has.
 function ownFiles() {
-  const out = new Set([pageUrl()]);
+  const out = new Set();
   performance.getEntriesByType("resource").forEach((e) => {
     try {
       const u = new URL(e.name);
@@ -68,36 +72,28 @@ function ownFiles() {
   });
   return [...out];
 }
-const stampOf = (r) => (r && r.ok ? r.headers.get("etag") || r.headers.get("last-modified") || "" : "");
-async function inBatches(list, fn) {
-  for (let i = 0; i < list.length; i += AT_ONCE) await Promise.all(list.slice(i, i + AT_ONCE).map(fn));
-}
 
-// The version this page loaded: read from the browser's own copy, so nothing is downloaded
-async function loadedStamp(url) {
-  if (!running.has(url)) {
-    const r = await fetch(url, { cache: "force-cache" }).catch(() => null);
-    running.set(url, stampOf(r));
-    if (r && r.body) r.body.cancel().catch(() => {});
+// Downloads fresh copies, a few at a time. Stops at the first "too many requests" and says so.
+async function refreshFiles(list) {
+  let limited = false;
+  for (let i = 0; i < list.length && !limited; i += AT_ONCE) {
+    await Promise.all(list.slice(i, i + AT_ONCE).map((url) => fetch(url, { cache: "reload" })
+      .then((r) => { if (r.status === 429) limited = true; return r.arrayBuffer(); })
+      .catch(() => {})));
   }
-  return running.get(url);
+  return !limited;
 }
 
-// version.json (written at every deploy) says which version is live. Asking for it is one request,
-// instead of one for every script and style. With every device behind the clinic's one address, that hit GitHub's limit.
-let runningVer = "";     // the version this page started with
-let readyFiles = [];     // the files that changed, if version.json lists them
-let backoffUntil = 0;    // GitHub said "too many": don't ask again for a while
 async function liveVersion() {
   const r = await fetch(`./version.json?m=${Math.floor(Date.now() / 60000)}`, { cache: "no-store" }).catch(() => null);
   if (!r) return null;
-  if (r.status === 429) { backoffUntil = Date.now() + 30 * 60000; return null; }
+  if (r.status === 429) { backoffUntil = Date.now() + BACKOFF; return null; }
   if (!r.ok) return null;
   try { return await r.json(); } catch { return null; }
 }
 
 async function check() {
-  // A tab in the background (or a computer left on another tab) doesn't ask at all; it checks when it's looked at again
+  // A tab in the background doesn't ask at all; it checks when it's looked at again
   if (ready || checking || updating || !navigator.onLine || document.hidden || Date.now() < backoffUntil) return;
   checking = true;
   lastCheck = Date.now();
@@ -112,10 +108,11 @@ async function check() {
   if (ver === last) { console.warn("Portal update: already updated to", ver); return; }
   ready = true;
   readySig = ver;
-  readyFiles = Array.isArray(v.files) ? v.files.filter((f) => typeof f === "string") : [];
-  console.log(`Portal update ready: version ${ver}`);
-  offer();
+  readyAt = Date.now();
+  console.log(`Portal update ready: version ${ver} (installs after ${CDN_WAIT / 60000} minutes, at a quiet moment)`);
 }
+
+const waitedForGitHub = () => Date.now() - readyAt >= CDN_WAIT;
 
 // The Scanner on its camera screen, with nothing being read or saved, no docket pages waiting and no window open
 async function scannerIdle() {
@@ -129,7 +126,7 @@ async function scannerIdle() {
 }
 
 async function offer() {
-  if (!ready || updating) return;
+  if (!ready || updating || !waitedForGitHub() || Date.now() < backoffUntil) return;
   if (await scannerIdle()) { update(); return; }
   if (QUIET) {
     if (Date.now() - lastInput >= IDLE_FOR && !pageBusy()) update();
@@ -137,31 +134,55 @@ async function offer() {
   }
   if (Date.now() >= snoozeUntil) showBar();
 }
-async function update(btn, soon = false) {
+
+// btn: someone pressed a button (straight away). soon: changing page (no random wait). Otherwise: by itself.
+async function update(btn = null, soon = false) {
   if (updating) return;
+  if (!btn && (!navigator.onLine || Date.now() < backoffUntil)) return;
   updating = true;
-  // Never reload over a recording, in this tab or another (the Consultation tab). It updates once the recording ends.
-  if (await recordingActive()) {
+  const label = btn ? btn.textContent : "";
+  const stop = () => {
     updating = false;
-    if (btn) window.alert("A consultation is being recorded. Get the latest version once it has finished.");
+    if (btn && btn.isConnected) { btn.disabled = false; btn.textContent = label; }
+  };
+  // Never over a recording, in this tab or another (the Consultation tab), or one still uploading
+  if (await recordingActive()) {
+    if (btn) window.alert("A consultation is being recorded or uploaded. Get the latest version once it has finished.");
     console.warn("Portal update waiting: a recording is in progress");
+    stop();
     return;
   }
-  // Updating by itself: wait a random 0–5 minutes, so the clinic's devices don't all download at once
+  // By itself: a random 0–5 minutes first, so the clinic's devices don't all go at once
   if (!btn && !soon) {
     await new Promise((res) => setTimeout(res, Math.random() * 5 * 60000));
     const inUse = Date.now() - lastInput < 60000 && !(await scannerIdle());
-    if (inUse || pageBusy() || (await recordingActive())) { updating = false; return; }   // tries again later
+    if (inUse || pageBusy() || (await recordingActive()) || Date.now() < backoffUntil) { stop(); return; }   // tries again later
   }
   if (btn) { btn.disabled = true; btn.textContent = "Updating…"; }
+
+  // The page itself first. If GitHub isn't answering properly, stay on this working page (no reload onto its error page).
+  const page = await fetch(pageUrl(), { cache: "reload" }).catch(() => null);
+  if (!page || !page.ok) {
+    if (page && page.status === 429) backoffUntil = Date.now() + BACKOFF;
+    console.warn("Portal update postponed: the website didn't answer", page ? page.status : "offline");
+    if (btn) window.alert("The portal's website is busy right now. Nothing is lost. Try again in a few minutes.");
+    stop();
+    return;
+  }
+  page.arrayBuffer().catch(() => {});
+  // Only the files this page uses (not the whole site)
+  if (!(await refreshFiles(ownFiles()))) {
+    backoffUntil = Date.now() + BACKOFF;
+    console.warn("Portal update postponed: GitHub said too many requests");
+    if (btn) window.alert("The portal's website is busy right now. Nothing is lost. Try again in a few minutes.");
+    stop();
+    return;
+  }
   if (readySig) { try { localStorage.setItem(LAST_KEY, readySig); } catch { /* private mode */ } }
-  // Only the files that changed (when version.json lists them), otherwise this page's scripts and styles
-  const list = readyFiles.length
-    ? [pageUrl(), ...readyFiles.map((f) => { try { return new URL(f, location.href).href; } catch { return ""; } }).filter(Boolean)]
-    : ownFiles();
-  await inBatches(list, (url) => fetch(url, { cache: "reload" }).then((r) => r.arrayBuffer()).catch(() => {}));
   location.reload();
 }
+// For updates.js: its "Refresh now" bar, and the login screen, update the same careful way
+window.dmUpdateNow = ({ btn = null, soon = false } = {}) => update(btn, soon);
 
 // "Get latest version": straight away. Mid-scan, it asks first (photos waiting to be saved are kept on the device).
 async function getLatest(btn) {
@@ -207,7 +228,7 @@ function showBar() {
 
 setTimeout(check, FIRST_CHECK);
 setInterval(() => {
-  if (ready) offer();                                         // the Scanner may have gone idle, or "Later" has passed
+  if (ready) offer();                                         // waiting for a quiet moment, or for "Later" to pass
   else if (Date.now() - lastCheck >= CHECK_EVERY) check();
 }, 30000);
 document.addEventListener("visibilitychange", () => {        // an iPad woken up, or a tab switched back to
@@ -216,9 +237,9 @@ document.addEventListener("visibilitychange", () => {        // an iPad woken up
   else if (Date.now() - lastCheck >= 60000) check();
 });
 window.addEventListener("online", () => { if (!ready) check(); });
-// Moving to another page: a natural moment to update (a short pause first, so the page just left can finish saving)
+// Changing page: a natural moment to update (a short pause first, so the page just left can finish saving)
 window.addEventListener("hashchange", () => {
-  if (!QUIET || !ready || updating) return;
-  setTimeout(() => { if (ready && !updating && !pageBusy()) update(null, true); }, 2000);   // changing page: update now
+  if (!QUIET || !ready || updating || !waitedForGitHub()) return;
+  setTimeout(() => { if (ready && !updating && !pageBusy()) update(null, true); }, 2000);
 });
 window.dmCheckUpdate = () => { lastCheck = 0; return check(); };   // for testing from the console
