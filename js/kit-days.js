@@ -13,7 +13,7 @@ const signed = (n) => `${n > 0 ? "+" : n < 0 ? "−" : ""}${fmt(Math.abs(n))}`;
 const sum = (list) => r1(list.reduce((a, e) => a + e.units, 0));
 const isOff = (n) => n !== null && Math.abs(n) >= 0.05;
 // How far a kit count can be off and still be fine (Products → Edit → How it's used), and the size of one vial
-const tolOf = (p) => ({ short: Math.max(0, Number(p && p.kitOkShort) || 0), over: Math.max(0, Number(p && p.kitOkOver) || 0),
+export const tolOf = (p) => ({ short: Math.max(0, Number(p && p.kitOkShort) || 0), over: Math.max(0, Number(p && p.kitOkOver) || 0),
   per: Number(p && p.dosePer) || 0, unit: String((p && p.stockUnit) || "vial"), dose: String((p && p.doseUnit) || "units") });
 // "" (no difference) · "ok" (within the accepted range) · "off"
 const levelOf = (d, tol) => (d === null || d === undefined || !isOff(d) ? ""
@@ -25,7 +25,7 @@ const tolNote = (tol, u) => {
 };
 // A difference that's about a whole number of vials (give or take the accepted range, or 5% of a vial):
 // most likely a vial went in or out without being recorded. → how many (+ in, − out), or 0
-function vialsOf(d, tol) {
+export function vialsOf(d, tol) {
   if (!isOff(d) || !(tol.per > 0)) return 0;
   const n = Math.round(d / tol.per);
   const rest = r1(d - n * tol.per);
@@ -60,6 +60,16 @@ const shortDay = (k) => keyDate(k).toLocaleDateString("en-AU", { day: "numeric",
 const rowDay = (k) => (k === dayKey() ? "Today" : keyDate(k).toLocaleDateString("en-AU", { weekday: "short", day: "numeric", month: "short" }));
 const timeOf = (d) => (d instanceof Date && !isNaN(d) ? d.toLocaleTimeString("en-AU", { hour: "numeric", minute: "2-digit" }) : "");
 const LOOK_BACK = 7;   // days read before the first one shown, to find the count it carries on from
+
+// Trace (kit-trace.js), loaded the first time it's opened. key: "productId" or "productId|day" (the week around that day)
+function openTrace(key, staff) {
+  const [pid, day = ""] = String(key || "").split("|");
+  const today = dayKey();
+  const to = day ? (addDays(day, 2) > today ? today : addDays(day, 2)) : today;
+  import("./kit-trace.js")
+    .then((m) => m.openKitTrace({ staff, productId: pid, from: day ? addDays(day, -6) : "", to }))
+    .catch((err) => { console.error("Trace not opened:", err); showToast("Couldn't open Trace. Try again."); });
+}
 
 // A day's numbers in one line, to see what changed after Refresh
 const daySig = (r) => [r.start && r.start.value, r.end && r.end.value, r.unitsIn, r.used, r.unitsOut, r.should, r.left].join("|");
@@ -97,7 +107,7 @@ const countOf = (part, pid) => {
 
 // Every day for one product, oldest first, with the balance carried from day to day. Each count resets the balance,
 // so a difference shows once, on the count that found it.
-function buildDays(pid, data, tol = { short: 0, over: 0, per: 0, unit: "vial", dose: "units" }) {
+export function buildDays(pid, data, tol = { short: 0, over: 0, per: 0, unit: "vial", dose: "units" }) {
   let bal = null;
   return [...data].map(([key, { day, events }]) => {
     const list = events.filter((e) => e.productId === pid);
@@ -209,6 +219,8 @@ export async function openKitDays({ staff, canAll = false, staffUid = "", name =
   }
 
   dlg.addEventListener("click", (e) => {
+    const tr = e.target.closest("[data-trace]");
+    if (tr) { openTrace(tr.dataset.trace, staff); return; }
     const fv = e.target.closest("[data-fixvial]");
     if (fv) { fixVial(fv.dataset.fixvial); return; }
     const rg = e.target.closest("[data-range]");
@@ -379,7 +391,9 @@ export async function openKitDays({ staff, canAll = false, staffUid = "", name =
           <small>${note}${x.c.batches.length ? ` · Batch ${esc(x.c.batches.join(", "))}` : ""}</small>
           ${hints.map((t) => `<small class="kdx-hint">${esc(t)}</small>`).join("")}
           ${canFix && x.vials > 0 ? `<button type="button" class="lh-btn kdx-fix" data-fixvial="${esc(`${pid}|${r.key}|${x.which}`)}">
-            Record the missed restock</button>` : ""}</span><span></span>${balance}</div>`;
+            Record the missed restock</button>` : ""}
+          ${canAll && x.lvl === "off" ? `<button type="button" class="lh-btn is-quiet kdx-fix" data-trace="${esc(`${pid}|${r.key}`)}">
+            Trace</button>` : ""}</span><span></span>${balance}</div>`;
     }
     const e = x.e;
     let main = esc(e.text || "");
@@ -620,6 +634,8 @@ export function openKitBoard({ staff, date = "" } = {}) {
     if (saved) load({ recheck: true });
   }
   dlg.addEventListener("click", (e) => {
+    const tr = e.target.closest("[data-trace]");
+    if (tr) { openTrace(tr.dataset.trace, staff); return; }
     const ld = e.target.closest("[data-lead]");
     if (ld) { if (!ld.disabled) recordLead(ld); return; }
     const a = e.target.closest("[data-act]");
@@ -797,7 +813,9 @@ export function openKitBoard({ staff, date = "" } = {}) {
           ? "Total matched, but the batches didn't" : `Digital said ${esc(String(c.system))} then`}</small>`;
     const card = (label, inner, tone = "") => `<div class="kdx-sc${tone ? ` is-${tone}` : ""}"><span>${esc(label)}</span>${inner}</div>`;
     return `<div class="kdx-stock${st.changed.has(`stock|${p.id}`) ? " is-changed" : ""}">
-      <span class="kdx-stock-h">Stock now</span>
+      <div class="kdx-stock-top"><span class="kdx-stock-h">Stock now</span>
+        <button type="button" class="lh-btn is-quiet kdx-fix" data-trace="${esc(`${p.id}|${st.key}`)}"
+          title="Every place it's kept: what's really missing, and what only moved without being recorded">Trace</button></div>
       <div class="kdx-stock-g">
         ${card("Shelf · counted", counted, c ? (off ? "warn" : "ok") : "")}
         ${card("Shelf · digital", `${qty(p.stock.shelf)}<small>In the portal now</small>`)}
@@ -918,6 +936,10 @@ function injectCss() {
 .kdx-leads li{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:6px 0;border-top:1px solid #fde68a}
 .kdx-leads li .kdx-fix{margin-top:0;flex:none}
 .kdx-leads .kdx-leads-left{margin-top:8px;color:#92400e;font-weight:600}
-.kdx-leads .kdx-leads-ok{margin-top:8px;color:#166534;font-weight:600}`;
+.kdx-leads .kdx-leads-ok{margin-top:8px;color:#166534;font-weight:600}
+.kdx-stock-top{display:flex;align-items:center;justify-content:space-between;gap:10px;margin:0 0 8px}
+.kdx-stock-top .kdx-stock-h{margin:0}
+.kdx-stock-top .kdx-fix{margin-top:0}
+.kdx-fix+.kdx-fix{margin-left:6px}`;
   document.head.appendChild(s);
 }

@@ -33,6 +33,7 @@ import { mountReceivePo, deliveryStatus } from "./receive-po.js";
 import { listWaitingDockets } from "./scanner-api.js";
 import { renderKits } from "./inventory-kits.js";
 import { openKitDays, openKitBoard, findMissedRestocks, missedLeadsHtml, missedRestockDialog } from "./kit-days.js";
+import { openKitTrace } from "./kit-trace.js";
 import { openProductImport, exportProductsCsv } from "./inventory-import.js";
 import { renderNotifications } from "./notifications.js";
 import { renderServiceLinks } from "./service-links.js";
@@ -229,7 +230,8 @@ const KST_CSS = `
 .kst-flag{font-weight:600}
 .kst-card.is-ok .kst-flag{color:#166534}
 .kst-card.is-warn .kst-flag{color:#92400e}
-.kst-card .inv-pd-fix{margin-top:8px}`;
+.kst-card .inv-pd-fix{margin-top:8px}
+.kst-acts{display:inline-flex;gap:8px;flex:none}`;
 function injectKitStockCss() {
   if (document.getElementById("inv-kst-css")) return;
   const s = document.createElement("style");
@@ -826,7 +828,9 @@ export async function mountInventory(container, { param = "", staff = null } = {
       return `<section class="kst">
         <div class="kst-h"><div><strong>${esc(p.name)}</strong>
           <small>Stock now${per ? ` · ${esc(fmtN(total))} ${esc(u)} in the clinic altogether` : ""}</small></div>
-          <button type="button" class="lh-btn is-quiet" data-product="${esc(p.id)}">Details</button></div>
+          <span class="kst-acts"><button type="button" class="lh-btn" data-trace="${esc(p.id)}"
+            title="Every place it's kept: what's really missing, and what only moved without being recorded">Trace</button>
+            <button type="button" class="lh-btn is-quiet" data-product="${esc(p.id)}">Details</button></span></div>
         <div class="kst-grid">
           ${card("Shelf · counted", counted, c ? (off ? "warn" : "ok") : "")}
           ${card("Shelf · digital", `${vials(p.stock.shelf)}<small>In the portal now</small>`, lowAt(p, "shelf") ? "warn" : "")}
@@ -6654,6 +6658,8 @@ export async function mountInventory(container, { param = "", staff = null } = {
     if (e.target.closest('[data-act="kit-board"]')) { openKitBoard({ staff }); return; }
     const kl = e.target.closest("[data-lead]");
     if (kl) { recordKitLead(kl); return; }
+    const ktr = e.target.closest("[data-trace]");
+    if (ktr) { openKitTrace({ staff, productId: ktr.dataset.trace }); return; }
     if (e.target.closest('[data-act="kit-from-shelf"]')) { openSetKit("", "shelf"); return; }
     if (e.target.closest('[data-act="set-kit"]')) { openSetKit(); return; }
     const kset = e.target.closest("[data-ktset]");
