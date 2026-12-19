@@ -195,7 +195,20 @@ export function mountPhotoField(w, f, { patient = null, saved, onChange = () => 
     await finalizeDrawings();
   };
   w.photoFailed = () => items.some((i) => i.status === "failed" || i.drawFailed);
-
+  // Carrying on a draft: its photos (already uploaded) and their markings come back
+  w.photoWrite = (photos) => {
+    (Array.isArray(photos) ? photos : []).slice(0, Math.max(0, max - items.length)).forEach((p) => {
+      if (!p || !(p.path || p.bankId)) return;
+      const it = { status: "done", local: "", photo: { ...p }, file: null, job: null, drawing: "", drawingDirty: false };
+      items.push(it);
+      if (p.drawingPath) {
+        photoSrc({ path: p.drawingPath })
+          .then((src) => { it.drawing = src; if (host.isConnected) render(); })
+          .catch(() => {});
+      }
+    });
+    render();
+  };
   function upload(item) {
     item.status = "uploading";
     item.job = (async () => {

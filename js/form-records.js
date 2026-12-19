@@ -3,6 +3,7 @@ import { listSubmissionsForPatient } from "./form-submissions.js";
 import { categoryLabel } from "./form-templates.js";
 import { patientIds } from "./patients.js";
 import { escapeHtml } from "./utils.js";
+import { fetchDrafts, draftItemHtml } from "./record-drafts.js";
 
 const OPEN_KEY = "pd-open-sections"; // same layout memory as the rest of the dashboard
 const icon = (p, cls = "") =>
@@ -36,15 +37,22 @@ export async function mountFormRecords(root, patient) {
   if (!section) return;
   const count = section.querySelector(".fr-count");
   const body = section.querySelector(".fr-body");
+  const OWN = ["consent", "treatment", "prescription"];   // these show in their own sections
 
   try {
-    // Consent forms and treatment records show under Treatment / Consent Records instead
-    const list = (await listSubmissionsForPatient([patient.id, ...patientIds(patient)]))
-      .filter((s) => !["consent", "treatment", "prescription"].includes(s.category));
+    const [subs, drafts] = await Promise.all([
+      listSubmissionsForPatient([patient.id, ...patientIds(patient)]),
+      fetchDrafts(patient).catch((err) => { console.warn("Drafts not loaded:", err); return []; }),
+    ]);
     if (!section.isConnected) return;
-    count.textContent = list.length ? `${list.length} ${list.length === 1 ? "form" : "forms"}` : "None yet";
-    body.innerHTML = list.length
-      ? `<div class="fr-list">${list.map((s) => `
+    const list = subs.filter((s) => !OWN.includes(s.category));
+    const dr = drafts.filter((d) => !OWN.includes(d.category));
+    count.textContent = [list.length && `${list.length} ${list.length === 1 ? "form" : "forms"}`,
+      dr.length && `${dr.length} draft${dr.length === 1 ? "" : "s"}`].filter(Boolean).join(" · ") || "None yet";
+    count.classList.toggle("has-draft", dr.length > 0);
+    body.innerHTML = (dr.length ? `<div class="fr-drafts">${dr.map((d) => draftItemHtml(d, patient.id)).join("")}</div>` : "")
+      + (list.length
+        ? `<div class="fr-list">${list.map((s) => `
           <a class="fr-row" href="#/form-record/${encodeURIComponent(s.id)}">
             <span class="fr-main">
               <span class="fr-name">${escapeHtml(s.templateName)}</span>
@@ -52,7 +60,8 @@ export async function mountFormRecords(root, patient) {
             </span>
             ${icon('<polyline points="9 18 15 12 9 6"/>')}
           </a>`).join("")}</div>`
-      : '<p class="empty-note">No other forms yet. Consent forms and treatment records appear under Treatment Records and Consent Records, and prescriptions under Prescriptions and Injectable Prescription Records.</p>'
+        : dr.length ? ""
+        : '<p class="empty-note">No other forms yet. Consent forms and treatment records appear under Treatment Records and Consent Records, and prescriptions under Prescriptions and Injectable Prescription Records.</p>');
   } catch (err) {
     if (!section.isConnected) return;
     console.error("Completed forms failed:", err);

@@ -35,6 +35,8 @@ import { mountRichTextField } from "./rich-field.js";
 import { openMoveRecordDialog, canMoveRecords, movesHtml } from "./record-move.js";
 import { signaturePad, readField, applyVisibility, isBlank, fieldTagValues, ONLINE_TYPES } from "./form-live.js";
 import { readDraft, writeDraft, clearDraft, pruneDrafts, askResumeDraft } from "./form-draft.js";
+import { getDraft, saveDraft, deleteDraft, listDraftsFresh, announceDraft, draftPatientIds, draftWhen, draftHref } from "./record-drafts.js";
+import { rxKindOf } from "./form-templates.js";
 export { readField, applyVisibility, answerTagText, fieldTagValues } from "./form-live.js";
 import { loadClinicalAlerts, clinicalBannerHtml, allergyChipText } from "./clinical-alerts.js";
 import { can, isAdmin, canEditRecord } from "./perms.js";
@@ -55,6 +57,7 @@ const BAR_ICONS = {
   hand: ic('<rect x="5" y="2" width="14" height="20" rx="2"/><line x1="12" y1="18" x2="12.01" y2="18"/>'),
   edit: ic('<path d="M12 20h9"/><path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z"/>'),
   trash: ic('<polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6M14 11v6"/>'),
+  draft: ic('<path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><circle cx="12" cy="15" r="3"/><polyline points="12 13.5 12 15 13 16"/>'),
 };
 
 const LAYOUT = ["text_block", "space", "letterhead", "watermark", "button"]; // nothing is saved for these
@@ -630,6 +633,19 @@ async function withSavedBy(sub, id) {
   } catch (err) { console.warn("Saved-by not read:", err); }
   return sub;
 }
+// A draft's markings on each picture, as attachAnnotators puts them back
+function draftMarks(draft, fields) {
+  const out = {};
+  fields.forEach((f) => {
+    const v = draft.answers[f.id];
+    if (f.type === "image" && f.source !== "staff" && v && typeof v === "object"
+      && (Array.isArray(v.marks) || Array.isArray(v.strokes) || Array.isArray(v.arrows))) {
+      out[f.id] = { marks: v.marks || [], arrows: v.arrows || [], strokes: v.strokes };
+    }
+  });
+  return Object.keys(out).length ? out : null;
+}
+
 /* ===================== Fill in ===================== */
 
 // embedded (Task Manager overlay): { onSaved(submissionId), onCancel(), saveLabel }
@@ -637,12 +653,13 @@ export async function mountFormFill(container, param, { staff, embedded = null }
   const [pid = "", tid = "", mode = "", editId = ""] = String(param || "").split("/");
   const editing = !embedded && mode === "edit" && !!editId;   // #/fill/<patient>/<form>/edit/<record>: an Admin changing a saved form
   const patientHref = `#/patient/${encodeURIComponent(pid)}`;
-  const tabMode = embedded || editing ? null : readTabMode(pid, tid);   // opened with "Open in new tab"
-  const ret = embedded || tabMode || editing ? null : readReturn();
+  const draftId0 = !embedded && mode === "draft" ? editId : "";   // #/fill/<patient>/<form>/draft/<draft>: carrying on a draft
+  const tabMode = embedded || editing || draftId0 ? null : readTabMode(pid, tid);   // opened with "Open in new tab"
+  const ret = embedded || tabMode || editing || draftId0 ? null : readReturn();
   const isConsentLeg = !!(ret && ret.patientId === pid && ret.consentId === tid);   // filling in the consent
   const isReturnLeg = !!(ret && ret.patientId === pid && ret.templateId === tid && !isConsentLeg); // back on the treatment form
-  const copy = embedded || tabMode || isReturnLeg || editing ? null : takeCopy(pid, tid);   // "Copy and create new"
-  const handSaved = embedded || tabMode || editing ? "" : readHand(pid, tid); // locked for the patient before a refresh
+  const copy = embedded || tabMode || isReturnLeg || editing || draftId0 ? null : takeCopy(pid, tid);   // "Copy and create new"
+  const handSaved = embedded || tabMode || editing || draftId0 ? "" : readHand(pid, tid); // locked for the patient before a refresh
   const exitHref = editing ? `#/form-record/${encodeURIComponent(editId)}` : isConsentLeg ? ret.returnHash : patientHref;
   const back = embedded ? "" : `<a class="back-link" href="${patientHref}">← Back to patient</a>`;
   const root = document.createElement("section");
@@ -655,14 +672,19 @@ export async function mountFormFill(container, param, { staff, embedded = null }
   };
   if (!pid || !tid) { fail("Form not found", "Go back to the patient and choose a form again."); return; }
 
-  let tpl, patient, ver, letterhead, markSets = [], sub = null;
+  let tpl, patient, ver, letterhead, markSets = [], sub = null, draft = null;
   try {
-    [tpl, patient, sub] = await Promise.all([
+    [tpl, patient, sub, draft] = await Promise.all([
       getFormTemplate(tid).catch((err) => { if (err && err.code === "permission-denied") return null; throw err; }),
       getPatient(pid),
       editing ? getSubmission(editId) : null,
+      draftId0 ? getDraft(draftId0) : null,
     ]);
     if (!patient) { fail("Patient not found", "Go back to the patient list and try again."); return; }
+    if (draftId0 && (!draft || draft.templateId !== tid || !draftPatientIds(patient).includes(draft.patientId))) {
+      fail("This draft isn't here any more", "It may have been finished or discarded. Open the patient's page to see their records.");
+      return;
+    }
     if (editing) sub = await withSavedBy(sub, editId);
     if (editing) {
       if (!sub || sub.templateId !== tid || sub.patientId !== pid) { fail("Record not found", "It may have been moved to another patient. Open it from their page."); return; }
@@ -694,7 +716,7 @@ export async function mountFormFill(container, param, { staff, embedded = null }
 
   const fields = ver.fields.map(normaliseField).filter(Boolean);
   const showAlerts = ALERT_CATEGORIES.includes(tpl.category) && can("clinical.view");
-  const offerLast = tpl.category !== "consent" && !isReturnLeg && !copy && !editing; // consent is always given fresh
+  const offerLast = tpl.category !== "consent" && !isReturnLeg && !copy && !editing && !draftId0; // consent is always given fresh
   const saveOnly = !embedded && !editing && SAVE_ONLY.includes(tpl.category);
   const offerHand = !saveOnly && !embedded && !editing && fields.some((f) => forPatient(f)
     && !LAYOUT.includes(f.type) && !["patient", "calculation", "image"].includes(f.type));
@@ -725,6 +747,8 @@ export async function mountFormFill(container, param, { staff, embedded = null }
             <span data-printer-status></span>
             <button type="button" class="ff-btn" data-save="email">${BAR_ICONS.mail}<span>Save &amp; email</span></button>
             <button type="button" class="ff-btn" data-save="download">${BAR_ICONS.download}<span>Save &amp; download</span></button>`}
+            <button type="button" class="ff-btn ff-draft-btn" data-save="draft"
+              title="Keep the answers so far and finish it later, on any device. Nothing is added to the record or taken off stock yet.">${BAR_ICONS.draft}<span>Save as draft</span></button>
             <button type="button" class="ff-btn is-primary" data-save="save">${BAR_ICONS.check}<span>Save</span></button>`}
           </div>
         </div>
@@ -738,6 +762,13 @@ export async function mountFormFill(container, param, { staff, embedded = null }
       ${copy ? `<div class="ff-copied" data-role="copied"><strong>Copied from ${esc(copy.fromLabel || "an earlier record")}</strong>
         <span>Check every area, mark and answer before saving. Batch numbers, products used and signatures are today's, so they aren't copied.</span>
         ${(copy.notes || []).length ? `<ul>${copy.notes.map((n) => `<li>${esc(n)}</li>`).join("")}</ul>` : ""}</div>` : ""}
+      ${draft ? `<div class="ff-draft-note" data-role="draft-note"><strong>Continuing a draft</strong>
+        <span>Started ${esc(draftWhen(draft.createdAt))}${draft.createdBy ? ` by ${esc(draft.createdBy)}` : ""}${
+          draft.updatedBy && draft.updatedAt ? `, last saved ${esc(draftWhen(draft.updatedAt))} by ${esc(draft.updatedBy)}` : ""}.
+          Signatures and aftercare are added before saving. Press Save when it's finished, or Save as draft to carry on later.</span>
+        ${Number(draft.version) !== Number(ver.version) ? "<span>The form has been updated since, so check the answers.</span>" : ""}
+        <ul></ul></div>` : ""}
+      ${!draftId0 && !editing && !embedded ? '<div class="ff-last ff-has-draft" data-role="has-draft" hidden></div>' : ""}
       ${offerLast ? '<div class="ff-last" data-role="last" hidden></div>' : ""}
       ${showAlerts ? `<div data-role="alerts">${clinicalBannerHtml(null)}</div>` : ""}
       ${offerHand ? `<div class="ho-bar" data-role="ho-bar" hidden>
@@ -784,10 +815,10 @@ export async function mountFormFill(container, param, { staff, embedded = null }
   if (!editing) attachAnnotators(sheet, fields, {
     markSets,
     into: annots,
-    initial: copy && copy.marks,
+    initial: (copy && copy.marks) || (draft && draftMarks(draft, fields)) || null,
     onInitial: (f, skipped) => {
       if (!skipped.length) return;
-      const box = root.querySelector('[data-role="copied"]');
+      const box = root.querySelector('[data-role="copied"], [data-role="draft-note"]');
       const list = box && (box.querySelector("ul") || box.appendChild(document.createElement("ul")));
       if (list) list.insertAdjacentHTML("beforeend", `<li>${esc(f.label || "A picture")}: ${skipped.length} mark${
         skipped.length === 1 ? "" : "s"} (${esc([...new Set(skipped)].join(", "))}) couldn't be placed, because the marking set has no such value. Add ${
@@ -832,6 +863,8 @@ export async function mountFormFill(container, param, { staff, embedded = null }
   let calc = {};
   let shown = new Set(fields.map((f) => f.id));
   let dirty = false, saving = false;
+  let draftId = draftId0;                 // the saved draft this form carries on (set by the first Save as draft)
+  let lastProgress = { need: 0, done: 0 };   // "4 of 6 required", kept with a draft
     // Unsaved answers kept on this device (form-draft.js). Off until any old draft has been offered.
   let draftReady = false, draftPending = false, draftDone = false, draftTimer = 0;
   function noteChange() {
@@ -1059,6 +1092,7 @@ export async function mountFormFill(container, param, { staff, embedded = null }
       need++;
       if (!isBlank(readField(f, w, rctx()))) done++;
     });
+    lastProgress = { need, done };
     progressEl.hidden = !need;
     progressEl.classList.toggle("is-done", done === need);
     progressEl.textContent = done === need ? "All required answered" : `${done} of ${need} required`;
@@ -1099,6 +1133,28 @@ export async function mountFormFill(container, param, { staff, embedded = null }
       if (f && w) writeImageQs(f, w, qs);   // e.g. "Treatment or touch-up?" under the picture
     });
     dirty = true;
+  }
+  if (draft) {   // carrying on a draft: answers, the questions under pictures, photos and products
+    const a = draft.answers || {};
+    restoreAnswers(a);
+    const extra = root.querySelector('[data-role="draft-note"] ul');
+    fields.forEach((f) => {
+      const v = a[f.id];
+      const w = wrap(f.id);
+      if (!w || !v || typeof v !== "object") return;
+      if (f.type === "image" && f.source !== "staff") writeImageQs(f, w, v.questions);
+      if (f.type === "image" && f.source === "staff" && w.photoWrite) w.photoWrite(v.photos);
+      if (f.type === "consumables" && Array.isArray(v.lines) && v.lines.length) {
+        if (w.csWrite) w.csWrite(v);
+        else if (extra) {
+          const txt = v.lines.map((l) => [l.name, l.total ?? l.amount, l.unit]
+            .filter((x) => x !== undefined && x !== null && x !== "").join(" ")).join(", ");
+          extra.insertAdjacentHTML("beforeend", `<li>Products typed in the draft: <strong>${esc(txt)}</strong>.
+            Amounts that follow the face chart fill in by themselves; type any others again below.</li>`);
+        }
+      }
+    });
+    dirty = false;
   }
   refresh();
 
@@ -1472,7 +1528,11 @@ export async function mountFormFill(container, param, { staff, embedded = null }
   // An earlier draft of this form for this patient: offer to put it back (not when editing a saved one)
   if (!editing) (async () => {
     pruneDrafts();
-    const old = isReturnLeg || copy ? null : readDraft(pid, tid);
+    let old = isReturnLeg || copy ? null : readDraft(pid, tid);
+    if (old && draft && draft.updatedAt && Number(old.at) <= draft.updatedAt.getTime()) {   // the saved draft is newer
+      clearDraft(pid, tid);
+      old = null;
+    }
     if (old && Object.keys(old.answers).length) {
       const resume = handSaved ? true : await askResumeDraft(old, { updated: Number(old.version) !== Number(ver.version) });
       if (!root.isConnected) return;
@@ -1523,7 +1583,27 @@ export async function mountFormFill(container, param, { staff, embedded = null }
       else if (e.target.closest('[data-act="copy-dismiss"]')) lastEl.hidden = true;
     });
   }
-
+  // A new form when this patient already has a draft of it: offer the draft, so there aren't two
+  const hasDraftEl = root.querySelector('[data-role="has-draft"]');
+  if (hasDraftEl) {
+    listDraftsFresh(patient)
+      .then((list) => {
+        const d = list.find((x) => x.templateId === tid);
+        if (!d || !root.isConnected || draftId) return;
+        hasDraftEl.innerHTML = `
+          <span>There's a draft of ${esc(ver.name)} for ${esc(patient.firstName || patient.name)}, saved
+            <strong>${esc(draftWhen(d.updatedAt))}</strong>${d.updatedBy || d.createdBy ? ` by ${esc(d.updatedBy || d.createdBy)}` : ""}.</span>
+          <span class="ff-last-acts">
+            <a class="ff-btn is-primary" href="${draftHref(patient.id, d)}">Continue the draft</a>
+            <button type="button" class="ff-btn is-quiet" data-act="draft-dismiss">Start a new one</button>
+          </span>`;
+        hasDraftEl.hidden = false;
+      })
+      .catch((err) => console.warn("Drafts not checked:", err));
+    hasDraftEl.addEventListener("click", (e) => {
+      if (e.target.closest('[data-act="draft-dismiss"]')) hasDraftEl.hidden = true;
+    });
+  }
   async function copyLast() {
     if (!lastSub) return;
     if (dirty && !(await confirmDialog({
@@ -1872,6 +1952,7 @@ export async function mountFormFill(container, param, { staff, embedded = null }
     setTimeout(() => window.close(), 1500);
   }
   async function save(kind) {
+    if (kind === "draft") { saveAsDraft(); return; }
     if (saving) return;
     if (!consentReady) { msgEl.textContent = "Still checking consent records. Try again in a moment."; return; }
     // Let photos that are still uploading finish first
@@ -1990,6 +2071,7 @@ export async function mountFormFill(container, param, { staff, embedded = null }
       } : undefined);
       dirty = false;
       finishDraft();
+      if (draftId) await deleteDraft(draftId).catch((err) => console.warn("Draft not removed after saving:", err));
       // Any other tab with this patient's form open checks its consents again
       announceSaved({ type: "form-saved", patientId: patient.id, templateId: tid, category: tpl.category, submissionId: id });
       if (embedded) { stopConsentWatch(); embedded.onSaved(id, kind); return; }
@@ -2106,6 +2188,92 @@ export async function mountFormFill(container, param, { staff, embedded = null }
     } finally {
       saving = false;
       if (root.isConnected) saveBtns.forEach((b) => { b.disabled = false; });
+    }
+  }
+  /* ---------- Save as draft: finish it later, on any device ---------- */
+  // No questions are checked. Nothing goes on the patient's record or comes off stock until Save.
+  async function saveAsDraft() {
+    if (saving) return;
+    const btn = saveBtns.find((b) => b.dataset.save === "draft");
+    const lbl = btn && btn.querySelector("span");
+    saving = true;
+    saveBtns.forEach((b) => { b.disabled = true; });
+    if (lbl) lbl.textContent = "Saving draft…";
+    msgEl.textContent = "";
+    try {
+      // Photos still uploading (and their markings) finish first, so the draft can show them again
+      const pend = fields.map((f) => { const w = wrap(f.id); return w && w.photoPending ? w.photoPending() : null; }).filter(Boolean);
+      if (pend.length) await Promise.all(pend);
+      refresh();
+      const answers = draftAnswers();
+      fields.forEach((f) => {
+        const w = wrap(f.id);
+        if (!w || w.hidden) return;
+        if (f.type === "image" && f.source !== "staff") {   // marks, lines, arrows and the questions under it
+          const a = annots[f.id];
+          const out = {};
+          if (a && !a.isEmpty()) {
+            if (a.markData) Object.assign(out, a.markData());
+            const ink = a.strokeData ? a.strokeData() : null;
+            if (Array.isArray(ink)) out.strokes = ink;
+          }
+          const qs = readImageQs(f, w);
+          if (qs.length) out.questions = qs;
+          if (Object.keys(out).length) answers[f.id] = out;
+        }
+        if (f.type === "image" && f.source === "staff" && w.photoRead) {   // photos are already uploaded
+          const ph = w.photoRead();
+          if (ph.photos.length) answers[f.id] = ph;
+        }
+        if (f.type === "consumables" && w.csRead) {
+          const cs = w.csRead();
+          if (cs && Array.isArray(cs.lines) && cs.lines.length) answers[f.id] = cs;
+        }
+      });
+      if (JSON.stringify(answers).length > 900000) {
+        throw new Error("This draft is too large to save. Remove some freehand drawing and try again.");
+      }
+      const rd = fields.find((f) => f.type === "record_date" && shown.has(f.id));
+      const rdv = rd ? answers[rd.id] : "";
+      const data = {
+        patientId: (draft && draft.patientId) || patient.id, patientPttId: patient.pttId || "", patientName: patient.name || "",
+        templateId: tid, templateName: ver.name, category: tpl.category,
+        group: formGroup({ name: ver.name, settings: { ...(ver.settings || {}),
+          ...(tpl.settings && typeof tpl.settings.group === "string" ? { group: tpl.settings.group } : {}) } }),
+        rxKind: tpl.category === "prescription" ? rxKindOf({ name: ver.name, settings: ver.settings }) : "",
+        version: ver.version,
+        recordDate: /^\d{4}-\d{2}-\d{2}$/.test(rdv || "") ? rdv : "",
+        answers,
+        progress: lastProgress,
+      };
+      let id;
+      try {
+        id = await saveDraft(draftId, data, staff);
+      } catch (err) {
+        if (draftId && err && err.code === "not-found") id = await saveDraft("", data, staff);   // discarded meanwhile: a new draft
+        else throw err;
+      }
+      if (!draftId) {   // the address now opens this draft, so a refresh carries on from it
+        history.replaceState(history.state, "", `#/fill/${encodeURIComponent(pid)}/${encodeURIComponent(tid)}/draft/${encodeURIComponent(id)}`);
+        if (hasDraftEl) hasDraftEl.hidden = true;
+      }
+      draftId = id;
+      dirty = false;
+      draftPending = false;
+      clearDraft(pid, tid);   // the copy on this device isn't needed now
+      announceDraft(patient.id, id);
+      showDraftSaved({ name: ver.name, patient, patientHref });
+    } catch (err) {
+      console.error("Save as draft failed:", err);
+      msgEl.textContent = err.code === "permission-denied"
+        ? "Couldn't save the draft. Check the Firestore rule for form_drafts has been published."
+        : err.code ? "Couldn't save the draft. Check your connection and try again." : err.message;
+    } finally {
+      saving = false;
+      if (root.isConnected) {
+        saveBtns.forEach((b) => { b.disabled = false; });
+        if (lbl) lbl.textContent = "Save as draft";
+      }
     }
   }
   saveBtns.forEach((b) => b.addEventListener("click", () => save(b.dataset.save)));
@@ -2493,4 +2661,44 @@ function showSavedOverlay({ sub, edited, patientHref, editHref }) {
         .catch((err) => console.warn("Treatment record not offered:", err));
     }
   }
+}
+
+// "Draft saved": Keep working, or Close tab (the profile, if the browser won't close it)
+function showDraftSaved({ name, patient, patientHref }) {
+  const first = patient.firstName || String(patient.name || "").split(" ")[0] || "the patient";
+  const dlg = document.createElement("dialog");
+  dlg.className = "ff-saved-dlg is-draft";
+  dlg.innerHTML = `
+    <div class="ff-saved-box">
+      <span class="ff-saved-tick">${BAR_ICONS.draft}</span>
+      <p class="ff-saved-kicker">Draft saved</p>
+      <h2>${esc(name)}</h2>
+      <p class="ff-saved-who"><strong>${esc(patient.name)}</strong></p>
+      <p class="ff-saved-note">It's on ${esc(first)}'s page with a <strong>Draft</strong> tag. Anyone can press
+        <strong>Continue record</strong> there to finish it, on any device. Nothing has been added to the record or taken off stock yet.</p>
+      <div class="ff-saved-acts">
+        <button type="button" class="ff-btn" data-act="draft-keep">Keep working</button>
+        <button type="button" class="ff-btn is-primary" data-act="draft-close">Close tab</button>
+      </div>
+      <p class="ff-saved-msg" role="status" hidden></p>
+    </div>`;
+  const onHash = () => { if (dlg.open) dlg.close(); };
+  dlg.addEventListener("close", () => { window.removeEventListener("hashchange", onHash); dlg.remove(); });
+  window.addEventListener("hashchange", onHash);
+  dlg.addEventListener("click", (e) => {
+    if (e.target.closest("a") || e.target.closest('[data-act="draft-keep"]')) { dlg.close(); return; }
+    const btn = e.target.closest('[data-act="draft-close"]');
+    if (!btn) return;
+    window.close();
+    setTimeout(() => {
+      if (window.closed || !dlg.isConnected) return;
+      const msg = dlg.querySelector(".ff-saved-msg");
+      msg.textContent = "This browser won't let the portal close this tab. Close it yourself, or go to the profile.";
+      msg.hidden = false;
+      btn.outerHTML = `<a class="ff-btn is-primary" href="${patientHref}">Go to ${esc(first)}'s profile</a>`;
+    }, 400);
+  });
+  document.body.appendChild(dlg);
+  dlg.showModal();
+  dlg.querySelector('[data-act="draft-close"]').focus();
 }

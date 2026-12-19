@@ -1,4 +1,5 @@
-import { fetchPatientRecords, CATEGORIES, OTHER_CATEGORY, categorize } from "./records.js";
+import { fetchPatientRecords, CATEGORIES, OTHER_CATEGORY, categorize, portalCategory } from "./records.js";
+import { fetchDrafts, draftItemHtml, setDraftPill } from "./record-drafts.js";
 import { escapeHtml, parseDateKey, toDateKey } from "./utils.js";
 import { getSubmission, listSubmissionsForPatient } from "./form-submissions.js";
 import { fetchBillingAndRx } from "./billing-rx-view.js";
@@ -265,23 +266,30 @@ export function mountRecords(root, patient, staff = null) {
     if (loaded || loading) return loading;
     loading = (async () => {
       try {
-        const [{ treatments, consents }, rx] = await Promise.all([
+        const [{ treatments, consents }, rx, drafts] = await Promise.all([
           fetchPatientRecords(patient),
           fetchPrescriptions(patient).catch((err) => {
             console.warn("Consent prescriptions failed:", err);
             return { list: [], subs: [], forms: [], ok: false };
           }),
+          fetchDrafts(patient).catch((err) => { console.warn("Drafts not loaded:", err); return []; }),
         ]);
+        // Drafts sit under the same treatment group the finished record would
+        const dr = drafts.map((d) => ({ ...d, cat: portalCategory({ id: d.id, templateName: d.templateName, group: d.group }) }));
+        const txDrafts = dr.filter((d) => d.category === "treatment");
+        const csDrafts = dr.filter((d) => d.category === "consent");
         await markPrescriptions(consents, rx).catch((err) => console.warn("Consent prescriptions not marked:", err));
         if (!grid.isConnected) return;
         loaded = true;
         lists = { treatment: treatments, consent: consents };
         grid.querySelector(".rc-tx-count").textContent = treatments.length;
         grid.querySelector(".rc-cs-count").textContent = consents.length;
-        txCard.classList.toggle("is-empty", !treatments.length);
-        csCard.classList.toggle("is-empty", !consents.length);
-        txBody.innerHTML = treatmentsHtml(treatments);
-        csBody.innerHTML = consentsHtml(consents);
+        txCard.classList.toggle("is-empty", !treatments.length && !txDrafts.length);
+        csCard.classList.toggle("is-empty", !consents.length && !csDrafts.length);
+        txBody.innerHTML = treatmentsHtml(treatments, txDrafts, patient.id);
+        csBody.innerHTML = consentsHtml(consents, csDrafts, patient.id);
+        setDraftPill(grid.querySelector(".rc-tx-count"), txDrafts.length);
+        setDraftPill(grid.querySelector(".rc-cs-count"), csDrafts.length);
         fillAppts(treatments);   // not awaited: the cards show first
         showHighlight();
       } catch (err) {
@@ -748,7 +756,18 @@ function movedNote(r) {
     isNaN(d) ? "" : ` · ${escapeHtml(d.toLocaleDateString("en-AU", { day: "numeric", month: "short", year: "numeric" }))}`}</p>`;
 }
 
-function categoryHtml(cat, items, inner, actions = "") {
+// Drafts by treatment group
+function groupDrafts(drafts) {
+  const map = new Map();
+  (drafts || []).forEach((d) => {
+    const k = ALL_CATS.some((c) => c.key === d.cat) ? d.cat : "other";
+    if (!map.has(k)) map.set(k, []);
+    map.get(k).push(d);
+  });
+  return map;
+}
+
+function categoryHtml(cat, items, inner, actions = "", drafts = [], pid = "") {
   return `
     <details class="rc-cat">
       <summary>
@@ -757,34 +776,40 @@ function categoryHtml(cat, items, inner, actions = "") {
           <span class="rc-dot" style="background:${cat.color}"></span>
           <span class="rc-cat-name">${escapeHtml(cat.title)}</span>
           ${items.length ? `<span class="rc-cat-count">· ${items.length}</span>` : ""}
+          ${drafts.length ? `<span class="rc-cat-draft">${drafts.length} draft${drafts.length === 1 ? "" : "s"}</span>` : ""}
         </span>
         ${actions}
       </summary>
-      <div class="rc-cat-body">${items.length ? items.map(inner).join("") : `<p class="rc-empty">No records yet.</p>`}</div>
+      <div class="rc-cat-body">${drafts.map((d) => draftItemHtml(d, pid)).join("")}${
+        items.length ? items.map(inner).join("") : drafts.length ? "" : `<p class="rc-empty">No records yet.</p>`}</div>
     </details>`;
 }
 
-function treatmentsHtml(treatments) {
+
+function treatmentsHtml(treatments, drafts = [], pid = "") {
   const groups = groupBy(treatments);
+  const dg = groupDrafts(drafts);
   return ALL_CATS
-    .filter((c) => c.key !== "other" || groups.get("other").length) // "Other" only when used
+    .filter((c) => c.key !== "other" || groups.get("other").length || dg.has("other")) // "Other" only when used
     .map((cat) => categoryHtml(cat, groups.get(cat.key), txItemHtml, `
       <span class="rc-cat-actions">
         <button type="button" class="rc-link" data-create="consent" data-group="${cat.key}">${ICONS.plus}Create Consent</button>
         <span class="rc-sep">|</span>
         <button type="button" class="rc-link" data-create="treatment" data-group="${cat.key}">${ICONS.plus}Create Tx</button>
-      </span>`))
+      </span>`, dg.get(cat.key) || [], pid))
     .join("");
 }
 
-function consentsHtml(consents) {
-  if (!consents.length) return `<p class="rc-empty pad">No consent records on file.</p>`;
+function consentsHtml(consents, drafts = [], pid = "") {
+  if (!consents.length && !drafts.length) return `<p class="rc-empty pad">No consent records on file.</p>`;
   const groups = groupBy(consents);
+  const dg = groupDrafts(drafts);
   return ALL_CATS
-    .filter((c) => groups.get(c.key).length) // only categories with consents
-    .map((cat) => categoryHtml(cat, groups.get(cat.key), consentItemHtml))
+    .filter((c) => groups.get(c.key).length || dg.has(c.key)) // only categories with consents or drafts
+    .map((cat) => categoryHtml(cat, groups.get(cat.key), consentItemHtml, "", dg.get(cat.key) || [], pid))
     .join("");
 }
+
 function rxBadge(c) {
   if (!c.rxState) return "";   // this consent doesn't need a prescription
   if (c.rxState === "unknown") return `<span class="rc-badge warn">Prescription status unknown</span>`;

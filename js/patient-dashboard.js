@@ -11,6 +11,8 @@ import { setRecordingPatient } from "./recording-bar.js";
 import { historySectionHtml, mountHistory, txShort } from "./history-view.js";
 import { latestMerge, undoMerge } from "./merge-patients.js";
 import { confirmDialog, alertDialog } from "./dialog.js";
+import { deleteDraft, announceDraft } from "./record-drafts.js";
+
 import {
   billingRxSectionHtml, mountBillingRx, injectableReferralSectionHtml, interestsCommsSectionHtml, fetchBillingAndRx,
 } from "./billing-rx-view.js";
@@ -250,6 +252,7 @@ export async function mountPatientDashboard(container, patientId, { staff, onBac
   let photosView = null;       // Photos (before and after)
   let pastPhotos = new Map();  // photo id -> photo, for the Photos badges in Past appointments
   let interestsView = null;    // Treatment Interested In (quotes from billing sheets, and added by hand)
+  let billingView = null;      // Billing & Prescriptions (reloads when a prescription draft changes)
   let reminderCount = 0;       // for the chips on the collapsed Pre-Consultation header
   let allergies = null;        // { known, items } from Clinical History; null until read
   let mentions = [];           // chat messages that link this patient
@@ -285,6 +288,8 @@ export async function mountPatientDashboard(container, patientId, { staff, onBac
       copyOldWrRecord({ patientId: patient.id, record: wc.dataset.wrcopy });
       return;
     }
+    const dd = t.closest("[data-draft-del]");
+    if (dd) { discardDraft(dd); return; }
     const peek = t.closest("[data-peek]");
     if (peek) {
       const pc = root.querySelector('details[data-key="preconsult"]');
@@ -683,7 +688,7 @@ export async function mountPatientDashboard(container, patientId, { staff, onBac
     mountFormRecords(root, patient);
     mountHistory(root, patient);
     tasksView = mountPatientTasks(root, patient);
-    mountBillingRx(root, patient, { staff, onChange: () => loadPastForms() });
+    billingView = mountBillingRx(root, patient, { staff, onChange: () => loadPastForms() });
     interestsView = mountPatientInterests(root, patient, staff);
     photosView = mountPatientPhotos(root, patient, { onChange: () => loadPastForms() });
   };
@@ -692,9 +697,12 @@ export async function mountPatientDashboard(container, patientId, { staff, onBac
   const myIds = new Set([patient.id, ...patientIds(patient)]);
   const onFormSavedElsewhere = (m) => {
     if (!root.isConnected) { stopListening(); return; }
-    if (!m || m.type !== "form-saved" || !myIds.has(m.patientId)) return;
+    if (!m || !myIds.has(m.patientId)) return;
+    if (m.type === "draft-saved") { refreshDrafts(); return; }   // a draft saved or discarded in another tab
+    if (m.type !== "form-saved") return;
     clearPageCache();   // a new record exists
     if (restMounted) mountFormRecords(root, patient);   // Other forms (loads fresh anyway if not yet)
+    if (billingView && m.category === "prescription") billingView.reload();   // a finished prescription draft
     loadPastForms();                   // Tx / Cons / Rx badges and the "No Tx Record" warning
     if (recordsView && ["consent", "treatment"].includes(m.category)) recordsView.reload(); // Treatment / Consent Records
     showToast("A form was saved in another tab. This page has been updated.");
@@ -1089,6 +1097,43 @@ export async function mountPatientDashboard(container, patientId, { staff, onBac
       if (first) first.focus();
     }
   }
+    // Drafts: Discard asks first. Nothing was on the record or taken off stock, so only the draft goes.
+  async function discardDraft(btn) {
+    if (btn.disabled) return;
+    const ok = await confirmDialog({
+      title: "Discard this draft?",
+      message: `${btn.dataset.name || "The draft"}: the answers typed so far are removed. Nothing was added to ${
+        patient.firstName || patient.name}'s record or taken off stock, so nothing else changes. This can't be undone.`,
+      confirmLabel: "Discard draft", tone: "danger",
+    });
+    if (!ok || !root.isConnected) return;
+    btn.disabled = true;
+    try {
+      await deleteDraft(btn.dataset.draftDel);
+      announceDraft(patient.id, btn.dataset.draftDel);
+      showToast("Draft discarded");
+      refreshDrafts();
+    } catch (err) {
+      console.error("Draft not discarded:", err);
+      btn.disabled = false;
+      showToast(err.code === "permission-denied"
+        ? "Couldn't discard it. Check the Firestore rule for form_drafts has been published."
+        : "Couldn't discard the draft. Try again.");
+    }
+  }
+  // One reload for the sections that show drafts (this tab and a message from another tab can both ask)
+  let draftReloadTimer = 0;
+  function refreshDrafts() {
+    clearTimeout(draftReloadTimer);
+    draftReloadTimer = setTimeout(() => {
+      if (!root.isConnected) return;
+      clearPageCache();
+      if (recordsView) recordsView.reload();
+      if (restMounted) mountFormRecords(root, patient);
+      if (billingView) billingView.reload();
+    }, 300);
+  }
+  
   async function addReminderFlow() {
     const saved = await openReminderDialog({ patient, staff });
     if (!saved || !root.isConnected) return;

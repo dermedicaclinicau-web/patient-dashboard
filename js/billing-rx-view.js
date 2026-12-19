@@ -11,6 +11,8 @@ import { getFormVersion, rxKindOf } from "./form-templates.js";
 import { cachedRead, clearPageCache } from "./page-cache.js";
 import { can } from "./perms.js";
 import { rxProductList, addRxProducts } from "./rx-products.js";
+import { fetchDrafts, draftItemHtml, setDraftPill } from "./record-drafts.js";
+
 
 const PAGE = 6;
 const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
@@ -223,6 +225,7 @@ export function mountBillingRx(root, patient, { staff = null, onChange = null } 
   };
 
   let data = null;
+  let drafts = [];   // prescription forms saved as a draft
   let loading = false;
   const shown = { billing: PAGE, rx: PAGE, injectables: PAGE };
 
@@ -258,7 +261,10 @@ export function mountBillingRx(root, patient, { staff = null, onChange = null } 
     if (data || loading) return;
     loading = true;
     try {
-      data = await fetchBillingAndRx(patient);
+      [data, drafts] = await Promise.all([
+        fetchBillingAndRx(patient),
+        fetchDrafts(patient).catch((err) => { console.warn("Drafts not loaded:", err); return []; }),
+      ]);
       if (!grid.isConnected) return;
       Object.keys(VIEWS).forEach((k) => { if (VIEWS[k]) render(k); });
       renderHead();
@@ -278,26 +284,33 @@ export function mountBillingRx(root, patient, { staff = null, onChange = null } 
     const v = VIEWS[kind];
     const items = data[kind];
     const body = v.scope.querySelector(v.body);
-    v.scope.querySelector(v.count).textContent = items ? items.length : "!";
+    const countEl = v.scope.querySelector(v.count);
+    countEl.textContent = items ? items.length : "!";
+    // Prescription drafts: product ones here, injectable ones under Injectable Prescription Records
+    const want = { rx: "product", injectables: "treatment" }[kind];
+    const mine = want ? drafts.filter((d) => d.category === "prescription" && (d.rxKind || "product") === want) : [];
+    setDraftPill(countEl, mine.length);
+    const dHtml = mine.map((d) => draftItemHtml(d, patient.id)).join("");
     const cardEl = body.closest("details");
-    if (cardEl) cardEl.classList.toggle("is-empty", !!items && !items.length);   // dimmed on the closed bar
+    if (cardEl) cardEl.classList.toggle("is-empty", !!items && !items.length && !mine.length);   // dimmed on the closed bar
 
     if (!items) {
-      body.innerHTML = `<p class="rc-empty">Couldn't load ${v.what}. Check the Firestore rules.</p>`;
+      body.innerHTML = dHtml + `<p class="rc-empty">Couldn't load ${v.what}. Check the Firestore rules.</p>`;
       return;
     }
     if (!items.length) {
-      body.innerHTML = `<div class="bp-empty"><span class="bp-empty-ic">${ICONS[v.icon]}</span><p>${v.empty}</p></div>`;
+      body.innerHTML = dHtml || `<div class="bp-empty"><span class="bp-empty-ic">${ICONS[v.icon]}</span><p>${v.empty}</p></div>`;
       return;
     }
 
     const remaining = items.length - shown[kind];
-    body.innerHTML =
+    body.innerHTML = dHtml +
       items.slice(0, shown[kind]).map(v.item).join("") +
       (remaining > 0
         ? `<button type="button" class="bp-more" data-bp-more="${kind}">Load ${Math.min(PAGE, remaining)} more · ${remaining} remaining</button>`
         : "");
   }
+
 
   // Each row opens/closes together; opening a data row loads the data
   syncRow(grid, load);
@@ -424,6 +437,15 @@ export function mountBillingRx(root, patient, { staff = null, onChange = null } 
   // Counts on the collapsed bars: load quietly once the page has drawn (after Skin Script and Records)
   if (anyOpen) load();
   else setTimeout(() => { if (grid.isConnected) load(); }, 1200);
+
+  // A draft saved, finished or discarded: read again (the caller clears the page cache first)
+  return {
+    reload: async () => {
+      if (loading || !grid.isConnected) return;
+      data = null;
+      await load();
+    },
+  };
 }
 
 // Cards in the same row open/close together; onOpen runs when the row is opened

@@ -2510,6 +2510,20 @@ match /inv_count_drafts/{id} {
         && request.resource.data.settledByUid == request.auth.uid;
       allow delete: if false;
     }
+    // Draft records (Save as draft on a form). Kept apart from finished records.
+    match /form_drafts/{id} {
+      allow read, delete: if isStaff();
+      allow create: if isStaff()
+        && request.resource.data.createdByUid == request.auth.uid
+        && request.resource.data.patientId is string
+        && request.resource.data.templateId is string;
+      allow update: if isStaff()
+        && request.resource.data.patientId == resource.data.patientId
+        && request.resource.data.templateId == resource.data.templateId
+        && request.resource.data.createdByUid == resource.data.createdByUid
+        && request.resource.data.createdAt == resource.data.createdAt;
+    }
+    
     // ===================== Safety net =====================
     // Anything not allowed by a rule above stays locked
     // (this includes staff_roles and staff_audit, which only Apps Script writes)

@@ -19189,3 +19189,32 @@ dialog.lh-dialog.cmv-dlg { width: min(500px, calc(100vw - 2rem)); }
   .md-st-acts { justify-content: flex-start; }
   .md-dt-bar .md-link { margin-left: 0; }
 }
+
+/* ===== Draft records ===== */
+.ff-draft-btn { border-color: #f59e0b; color: #92400e; background: #fffbeb; }
+.ff-draft-btn:hover { background: #fef3c7; }
+.ff-draft-note { display: grid; gap: 4px; margin: 12px 0; padding: 12px 16px; border-radius: 12px;
+  background: #fffbeb; border: 1px solid #fcd34d; color: #78350f; font-size: 14px; line-height: 1.45; }
+.ff-draft-note strong { color: #92400e; }
+.ff-draft-note ul { margin: 4px 0 0; padding-left: 18px; }
+.ff-draft-note ul:empty { display: none; }
+.ff-has-draft { background: #fffbeb; border-color: #fcd34d; color: #78350f; }
+
+.rc-item.is-draft { border: 1.5px dashed #f59e0b; background: #fffdf5; }
+.rc-item.is-draft.is-old { border-color: #d97706; background: #fff7ed; }
+.rc-badge.draft { background: #fef3c7; color: #92400e; border: 1px solid #fcd34d; }
+.rc-item.is-old .rc-badge.draft { background: #ffedd5; color: #9a3412; border-color: #fdba74; }
+.rc-act.is-continue { background: #f59e0b; border-color: #f59e0b; color: #fff; font-weight: 600; }
+.rc-act.is-continue:hover { background: #d97706; border-color: #d97706; color: #fff; }
+
+.rc-draft-pill, .rc-cat-draft { display: inline-flex; align-items: center; padding: 2px 9px; border-radius: 999px;
+  background: #fef3c7; color: #92400e; border: 1px solid #fcd34d; font-size: 12px; font-weight: 700;
+  white-space: nowrap; text-transform: none; letter-spacing: 0; }
+summary > .rc-draft-pill { margin-left: auto; margin-right: 8px; }
+.rc-card > summary > .rc-draft-pill { background: #fff; border-color: #fff; color: #b45309; }   /* on the orange bars */
+.rc-cat-draft { margin-left: 8px; }
+.fr-count.has-draft { background: #fef3c7; color: #92400e; }
+.fr-drafts { display: grid; gap: 10px; margin-bottom: 12px; }
+
+.ff-saved-dlg.is-draft .ff-saved-tick { background: #f59e0b; color: #fff; }
+.ff-saved-dlg.is-draft .ff-saved-kicker { color: #b45309; }
