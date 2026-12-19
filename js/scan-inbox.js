@@ -188,7 +188,7 @@ export async function mountScanInbox(container, { param = "", staff = null } = {
         ${st.tab === "filed" && d.filed ? `<span class="si-stat">${d.filed.length} in the last 7 days · ${
           d.filed.filter((x) => x.filedBy === "Scan Inbox").length} by itself</span>` : ""}
       </div>
-    ${st.tab === "followups" ? fuHtml() : st.tab === "uploads" ? upHtml() : `<div class="si-list">${rowsHtml()}</div>`}
+      ${st.tab === "followups" ? fuHtml() : st.tab === "uploads" ? upHtml() : `<div class="si-list">${rowsHtml()}</div>`}` : ""}
     </div>`;
     loadThumbs();
   }
