@@ -27,6 +27,8 @@ import { mountMyFollowUps } from "./prospects.js";
 import { getDashPrefs, saveDashPrefs, syncDashPrefs } from "./dash-prefs.js";
 import { enableDashArrange } from "./dash-arrange.js";
 import { mountKitRestock } from "./kit-restock.js";
+import { mountTxRecords } from "./tx-records-card.js";
+import { myOldDrafts, draftHref, DRAFT_REMIND_DAYS } from "./record-drafts.js";
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 const fmt = (n) => String(+Number(n || 0).toFixed(1));
 const DAY = 864e5;
@@ -60,7 +62,7 @@ const CARD_ICON = {
   "Needs you now": ICON.alert, "Visits without a record": ICON.note, "My appointments & notes": ICON.cal,
   Tasks: ICON.ok, "My follow-ups": ICON.chat, "My kit": ICON.kit, "My records": ICON.note,
   "What I used": ICON.box, "My requests": ICON.box, "Stock I use": ICON.box, "Clinic overview": ICON.info,
-  "Start & end of day": ICON.cal, "My refunds": ICON.refund,
+  "Start & end of day": ICON.cal, "My refunds": ICON.refund, "Treatment records": ICON.count,
 };
 const cardHead = (title) => `${CARD_ICON[title] ? `<span class="md-hic">${svg(CARD_ICON[title])}</span>` : ""}<h3>${esc(title)}</h3>`;
 const card = (title, inner, cls = "", link = "") => `
@@ -75,7 +77,8 @@ const quiet = (title, text, href = "") => (href
 
 // The cards, in their default order. "notes" is for everyone; "visits" for anyone who records treatments; the rest need their dash.* tick.
 const DASH_CARDS = [
-  ["attention", "Needs you now"], ["visits", "Visits without a record"], ["appts", "My appointments & notes"], ["tasks", "Tasks"],
+  ["attention", "Needs you now"], ["visits", "Visits without a record"], ["txrecords", "Treatment records"],
+  ["appts", "My appointments & notes"], ["tasks", "Tasks"],
   ["refunds", "My refunds"],
   ["followups", "My follow-ups"],
   ["notes", "My notes"], ["days", "Start & end of day"], ["kit", "My kit"], ["records", "My records"], ["usage", "What I used"],
@@ -83,6 +86,7 @@ const DASH_CARDS = [
 ];
 const SIDE_CARDS = new Set(["notes", "kit", "requests", "stock"]);
 const allowedCard = (k) => k === "notes" || k === "refunds" || (k === "visits" ? can("consult.record")
+  : k === "txrecords" ? can("consult.record") || can("dash.records")
   : k === "followups" ? can("menu.prospects") : can(`dash.${k}`));
 
 // Per person: hidden and collapsed cards, the order, columns and colours (dash-prefs.js: this device and their login)
@@ -298,6 +302,7 @@ export async function mountMyDashboard(container, { staff } = {}) {
       && !(k === "kit" && !canKit) && !(k === "overview" && !(canOrder || canJt)) && !(k === "days" && !isAdmin());
     const list = byOrder(DASH_CARDS, readOrder(me)).filter(([k]) => here(k));
     const box = ([k, label]) => (k === "visits" ? '<section class="md-card" data-role="visits"></section>'
+      : k === "txrecords" ? '<section class="md-card" data-role="txrecords"></section>'
       : k === "followups" ? '<section class="md-card" data-role="followups"></section>'
       : `<section class="md-card is-loading"${colorAttr(me, k)}><div class="md-card-head">${cardHead(label)}</div>${LOADING}</section>`);
     const main = list.filter(([k]) => !sideOf(me, k));
@@ -313,6 +318,7 @@ export async function mountMyDashboard(container, { staff } = {}) {
   function showShell() {
     body.innerHTML = shellHtml();
     placeVisits();
+    placeTxRecords();
     placeFollowUps();
   }
 
@@ -366,6 +372,31 @@ export async function mountMyDashboard(container, { staff } = {}) {
   function placeFollowUps() {
     const slot = body.querySelector('[data-role="followups"]');
     if (slot && allowedCard("followups")) slot.replaceWith(followUpsSection());
+  }
+
+  /* ---------- Treatment records: made once and kept live, like Visits without a record ---------- */
+  let txCard = null;
+  let txCtl = null;
+  function txSection() {
+    if (txCard) return txCard;
+    txCard = document.createElement("section");
+    txCard.className = "md-card md-tx-card";
+    txCard.innerHTML = `<div class="md-card-head">${cardHead("Treatment records")}
+        <span class="md-count is-draft" data-role="txcount" hidden></span></div>
+      <div data-role="txbody"></div>`;
+    txCtl = mountTxRecords(txCard.querySelector('[data-role="txbody"]'), {
+      onCount: (n) => {
+        const b = txCard.querySelector('[data-role="txcount"]');
+        b.hidden = !n;
+        b.textContent = n ? `${n} draft${n === 1 ? "" : "s"}` : "";
+        b.title = n ? "Your drafts waiting to be finished" : "";
+      },
+    });
+    return txCard;
+  }
+  function placeTxRecords() {
+    const slot = body.querySelector('[data-role="txrecords"]');
+    if (slot && allowedCard("txrecords")) slot.replaceWith(txSection());
   }
 
   showShell();
@@ -436,7 +467,7 @@ export async function mountMyDashboard(container, { staff } = {}) {
     const todayKey = dayKey();
     const reviewsP = safe(myUnseenReviews(me0), []);
     const toReviewP = isAdmin() && show("days") ? safe(daysToReview(), null) : Promise.resolve(null);
-    const [products, lots, kits, loans, rels, myReqs, usage, records, shorts, pos, allReqs, countsToday, appts, tasks, openCounts, allShorts, notes, formsT, invs, unrec, countCfg, myDay, myCreated, callBacks, refunds, sodOff, myDone, sched] = await Promise.all([
+    const [products, lots, kits, loans, rels, myReqs, usage, records, shorts, pos, allReqs, countsToday, appts, tasks, openCounts, allShorts, notes, formsT, invs, unrec, countCfg, myDay, myCreated, callBacks, refunds, sodOff, myDone, sched, oldDrafts] = await Promise.all([
       safe(listProducts(), []),
       safe(listAllLots(), []),
       safe(listKits(), []),
@@ -467,6 +498,7 @@ export async function mountMyDashboard(container, { staff } = {}) {
       safe(isStartOfDayOff(), false),
       show("tasks") ? safe(myDoneTasks(myIdList(), staff && staff.name), null) : [],
       show("tasks") ? safe(scheduledEmails(), null) : null,
+      show("attention") ? safe(myOldDrafts(), []) : [],
     ]);
     if (!root.isConnected) return;
     const [reviewNotes, dayReview] = await Promise.all([reviewsP, toReviewP]);
@@ -598,6 +630,16 @@ export async function mountMyDashboard(container, { staff } = {}) {
     } else if (lateRef.length) {
       att.push({ tone: "bad", text: `${lateRef.length} refund steps overdue`, href: "#/refunds/mine", act: "Open" });
     }
+    // My drafts nobody has finished for 2 days or more (oldest first)
+    if (oldDrafts.length) {
+      const d0 = oldDrafts[0];
+      const days = Math.floor((now - d0.updatedAt.getTime()) / DAY);
+      att.push(oldDrafts.length === 1
+        ? { tone: "warn", text: `Draft record waiting ${days} days: ${d0.templateName} for ${d0.patientName || "a patient"}`,
+            href: draftHref(d0.patientId, d0), act: "Continue" }
+        : { tone: "warn", txDrafts: true, act: "View",
+            text: `${oldDrafts.length} draft records waiting ${DRAFT_REMIND_DAYS} days or more (oldest: ${d0.patientName || "a patient"}, ${days} days)` });
+    }
     const myOverdue = tasks.filter((t) => isMine(t) && t.dueDate && t.dueDate < todayKey).length;
     if (myOverdue) att.push({ tone: "bad", ttab: "mine",
       text: `${myOverdue} of your task${myOverdue === 1 ? " is" : "s are"} overdue`, act: "View" });
@@ -669,6 +711,8 @@ export async function mountMyDashboard(container, { staff } = {}) {
         ? `<button type="button" class="lh-btn" data-notes="${esc(a.notesId)}">${esc(a.act)}</button>`
       : a.gotoKit
         ? `<button type="button" class="lh-btn is-primary" data-goto-card="kit">${esc(a.act)}</button>`
+      : a.txDrafts
+        ? `<button type="button" class="lh-btn" data-tr-goto="1">${esc(a.act)}</button>`
       : a.ttab
         ? `<button type="button" class="lh-btn" data-ttab="${esc(a.ttab)}" data-goto="tasks">${esc(a.act)}</button>`
         : `<a class="lh-btn" href="${a.href}">${esc(a.act)}</a>`);
@@ -1207,6 +1251,7 @@ export async function mountMyDashboard(container, { staff } = {}) {
     /* ---------- The cards: work on the left, tools on the right, each in this person's order ---------- */
     const SIDE = SIDE_CARDS;
     const CARDS = [["attention", attentionHtml], ["visits", '<section class="md-card" data-role="visits"></section>'],
+      ["txrecords", '<section class="md-card" data-role="txrecords"></section>'],
       ["appts", apptHtml], ["tasks", tasksHtml], ["refunds", refundsHtml], ["followups", '<section class="md-card" data-role="followups"></section>'],
       ["notes", notesHtml], ["days", daysHtml],
       ["kit", kitHtml], ["records", recordsHtml], ["usage", usedHtml], ["requests", reqHtml], ["stock", stockHtml], ["overview", overviewHtml]];
@@ -1223,6 +1268,7 @@ export async function mountMyDashboard(container, { staff } = {}) {
     const grid = body.querySelector(".md-layout");
     if (grid) {
       placeVisits();
+      placeTxRecords();
       placeFollowUps();
       const tag = (col, list) => {
         if (!col) return;
@@ -1489,6 +1535,7 @@ export async function mountMyDashboard(container, { staff } = {}) {
         .catch((err) => { console.error(err); showToast("Couldn't save. Try again."); rs.disabled = false; });
       return;
     }
+    if (e.target.closest("[data-tr-goto]")) { goToCard("txrecords"); if (txCtl) txCtl.show("drafts", "mine"); return; }
     const gc = e.target.closest("[data-goto-card]");
     if (gc) { goToCard(gc.dataset.gotoCard); return; }
     if (e.target.closest('[data-act="new-note"]')) {
@@ -1549,6 +1596,7 @@ export async function mountMyDashboard(container, { staff } = {}) {
     if (e.target.closest('[data-act="refresh"]')) {
       showShell();
       if (visitsCtl) visitsCtl.reload();
+      if (txCtl) txCtl.reload();
       load();
       return;
     }

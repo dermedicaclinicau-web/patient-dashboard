@@ -2,7 +2,7 @@
 // Kept apart from finished records (form_submissions): a draft is never a clinical record, never takes stock,
 // and never shows in reports, the Tx Record badges or the "No Tx Record" check. Saving the form removes its draft.
 import { db, auth } from "./firebase-config.js";
-import { collection, query, where, getDocs, getDoc, doc, addDoc, updateDoc, deleteDoc, serverTimestamp }
+import { collection, query, where, getDocs, getDoc, doc, addDoc, updateDoc, deleteDoc, serverTimestamp, limit }
   from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
 import { patientIds } from "./patients.js";
 import { cachedRead } from "./page-cache.js";
@@ -44,6 +44,7 @@ function shape(s) {
     createdByUid: String(x.createdByUid || ""),
     createdAt: toDate(x.createdAt),
     updatedBy: String(x.updatedBy || ""),
+    updatedByUid: String(x.updatedByUid || ""),
     updatedAt: toDate(x.updatedAt) || toDate(x.createdAt),
   };
 }
@@ -89,7 +90,11 @@ export async function myOldDrafts(days = DRAFT_REMIND_DAYS) {
   return snap.docs.map(shape).filter((d) => d.updatedAt && d.updatedAt.getTime() <= cut)
     .sort((a, b) => time(a.updatedAt) - time(b.updatedAt));
 }
-
+// Every draft in the clinic (My dashboard → Treatment records), longest waiting first
+export async function listDrafts({ max = 300 } = {}) {
+  const snap = await getDocs(query(collection(db, COL), limit(max)));
+  return snap.docs.map(shape).sort((a, b) => time(a.updatedAt) - time(b.updatedAt));
+}
 // Tells other tabs (the patient's page) that a draft was saved or discarded
 export function announceDraft(patientId, draftId) {
   const msg = { type: "draft-saved", patientId, draftId };
