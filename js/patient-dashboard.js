@@ -58,6 +58,7 @@ import { openSspBuilder } from "./ssp-edit.js";
 import { mountPatientInterests } from "./patient-interests.js";
 import { photosSectionHtml, mountPatientPhotos, openPhoto, resultText } from "./patient-photos.js";
 import { photosForPatient, canSeePhotos } from "./patient-photos-api.js";
+import { wireAddressInputs, STATES, stateOfPostcode } from "./postcodes.js";
 /* ===================== Config ===================== */
 
 const DOC_ACTIONS = [
@@ -537,6 +538,10 @@ export async function mountPatientDashboard(container, patientId, { staff, onBac
   formError = dialog.querySelector(".form-error");
   saveBtn = dialog.querySelector("[type='submit']");
   autoExpiry(form.elements.medicareExp);
+  const addr = wireAddressInputs({
+    street: form.elements.street, suburb: form.elements.suburb, state: form.elements.state, postcode: form.elements.postcode,
+    note: dialog.querySelector('[data-role="addr-note"]'), list: dialog.querySelector("#pd-suburb-list"),
+  });
   planView = createPlanOverview(root.querySelector('[data-role="mpbar"]'), {
     patient, staff,
     pre: () => preData,
@@ -598,12 +603,16 @@ export async function mountPatientDashboard(container, patientId, { staff, onBac
     f.dobKey.max = toDateKey();
     f.mobile.value = patient.mobile;
     f.email.value = patient.email;
-    f.address.value = patient.address;
+    f.street.value = patient.street || "";
+    f.suburb.value = patient.suburb || "";
+    f.state.value = patient.state || stateOfPostcode(patient.postcode) || "";
+    f.postcode.value = patient.postcode || "";
     f.medicareNo.value = formatMedicare(patient.medicareNo);
     f.medicareIrn.value = patient.medicareIrn || "";
     f.medicareExp.value = formatMedicareExpiry(patient.medicareExp);
     f.pttId.value = patient.pttId || patient.id;
     formError.textContent = "";
+    addr.reset(patient.address, patient.addressParsed);   // checks the suburb and postcode match
     dialog.showModal();
     if (focus && f[focus]) f[focus].focus();   // "+ Add Medicare" lands on the Medicare box
   }
@@ -626,7 +635,10 @@ export async function mountPatientDashboard(container, patientId, { staff, onBac
         dobKey: f.dobKey.value,
         mobile: f.mobile.value,
         email: f.email.value,
-        address: f.address.value,
+        street: f.street.value,
+        suburb: f.suburb.value,
+        state: f.state.value,
+        postcode: f.postcode.value,
         medicareNo: f.medicareNo.value,
         medicareIrn: f.medicareIrn.value,
         medicareExp: f.medicareExp.value,
@@ -1366,7 +1378,7 @@ function barHtml(p, today = [], pre = null, allergies = null, mentions = [], ext
       <div><dt>${ICONS.mail}<span>Email</span></dt><dd>${p.email
         ? `<span class="pb-val" title="${escapeHtml(p.email)}">${escapeHtml(p.email)}</span>${copyHtml(p.email, "Email")}` : addHtml("email", "email")}</dd></div>
       <div><dt>${ICONS.mapPin}<span>Address</span></dt><dd>${p.address
-        ? `<span class="pb-val" title="${escapeHtml(p.address)}">${escapeHtml(p.address)}</span>${copyHtml(p.address, "Address")}` : addHtml("address", "address")}</dd></div>
+        ? `<span class="pb-val" title="${escapeHtml(p.address)}">${escapeHtml(p.address)}</span>${copyHtml(p.address, "Address")}` : addHtml("street", "address")}</dd></div>
       <div><dt>${ICONS.idCard}<span>Medicare</span></dt><dd>${medicare}</dd></div>
     </dl>`;
 }
@@ -1588,7 +1600,15 @@ function dialogHtml() {
           <label class="field"><span>Date of birth</span><input name="dobKey" type="date" /></label>
           <label class="field"><span>Mobile</span><input name="mobile" type="tel" maxlength="20" /></label>
           <label class="field full"><span>Email</span><input name="email" type="email" maxlength="120" /></label>
-          <label class="field full"><span>Address</span><input name="address" maxlength="200" /></label>
+          <label class="field full"><span>Street address</span><input name="street" maxlength="150" autocomplete="off" placeholder="Unit 4/91 Scarborough Beach Rd" /></label>
+          <label class="field"><span>Suburb</span><input name="suburb" maxlength="60" autocomplete="off" list="pd-suburb-list" placeholder="Start typing, e.g. Scarb" /></label>
+          <div style="display:grid;grid-template-columns:1fr 1fr;gap:12px">
+            <label class="field"><span>State</span><select name="state" class="fb-select"><option value="">State</option>${
+              STATES.map((s) => `<option>${s}</option>`).join("")}</select></label>
+            <label class="field"><span>Postcode</span><input name="postcode" inputmode="numeric" maxlength="4" autocomplete="off" placeholder="6019" /></label>
+          </div>
+          <datalist id="pd-suburb-list"></datalist>
+          <p data-role="addr-note" hidden style="grid-column:1/-1;margin:-4px 0 4px;font-size:13px;line-height:1.7"></p>
           <label class="field"><span>Medicare number</span><input name="medicareNo" maxlength="24" placeholder="2123 45670 1" autocomplete="off" />
             <small class="muted">10 digits on the card. If you add the reference number on the end, it goes in its own box.</small></label>
           <label class="field"><span>Medicare reference no.</span><input name="medicareIrn" inputmode="numeric" maxlength="1" placeholder="1–9" autocomplete="off" /></label>

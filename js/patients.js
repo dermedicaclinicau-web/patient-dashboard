@@ -1,5 +1,6 @@
 import { db, auth } from "./firebase-config.js";
 import { formatDobLong, toDateKeyLoose } from "./utils.js";
+import { splitAddress, joinAddress } from "./postcodes.js";
 import {
   collection, query, where, orderBy, limit, startAfter, getDocs,
   doc, getDoc, setDoc, updateDoc, serverTimestamp, getCountFromServer, Timestamp,
@@ -76,6 +77,7 @@ export function patientFromData(id, d) {
     email: d.Email || "",
     mobile: d.Mobile || "",
     address: d.Address || "",
+    ...addressParts(d),
     medicareNo: String(d["Medicare Number"] ?? ""),
     medicareIrn: String(d["Medicare IRN"] ?? ""),
     medicareExp: String(d["Medicare Expiry"] ?? ""),
@@ -91,6 +93,34 @@ export function patientFromData(id, d) {
       by: String(d["Marketing Consent"].by || ""), note: String(d["Marketing Consent"].note || ""),
     } : null,
   };
+}
+
+// Street, suburb, state and postcode: as saved, or split from the one-line Address for patients saved before
+const ADDR_KEYS = ["street", "suburb", "state", "postcode"];
+const addrKey = (s) => String(s || "").toLowerCase().replace(/[^a-z0-9]+/g, "");
+function addressParts(d) {
+  const saved = ["Street", "Suburb", "State", "Postcode"].some((k) => d[k] !== undefined);
+  let p = saved
+    ? { street: String(d.Street || ""), suburb: String(d.Suburb || ""), state: String(d.State || ""), postcode: String(d.Postcode || "") }
+    : null;
+  // Saved in parts, but the one-line Address was changed since by something else: the Address wins
+  if (p && addrKey(joinAddress(p)) !== addrKey(d.Address)) p = null;
+  const parsed = !p;
+  if (!p) p = splitAddress(d.Address || "");
+  return { street: p.street, suburb: p.suburb, state: p.state, postcode: p.postcode, addressParsed: parsed };
+}
+// The address from a form: { parts, address }, or null if the form didn't include an address.
+// Newer forms send street / suburb / state / postcode; older ones send one line, which is split here.
+function readAddress(input, clean) {
+  if (ADDR_KEYS.some((k) => input[k] !== undefined)) {
+    const parts = { street: clean(input.street), suburb: clean(input.suburb), state: clean(input.state).toUpperCase(),
+      postcode: String(input.postcode ?? "").replace(/\D/g, "") };
+    if (parts.postcode && parts.postcode.length !== 4) throw new Error("A postcode has 4 digits.");
+    return { parts, address: joinAddress(parts) };
+  }
+  if (input.address === undefined) return null;
+  const address = clean(input.address);
+  return { parts: splitAddress(address), address };
 }
 
 // Load one patient. Accepts the Firestore doc ID (from the patient list)
@@ -123,7 +153,7 @@ export async function updatePatient(current, input, staff) {
   const last = clean(input.lastName);
   const email = clean(input.email).replace(/\s/g, "");
   const mobile = String(input.mobile ?? "").replace(/\D/g, "");
-  const address = clean(input.address);
+  const addr = readAddress(input, clean);
   const dobKey = clean(input.dobKey);
 
   if (!first || !last) throw new Error("First and last name are required.");
@@ -156,7 +186,11 @@ export async function updatePatient(current, input, staff) {
   if (mobile !== String(current.mobile).replace(/\D/g, "")) {
     Object.assign(updates, { Mobile: mobile, PhoneKey: mobile });
   }
-  if (address !== current.address) updates.Address = address;
+  // The one-line Address is kept for everything that already reads it (Apps Script, emails, search)
+  if (addr && (addr.address !== current.address || ADDR_KEYS.some((k) => addr.parts[k] !== (current[k] || "")))) {
+    Object.assign(updates, { Address: addr.address, Street: addr.parts.street, Suburb: addr.parts.suburb,
+      State: addr.parts.state, Postcode: addr.parts.postcode });
+  }
   // Only what the edit form sends, so older screens never wipe anything
   if (input.medicareNo !== undefined || input.medicareIrn !== undefined || input.medicareExp !== undefined) {
     const mc = cleanMedicare({
@@ -407,7 +441,7 @@ export async function createPatient(input) {
   const last = clean(input.lastName);
   const email = clean(input.email).replace(/\s/g, "");
   const mobile = String(input.mobile ?? "").replace(/\D/g, "");
-  const address = clean(input.address);
+  const addr = readAddress(input, clean) || { address: "", parts: splitAddress("") };
   const dobKey = clean(input.dobKey);
   const mc = cleanMedicare(input);
 
@@ -437,7 +471,11 @@ export async function createPatient(input) {
     EmailKey: email.toLowerCase(),
     Mobile: mobile,
     PhoneKey: mobile,
-    Address: address,
+    Address: addr.address,
+    Street: addr.parts.street,
+    Suburb: addr.parts.suburb,
+    State: addr.parts.state,
+    Postcode: addr.parts.postcode,
     DobKey: dobKey,
     DOB: dobKey ? formatDobLong(dobKey) : "",
     IdentityKey: dobKey ? `${nameKey}|${dobKey}` : nameKey,
