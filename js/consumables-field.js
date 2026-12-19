@@ -806,20 +806,28 @@ export function mountConsumablesField(w, f, { staff, kitFor = null, onChange = (
 
   /* ---------- Opened vials: cards to choose from, and a row per vial used ---------- */
   // One row's batch and expiry, following where its units come from
+  // firstId: the opened vial this row really uses first. more: where it carries on when that one runs out ("" if it doesn't)
   function vialCells(l, p, j = 0) {
     const sp = vialSplit(l, p);
     const r = l.rows[j] || {};
     let parts = sp.rows.filter((x) => x.j === j);
-    if (!parts.length) {
-      const c = sp.stock.open.find((o) => o.id === r.openId) || sp.stock.open[0] || sp.stock.lots[0];
-      parts = c ? [c] : [];
+    if (!parts.length) {   // nothing typed yet: the vial it would use
+      const o = sp.stock.open.find((x) => x.id === r.openId) || sp.stock.open[0];
+      const lot = sp.stock.lots[0];
+      parts = o ? [{ openId: o.id, batch: o.batch, expiry: o.expiry, isNew: false }]
+        : lot ? [{ openId: "", batch: lot.batch, expiry: lot.expiry, isNew: true }] : [];
     }
     const uniq = (list) => list.filter((x, k, a) => a.indexOf(x) === k);
     const batches = uniq(parts.map((x) => x.batch || "No number"));
+    const first = parts.find((x) => !x.isNew);
+    const rest = uniq(parts.slice(1).map((x) => (x.isNew
+      ? `a new ${p.stockUnit} (${x.batch || "no number"})` : x.batch || "No number")));
     return {
       batch: batches.length ? batches.map(esc).join(" → ") : "—",
       exp: parts.length ? uniq(parts.map((x) => expMY(x.expiry))).map(esc).join(" → ") : "—",
       multi: parts.length > 1,
+      firstId: first ? first.openId : "",
+      more: rest.length ? `Runs out, then ${rest.map(esc).join(", then ")}` : "",
     };
   }
 
@@ -885,12 +893,15 @@ export function mountConsumablesField(w, f, { staff, kitFor = null, onChange = (
       leftOn ? "<th>Left after</th>" : ""}<th></th></tr></thead>
       <tbody>${rows.map((r, j) => {
         const c = vialCells(l, p, j);
+        // The vial it really uses is shown (the one chosen, or the one used first), named by batch, when it was opened and what's left
+        const cur = r.openId || c.firstId;
+        const did = machine(p) ? "fitted" : "opened";
+        const vialName = (o) => [o.batch || "No number", o.openedAt ? `${did} ${shortDate(o.openedAt)}` : "",
+          `${fmt(o.left)} ${p.doseUnit} left`].filter(Boolean).join(" · ");
         const batchCell = pick
           ? `<select class="fe-in" data-f="open" aria-label="Which ${esc(p.stockUnit)}">
-              <option value=""${!r.openId ? " selected" : ""}>Oldest ${machine(p) ? "fitted" : "opened"} first</option>
-              ${v.open.map((o) => `<option value="${esc(o.id)}"${o.id === r.openId ? " selected" : ""}>${esc(o.batch || "No number")} · Exp ${
-                esc(expMY(o.expiry))} · ${esc(fmt(o.left))} ${esc(p.doseUnit)} left</option>`).join("")}
-            </select><small class="cs-vrun" data-role="vrun">${c.multi || !r.openId ? `Uses ${c.batch}` : ""}</small>`
+              ${v.open.map((o) => `<option value="${esc(o.id)}"${o.id === cur ? " selected" : ""}>${esc(vialName(o))}</option>`).join("")}
+            </select><small class="cs-vrun" data-role="vrun"${c.more ? "" : " hidden"}>${c.more}</small>`
           : `<span data-role="vbatch">${c.batch}</span>`;
         return `<tr class="cs-row" data-j="${j}">
           <td class="cs-exp">${batchCell}</td>
@@ -1214,7 +1225,10 @@ export function mountConsumablesField(w, f, { staff, kitFor = null, onChange = (
         const c = vialCells(l, p, jj);
         const vb = tr.querySelector('[data-role="vbatch"]'); if (vb) vb.innerHTML = c.batch;
         const vr = tr.querySelector('[data-role="vrun"]');
-        if (vr) vr.innerHTML = c.multi || !(l.rows[jj] && l.rows[jj].openId) ? `Uses ${c.batch}` : "";
+        if (vr) { vr.innerHTML = c.more; vr.hidden = !c.more; }
+        // Not chosen by hand: the dropdown follows the vial the units really come from
+        const vs = tr.querySelector('[data-f="open"]');
+        if (vs && !(l.rows[jj] && l.rows[jj].openId) && c.firstId) vs.value = c.firstId;
         const ve = tr.querySelector('[data-role="vexp"]'); if (ve) ve.innerHTML = c.exp;
       });
       const cards = li.querySelector(".cs-cards");
