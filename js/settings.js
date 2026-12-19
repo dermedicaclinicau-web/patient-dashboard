@@ -27,7 +27,6 @@ const TABS = [
   ["system-emails", "System emails"],
   ["health", "Portal health"],
 ];
-];
 
 // Treatment plans: three sub-tabs (the last one used is remembered for this browser tab)
 const PLAN_TABS = [
