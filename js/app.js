@@ -100,7 +100,7 @@ const REFUNDS_V = 11;
 // Raise this each time prescriptions.js changes, so browsers don't keep using an old copy
 const RX_V = 12;
 // Raise this each time scan-inbox.js changes, so browsers don't keep using an old copy
-const SCANINBOX_V = 2;
+const SCANINBOX_V = 3;
 // Raise this each time staff-manager.js changes, so browsers don't keep using an old copy
 const STAFF_V = 2;
 let currentStaff = null;

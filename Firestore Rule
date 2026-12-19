@@ -697,7 +697,8 @@ match /inv_count_drafts/{id} {
     match /notify_rules/{id} {
       allow read, create, update, delete: if can('inventory.manage');
     }
-    // Events the portal hands to Apps Script. Write-once; only Apps Script reads and updates them.
+    // Events the portal hands to Apps Script. Write-once; only Apps Script updates them.
+    // Admins can read them (Portal health checks nothing is stuck).
     match /notify_outbox/{id} {
       allow create: if isStaff()
         && request.resource.data.keys().hasOnly(['event', 'data', 'status', 'createdAt', 'createdByUid'])
@@ -705,7 +706,8 @@ match /inv_count_drafts/{id} {
                                            'investigation.opened', 'investigation.confirmed']
         && request.resource.data.status == 'new'
         && request.resource.data.createdByUid == request.auth.uid;
-      allow read, update, delete: if false;
+      allow read: if isAdmin();
+      allow update, delete: if false;
     }
     // Every email the rules sent (written by Apps Script only)
     match /notify_log/{id} {

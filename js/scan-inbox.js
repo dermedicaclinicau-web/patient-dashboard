@@ -13,7 +13,7 @@ const KINDS = [
   ["billing", "Billing sheet"], ["consent", "Consent"], ["rx", "Prescription"], ["treatment", "Treatment record"],
 ];
 const NOT_RECORD = ["Blank page", "Scanned twice", "Not a patient record", "Other"];
-const TABS = ["today", "mine", "followups", "filed", "all"];
+const TABS = ["today", "mine", "followups", "filed", "uploads", "all"];
 
 const svg = (p) => `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${p}</svg>`;
 const IC = {
@@ -36,7 +36,7 @@ const IC = {
 };
 
 IC.flask = svg('<path d="M9 3h6"/><path d="M10 3v6L4.5 18.5A2 2 0 0 0 6.2 21h11.6a2 2 0 0 0 1.7-2.5L14 9V3"/><line x1="7" y1="15" x2="17" y2="15"/>');
-
+IC.upload = svg('<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/>');
 /* ---------- Small helpers ---------- */
 const pad = (n) => String(n).padStart(2, "0");
 const keyOf = (d) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
@@ -76,15 +76,16 @@ export async function mountScanInbox(container, { param = "", staff = null } = {
   const sub = String(param || "").split("/")[0];
   const st = {
     tab: TABS.includes(sub) ? sub : "today", day: todayKey(), data: null, error: "", checking: false,
-    fuScope: "mine", fuMore: "", busyFu: "",
+    fuScope: "mine", fuMore: "", busyFu: "", upFilter: "all",
   };
   if (st.tab === "all" && !canAll) st.tab = "today";
+  if (st.tab === "uploads" && !(canFile || admin)) st.tab = "today";
   const thumbs = new Map();
   let thumbBusy = false;
 
   async function load() {
     try {
-      const res = await api("list", { day: st.day, withFiled: st.tab === "filed" });
+      const res = await api("list", { day: st.day, withFiled: st.tab === "filed", withUploads: st.tab === "uploads" });
       if (!root.isConnected) return;
       if (res.problem) { st.error = res.problem; render(); return; }
       st.data = res; st.error = "";
@@ -128,14 +129,17 @@ export async function mountScanInbox(container, { param = "", staff = null } = {
     const mine = (d && d.mine) || [];
     const isToday = st.day === todayKey();
     const nBook = myOpen("book").length, nTask = myOpen("task").length;
-    const tabs = [["today", "Today", 0], ["mine", "To file", mine.length], ["followups", "Follow-ups", nBook + nTask],
-      ["filed", "Filed", 0], ...(canAll ? [["all", "Everyone", c.needsAll || 0]] : [])];
+  const ups = (d && d.uploads) || null;
+  const upWait = ups ? ups.filter((x) => x.status === "queued" || x.status === "reading").length : 0;
+  const tabs = [["today", "Today", 0], ["mine", "To file", mine.length], ["followups", "Follow-ups", nBook + nTask],
+    ["filed", "Filed", 0], ...(canFile || admin ? [["uploads", "Uploads", upWait]] : []), ...(canAll ? [["all", "Everyone", c.needsAll || 0]] : [])];
     root.innerHTML = `<div class="si-wrap">
       <header class="si-head">
         <span class="si-logo">${IC.inbox}</span>
         <div class="si-head-main"><h2>${greeting()}${staff && staff.name ? `, ${esc(first(staff.name))}` : ""}</h2>
           <p>${headLine(d)}</p></div>
         <div class="si-head-acts">
+          ${canFile || admin ? `<button type="button" class="si-ghost" data-act="upload">${IC.upload}<span>Upload scans</span></button>` : ""}    
           ${canFile || admin ? `<button type="button" class="si-ghost" data-act="check" ${st.checking ? "disabled" : ""}>${IC.refresh}<span>${st.checking ? "Checking…" : "Check now"}</span></button>` : ""}
           ${admin ? `<button type="button" class="si-ghost" data-act="test">${IC.flask}<span>Test on past scans</span></button>` : ""}
           ${admin ? `<button type="button" class="si-ghost" data-act="settings">${IC.gear}<span>Settings</span></button>` : ""}
@@ -184,7 +188,7 @@ export async function mountScanInbox(container, { param = "", staff = null } = {
         ${st.tab === "filed" && d.filed ? `<span class="si-stat">${d.filed.length} in the last 7 days · ${
           d.filed.filter((x) => x.filedBy === "Scan Inbox").length} by itself</span>` : ""}
       </div>
-      ${st.tab === "followups" ? fuHtml() : `<div class="si-list">${rowsHtml()}</div>`}` : ""}
+    ${st.tab === "followups" ? fuHtml() : st.tab === "uploads" ? upHtml() : `<div class="si-list">${rowsHtml()}</div>`}
     </div>`;
     loadThumbs();
   }
@@ -192,6 +196,7 @@ export async function mountScanInbox(container, { param = "", staff = null } = {
   /* ---- Scans ---- */
   function scanList() {
     const d = st.data || {};
+    if (st.tab === "uploads") return d.uploads || [];
     if (st.tab === "mine") return d.mine || [];
     if (st.tab === "filed") return d.filed || [];
     if (st.tab === "all") return d.all || [];
@@ -217,7 +222,11 @@ export async function mountScanInbox(container, { param = "", staff = null } = {
     const at = st.tab === "filed" && it.filedAt ? it.filedAt : it.created;   // Filed tab: when it was filed
     const time = st.tab === "today" ? fmtTime(at) : `${fmtDay(dayOfIso(at))}<br>${fmtTime(at)}`;
     let title, subline = "", right;
-    if (reading) {
+    if (it.status === "queued") {
+      title = '<span class="si-muted">Waiting to be read</span>';
+      subline = it.error ? `<span class="si-bad">${esc(it.error)}</span>` : `${esc(it.name)}${it.uploadedBy ? ` · uploaded by ${esc(first(it.uploadedBy))}` : ""}`;
+      right = '<span class="si-pill is-mut">In the queue</span>';
+    } else if (reading) {
       title = '<span class="si-muted">Reading the scan…</span>';
       const wait = it.nextTryAt > Date.now();
       const late = !it.error && Date.now() - Date.parse(it.created) > 15 * 60000;
@@ -228,7 +237,8 @@ export async function mountScanInbox(container, { param = "", staff = null } = {
       title = name ? `“${esc(name)}”` : '<span class="si-muted">No name read</span>';
       subline = `${esc(it.kindName || "Scan")} · <span class="si-warn">${esc(it.reasonText)}${it.reason === "unread" && it.error ? `: ${esc(it.error)}` : ""}</span>${
         st.tab !== "mine" && it.assignedToName ? ` · with ${esc(first(it.assignedToName))}` : ""}${it.help ? ' · <span class="si-warn">help asked</span>' : ""}`;
-      right = canFile ? '<span class="si-btn">File it</span>' : '<span class="si-pill is-warn">Needs filing</span>';
+      right = it.reason === "dupe" ? (canFile ? '<span class="si-btn">Choose</span>' : '<span class="si-pill is-warn">Possible duplicate</span>')
+        : canFile ? '<span class="si-btn">File it</span>' : '<span class="si-pill is-warn">Needs filing</span>';
     } else if (it.status === "filed") {
       title = esc(it.patientName || name || "Patient");
       const chips = [];
@@ -254,12 +264,60 @@ export async function mountScanInbox(container, { param = "", staff = null } = {
       title = esc(it.name); subline = "Removed from Google Drive";
       right = '<span class="si-pill is-mut">Removed</span>';
     }
+    if (it.upload && st.tab !== "uploads" && it.status !== "queued") subline += ' <span class="si-chip">Uploaded</span>';
     return `<button type="button" class="si-row" data-open="${esc(it.id)}">
       <span class="si-th" ${reading ? "" : `data-thumb="${esc(it.id)}"`}>${thumbs.get(it.id) ? `<img alt="" src="${esc(thumbs.get(it.id))}">` : reading ? '<span class="si-spin"></span>' : IC.doc}</span>
       <span class="si-time">${time}</span>
       <span class="si-main"><strong>${title}</strong><small>${subline}</small></span>
       ${right}</button>`;
   }
+
+      /* ---- Uploads ---- */
+  function upHtml() {
+    const all = (st.data && st.data.uploads) || null;
+    if (!all) return '<div class="si-list"><div class="si-empty"><span class="si-spin"></span></div></div>';
+    if (!all.length) {
+      return `<div class="si-list"><div class="si-empty">${IC.upload}<strong>Nothing uploaded yet</strong>
+        <span>Use Upload scans to add older scans, for example from 2025. They're read and filed the same way as ScanSnap scans.</span>
+        <button type="button" class="si-primary sm" data-act="upload">Upload scans</button></div></div>`;
+    }
+    const is = {
+      waiting: (x) => x.status === "queued" || x.status === "reading",
+      needs: (x) => x.status === "needs" && x.reason !== "dupe",
+      dupe: (x) => x.status === "needs" && x.reason === "dupe",
+      done: (x) => !["queued", "reading", "needs"].includes(x.status),
+    };
+    const cnt = (k) => all.filter(is[k]).length;
+    const groups = [["all", "All", all.length], ["waiting", "Waiting to be read", cnt("waiting")], ["needs", "To file", cnt("needs")],
+      ["dupe", "Possible duplicates", cnt("dupe")], ["done", "Done", cnt("done")]];
+    const list = st.upFilter === "all" ? all : all.filter(is[st.upFilter] || (() => true));
+    const left = cnt("waiting");
+    const mins = Math.ceil(left / 6);
+    return `<div class="si-upsum">
+        <div class="si-tsum-h"><strong>${plural(all.length, "uploaded scan")}</strong>
+          <span>${left ? `${left} still to read · about ${mins < 60 ? `${mins} min` : `${(mins / 60).toFixed(1)} h`}` : "All read"}</span></div>
+        <div class="si-prog"><span style="width:${Math.round(((all.length - left) * 100) / all.length)}%"></span></div>
+        <div class="si-seg is-sm">${groups.filter(([k, , c]) => k === "all" || c).map(([k, l, c]) =>
+          `<button type="button" class="${st.upFilter === k ? "is-on" : ""}" data-upf="${k}">${l}${k !== "all" && c ? `<em>${c}</em>` : ""}</button>`).join("")}</div>
+      </div>
+      <div class="si-list">${list.length ? list.slice(0, 300).map(rowHtml).join("") : '<div class="si-empty"><strong>Nothing here</strong></div>'}</div>
+      ${list.length > 300 ? `<p class="si-hint">Showing 300 of ${list.length}.</p>` : ""}`;
+  }
+  async function openUpload() {
+    try {
+      const m = await import("./scan-upload.js?v=1");
+      m.openUploadScans({ onDone: () => {
+        st.tab = "uploads"; st.upFilter = "all";
+        history.replaceState(null, "", "#/scan-inbox/uploads");
+        load();
+      } });
+    } catch (err) {
+      console.error("Upload not opened:", err);
+      showToast("Upload scans couldn't open. Refresh the page and try again.");
+    }
+  }
+
+
 
   /* ---- Follow-ups ---- */
   function fuHtml() {
@@ -359,7 +417,7 @@ export async function mountScanInbox(container, { param = "", staff = null } = {
 
   async function openById(id) {
     const d = st.data || {};
-    let it = [...(d.items || []), ...(d.mine || []), ...(d.all || [])].find((x) => x.id === id);
+    let it = [...(d.items || []), ...(d.mine || []), ...(d.all || []), ...(d.uploads || []), ...(d.filed || [])].find((x) => x.id === id);
     if (!it) {
       try { const res = await api("item", { fileId: id }); if (res.problem) { showToast(res.problem); return; } it = res.item; }
       catch { showToast("The sheet couldn't be opened."); return; }
@@ -388,9 +446,11 @@ export async function mountScanInbox(container, { param = "", staff = null } = {
       if (tab.dataset.today) st.day = todayKey();
       history.replaceState(null, "", `#/scan-inbox${st.tab === "today" ? "" : `/${st.tab}`}`);
       render();
-      if (tab.dataset.today || (st.tab === "filed" && !(st.data && st.data.filed))) load();
+      if (tab.dataset.today || (st.tab === "filed" && !(st.data && st.data.filed)) || (st.tab === "uploads" && !(st.data && st.data.uploads))) load();
       return;
     }
+    const uf = t.closest("[data-upf]");
+    if (uf) { st.upFilter = uf.dataset.upf; render(); return; }
     const sc = t.closest("[data-scope]");
     if (sc) { st.fuScope = sc.dataset.scope; render(); return; }
     const day = t.closest("[data-day]");
@@ -415,6 +475,7 @@ export async function mountScanInbox(container, { param = "", staff = null } = {
     if (!a) return;
     if (a.dataset.act === "settings") openSettings(load);
     else if (a.dataset.act === "test") openTest();
+    else if (a.dataset.act === "upload") openUpload();
     else if (a.dataset.act === "check") {
       st.checking = true; render();
       try {
@@ -464,6 +525,7 @@ function openScan(it, { canFile, onDone, types = [] }) {
     kind: KINDS.some(([k]) => k === it.kind) || typeOf(it.kind) ? it.kind : "",
     date: it.recordDate || r.date || dayOfIso(it.created), clin: it.staff || r.provider || "", title: r.title || "",
     meds: [""], mode: "", results: null, bookings: null, busy: false, fus: null, adding: false, tname: "", thint: "",
+    viewing: "new", notDup: false, dupThumbs: null,
   };
   const dlg = document.createElement("dialog");
   dlg.className = "si si-dlg";
@@ -480,24 +542,34 @@ function openScan(it, { canFile, onDone, types = [] }) {
   const close = () => { if (blobUrl) URL.revokeObjectURL(blobUrl); if (dlg.open) dlg.close(); dlg.remove(); };
   dlg.addEventListener("cancel", (e) => { e.preventDefault(); close(); });
 
-  api("file", { fileId: it.id }).then((res) => {
-    if (!dlg.isConnected) return;
-    if (!res || res.problem || !res.data) {
-      view.innerHTML = `<div class="si-view-msg">${esc((res && res.problem) || "The scan couldn't be shown.")}${it.link ? `<a href="${esc(it.link)}" target="_blank" rel="noopener">Open it in Drive</a>` : ""}</div>`;
-      return;
-    }
-    const bytes = Uint8Array.from(atob(res.data), (c) => c.charCodeAt(0));
-    blobUrl = URL.createObjectURL(new Blob([bytes], { type: res.mime }));
-    if (res.mime === "application/pdf") view.innerHTML = `<iframe title="Scan" src="${blobUrl}#view=FitH"></iframe>`;
-    else if (/heic|heif/i.test(res.mime)) view.innerHTML = `<div class="si-view-msg">This photo type can't be shown here.<a href="${esc(it.link)}" target="_blank" rel="noopener">Open it in Drive</a></div>`;
-    else {
-      view.innerHTML = `<img alt="The scan" src="${blobUrl}" title="Tap to zoom">`;
-      view.querySelector("img").addEventListener("click", () => view.classList.toggle("is-zoom"));
-    }
-  }).catch((err) => {
-    console.error("Scan not shown:", err);
-    if (dlg.isConnected) view.innerHTML = '<div class="si-view-msg">The scan couldn\'t be shown. Check your connection.</div>';
-  });
+  // The scan on the left: this one, or (for a possible duplicate) the one already filed
+  let viewSeq = 0;
+  function showFile(id) {
+    const seq = ++viewSeq;
+    const link = id === it.id ? it.link : (it.dupOf && it.dupOf.link) || "";
+    view.classList.remove("is-zoom");
+    view.innerHTML = '<span class="si-spin"></span>';
+    api("file", { fileId: id }).then((res) => {
+      if (!dlg.isConnected || seq !== viewSeq) return;
+      if (blobUrl) { URL.revokeObjectURL(blobUrl); blobUrl = ""; }
+      if (!res || res.problem || !res.data) {
+        view.innerHTML = `<div class="si-view-msg">${esc((res && res.problem) || "The scan couldn't be shown.")}${link ? `<a href="${esc(link)}" target="_blank" rel="noopener">Open it in Drive</a>` : ""}</div>`;
+        return;
+      }
+      const bytes = Uint8Array.from(atob(res.data), (c) => c.charCodeAt(0));
+      blobUrl = URL.createObjectURL(new Blob([bytes], { type: res.mime }));
+      if (res.mime === "application/pdf") view.innerHTML = `<iframe title="Scan" src="${blobUrl}#view=FitH"></iframe>`;
+      else if (/heic|heif/i.test(res.mime)) view.innerHTML = `<div class="si-view-msg">This photo type can't be shown here.${link ? `<a href="${esc(link)}" target="_blank" rel="noopener">Open it in Drive</a>` : ""}</div>`;
+      else {
+        view.innerHTML = `<img alt="The scan" src="${blobUrl}" title="Tap to zoom">`;
+        view.querySelector("img").addEventListener("click", () => view.classList.toggle("is-zoom"));
+      }
+    }).catch((err) => {
+      console.error("Scan not shown:", err);
+      if (dlg.isConnected && seq === viewSeq) view.innerHTML = '<div class="si-view-msg">The scan couldn\'t be shown. Check your connection.</div>';
+    });
+  }
+  showFile(it.id);
 
   // The follow-ups made from a filed billing sheet
   if (it.status === "filed" && it.kind === "billing") {
@@ -550,6 +622,7 @@ function openScan(it, { canFile, onDone, types = [] }) {
         ${it.status === "notrecord" ? `<div class="si-acts">${putBack}</div>` : ""}${readBox}${hist}`;
     }
     if (!canFile) return `${reason}<p class="si-hint">Someone with "File scans the portal couldn't match" sorts this one out.</p>${readBox}${hist}`;
+    if (it.reason === "dupe" && it.dupOf && !s.notDup) return dupHtml(readBox, hist);
     const sugg = (it.suggestions || []).filter((x) => x.patientId || x.ptt);
     const treat = s.kind === "treatment";
     const custom = typeOf(s.kind);
@@ -602,6 +675,57 @@ function openScan(it, { canFile, onDone, types = [] }) {
       <div data-role="mode">${modeHtml()}</div>${hist}`;
   }
   
+    /* ---- Possible duplicate: compare, then choose ---- */
+  async function loadDupThumbs() {
+    if (s.dupThumbs || !it.dupOf) return;
+    s.dupThumbs = {};
+    try { const r = await api("thumbs", { ids: [it.id, it.dupOf.fileId] }); s.dupThumbs = (r && r.thumbs) || {}; }
+    catch (err) { console.warn("Duplicate pictures not loaded:", err); }
+    if (dlg.isConnected) paint();
+  }
+  function dupHtml(readBox, hist) {
+    const d = it.dupOf || {};
+    const r = it.read || {};
+    const swap = d.kind === "billing" || d.kind === "consent";
+    if (!s.dupThumbs) loadDupThumbs();
+    const th = (id) => (s.dupThumbs && s.dupThumbs[id] ? `<img alt="" src="${esc(s.dupThumbs[id])}">` : IC.doc);
+    const col = (which, id, title, lines) => `<button type="button" class="si-dup-col${s.viewing === which ? " is-on" : ""}" data-view="${which}">
+        <span class="si-dup-th">${th(id)}</span><strong>${title}</strong>${lines.filter(Boolean).map((x) => `<small>${esc(x)}</small>`).join("")}
+        <em>${s.viewing === which ? "Showing on the left" : "Tap to see it"}</em></button>`;
+    return `<div class="si-banner is-warn">${IC.alert}<div><strong>Looks like this is already filed</strong>
+        <span>${esc(d.kindName || "Scan")} for ${esc(d.patientName || "this patient")} on ${esc(fmtLong(d.recordDate))}. Compare the two, then choose.</span></div></div>
+      <div class="si-dup">
+        ${col("new", it.id, "This scan", [it.upload ? `Uploaded ${fmtDay(dayOfIso(it.uploadedAt || it.created))}${it.uploadedBy ? ` by ${first(it.uploadedBy)}` : ""}`
+          : `Scanned ${fmtDay(dayOfIso(it.created))}`, it.name, r.patientName && `Name read: ${r.patientName}`])}
+        ${col("old", d.fileId, "Already filed", [d.filedAt ? `Filed ${fmtDay(dayOfIso(d.filedAt))}${d.filedBy ? ` by ${first(d.filedBy)}` : ""}` : "Filed",
+          d.name, d.src === "paper" ? "Filed in Paper records" : ""])}
+      </div>
+      <div class="si-choices">
+        <button type="button" class="si-choice" data-a="dupold" ${s.busy ? "disabled" : ""}><strong>Keep the one already filed</strong>
+          <small>${it.upload ? "This copy isn't filed. It goes to the Google Drive Bin, where it's kept for 30 days." : "This scan isn't filed. It's marked as a duplicate."}</small></button>
+        ${swap ? `<button type="button" class="si-choice" data-a="dupnew" ${s.busy ? "disabled" : ""}><strong>Keep this one instead</strong>
+          <small>For example, if it's clearer. This one is filed in its place, and the other stays in Drive marked as a duplicate.</small></button>` : ""}
+        <button type="button" class="si-choice" data-a="notdup" ${s.busy ? "disabled" : ""}><strong>They're different papers: keep both</strong>
+          <small>Then file this one as usual.</small></button>
+      </div>${readBox}${hist}`;
+  }
+  async function notDup() {
+    if (s.busy) return;
+    s.busy = true; paint();
+    try {
+      const res = await api("notDup", { fileId: it.id });
+      if (res && res.problem) showToast(res.problem);
+      else {
+        s.notDup = true;
+        Object.assign(it, { reason: it.patientId ? "check" : "nomatch", reasonText: "Checked: not a duplicate. File it as usual.", dupOf: null });
+        if (!s.pt && it.patientId) s.pt = { id: it.patientId, name: it.patientName, note: "" };
+        if (s.viewing === "old") { s.viewing = "new"; showFile(it.id); }
+      }
+    } catch (err) { console.error("Not saved:", err); showToast("That didn't save. Try again."); }
+    s.busy = false;
+    if (dlg.isConnected) paint();
+  }
+
   function modeHtml() {
     if (s.mode === "notrecord") return `<div class="si-inline"><label class="si-f"><span>What is it?</span>
       <select data-f="why">${NOT_RECORD.map((x) => `<option>${x}</option>`).join("")}</select></label>
@@ -627,6 +751,13 @@ function openScan(it, { canFile, onDone, types = [] }) {
     try {
       const res = await api(op, { fileId: it.id, ...body });
       if (res && res.problem) { showToast(res.problem); return; }
+      if (res && res.dupe) {
+        Object.assign(it, { reason: "dupe", dupOf: res.dupe, reasonText: "Looks like a duplicate of one already filed" });
+        Object.assign(s, { notDup: false, viewing: "new", dupThumbs: null });
+        showToast("This looks like it's already filed. Choose which one to keep.");
+        return;
+      }
+      if (res && res.warn) { showToast(res.warn); close(); onDone(); return; }
       showToast(op === "fileIt" && res.followUps ? `${done} · ${plural(res.followUps, "follow-up")} made`
         : op === "keepIt" && res.keptIn ? `Kept in ${res.keptIn}` : done || "Saved");
       close();
@@ -715,6 +846,8 @@ function openScan(it, { canFile, onDone, types = [] }) {
     if (kd) { s.kind = kd.dataset.kind; s.adding = false; paint(); return; }
     const md = t.closest("[data-mode]");
     if (md) { s.mode = s.mode === md.dataset.mode ? "" : md.dataset.mode; paint(); return; }
+    const vw = t.closest("[data-view]");
+    if (vw && it.dupOf) { s.viewing = vw.dataset.view; showFile(s.viewing === "old" ? it.dupOf.fileId : it.id); paint(); return; }
     const a = t.closest("[data-a]");
     if (!a) return;
     const op = a.dataset.a;
@@ -749,11 +882,19 @@ function openScan(it, { canFile, onDone, types = [] }) {
       if (!s.date) { showToast("Choose the date on the paper."); return; }
       const meds = s.meds.map((m) => m.trim()).filter(Boolean);
       if (s.kind === "rx" && !meds.length) { showToast("Type what was prescribed."); return; }
-      act("fileIt", { as: s.kind, patientId: s.pt.id, recordDate: s.date, clinician: s.clin,
+      act("fileIt", { as: s.kind, ignoreDup: s.notDup, patientId: s.pt.id, recordDate: s.date, clinician: s.clin,
         title: s.kind === "consent" ? (s.title.trim() || "Consent") : "", items: meds.map((m) => ({ product: m, custom: true })) },
         `Filed for ${s.pt.name}`);
     }
     else if (op === "topaper") act("toPaper", {}, "Sent to Paper records");
+    else if (op === "dupold") act("dupKeepOld", {}, "Kept the one already filed");
+    else if (op === "dupnew") {
+      if (!(await confirmDialog({ title: "Keep this one instead?",
+        message: `This scan is filed for ${it.dupOf.patientName || "the patient"}, and the other one is taken off their page. It stays in Google Drive, marked as a duplicate.`,
+        confirmLabel: "Keep this one", tone: "warning" }))) return;
+      act("dupKeepNew", {}, `Filed for ${it.dupOf.patientName || "the patient"}`);
+    }
+    else if (op === "notdup") notDup();
     else if (op === "retry") act("retry", {}, "It will be read again in a minute");
     else if (op === "notrecord") act("notRecord", { reason: side.querySelector('[data-f="why"]').value }, "Marked as not a patient record");
     else if (op === "help") {
@@ -1108,11 +1249,12 @@ async function openTest() {
 /* ===================== Styles ===================== */
 
 function injectStyles() {
-  if (document.getElementById("si-styles-3")) return;
+  if (document.getElementById("si-styles-4")) return;
+  document.getElementById("si-styles-3")?.remove();
   document.getElementById("si-styles-1")?.remove();
   document.getElementById("si-styles-2")?.remove();
   const s = document.createElement("style");
-  s.id = "si-styles-3";
+  s.id = "si-styles-4";
   s.textContent = `
 .si{--t:#0f766e;--t2:#14b8a6;--tl:#f0fdfa;--ink:#0f172a;--mut:#64748b;--line:#e2e8f0;--warn:#b45309;--warnl:#fffbeb;--ok:#047857;--okl:#ecfdf5}
 .si svg{width:18px;height:18px;flex:none}
@@ -1352,6 +1494,23 @@ function injectStyles() {
 .si-type-acts{display:flex;align-items:center;justify-content:space-between;gap:10px}
 .si-type-del{color:#b91c1c}
 .si-set{max-height:calc(100vh - 24px)}
+.si-dup{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+.si-dup-col{display:flex;flex-direction:column;align-items:flex-start;gap:3px;padding:10px;border:1.5px solid var(--line);border-radius:14px;background:#fff;text-align:left;font-family:inherit;cursor:pointer;min-width:0}
+.si-dup-col:hover{border-color:#99f6e4}
+.si-dup-col.is-on{border-color:var(--t2);background:var(--tl)}
+.si-dup-col strong{font-size:14px;color:var(--ink);margin-top:4px}
+.si-dup-col small{font-size:12px;color:var(--mut);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:100%}
+.si-dup-col em{font-style:normal;font-size:11.5px;font-weight:600;color:var(--t);margin-top:2px}
+.si-dup-th{width:100%;height:150px;border-radius:10px;border:1px solid var(--line);background:#f8fafc;display:grid;place-items:center;overflow:hidden;color:#94a3b8}
+.si-dup-th img{width:100%;height:100%;object-fit:contain}
+.si-choices{display:grid;gap:8px}
+.si-choice{display:flex;flex-direction:column;gap:2px;padding:12px 14px;border:1px solid var(--line);border-radius:14px;background:#fff;text-align:left;font-family:inherit;cursor:pointer}
+.si-choice:hover:not(:disabled){border-color:var(--t2);background:var(--tl)}
+.si-choice:disabled{opacity:.6;cursor:progress}
+.si-choice strong{font-size:14.5px;color:var(--ink)}
+.si-choice small{font-size:12.5px;color:var(--mut);line-height:1.45}
+.si-upsum{display:flex;flex-direction:column;gap:10px;padding:14px 16px;margin-bottom:12px;border:1px solid var(--line);border-radius:16px;background:#fff}
+@media (max-width:640px){.si-dup-th{height:110px}}
 .si-set-b{min-height:0}`;
   document.head.appendChild(s);
 }
