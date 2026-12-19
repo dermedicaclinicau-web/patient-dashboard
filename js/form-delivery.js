@@ -569,6 +569,7 @@ export function patientAnswers(ver, patient) {
     "patient.name": p.name, "patient.firstName": p.firstName, "patient.lastName": p.lastName,
     "patient.dob": p.dobKey, "patient.email": p.email, "patient.mobile": p.mobile,
     "patient.address": p.address, "today": today,
+    "patient.street": p.street, "patient.suburb": p.suburb, "patient.state": p.state, "patient.postcode": p.postcode,
     "patient.medicare": formatMedicare(p.medicareNo), "patient.medicareIrn": p.medicareIrn,
     "patient.medicareExp": formatMedicareExpiry(p.medicareExp),
   };
@@ -577,6 +578,7 @@ export function patientAnswers(ver, patient) {
     if (f.type === "patient") {
       answers[f.id] = { name: p.name || "", dob: formatDobLong(p.dobKey) || p.dob || "", mobile: p.mobile || "",
         email: p.email || "", address: p.address || "", pttId: p.pttId || "",
+        street: p.street || "", suburb: p.suburb || "", state: p.state || "", postcode: p.postcode || "",
         medicare: formatMedicare(p.medicareNo), medicareIrn: p.medicareIrn || "",
         medicareExp: formatMedicareExpiry(p.medicareExp) };
     } else if (f.fill && fills[f.fill]) {

@@ -1474,6 +1474,7 @@ match /inv_count_drafts/{id} {
     }
 
     // Patient list
+    // Patient list
     match /patient_list/{patientId} {
       allow read: if isStaff();
 
@@ -1496,17 +1497,38 @@ match /inv_count_drafts/{id} {
           && (!changed.hasAny(['Medicare Expiry']) || okMcExp(d.get('Medicare Expiry', '')));
       }
 
+      // Address in parts (the one-line Address is still saved too). Each can be empty.
+      function okStreet(v) { return v is string && v.size() <= 200; }
+      function okSuburb(v) { return v is string && v.size() <= 80; }
+      function okState(v) { return v in ['', 'WA', 'NSW', 'VIC', 'QLD', 'SA', 'TAS', 'ACT', 'NT']; }
+      function okPostcode(v) { return v is string && v.matches('^([0-9]{3,4})?$'); }
+      function okAddress(d) {
+        return okStreet(d.get('Street', '')) && okSuburb(d.get('Suburb', ''))
+          && okState(d.get('State', '')) && okPostcode(d.get('Postcode', ''));
+      }
+      // Edits: only the parts being changed are checked
+      function okAddressEdit() {
+        let changed = request.resource.data.diff(resource.data).affectedKeys();
+        let d = request.resource.data;
+        return (!changed.hasAny(['Street']) || okStreet(d.get('Street', '')))
+          && (!changed.hasAny(['Suburb']) || okSuburb(d.get('Suburb', '')))
+          && (!changed.hasAny(['State']) || okState(d.get('State', '')))
+          && (!changed.hasAny(['Postcode']) || okPostcode(d.get('Postcode', '')));
+      }
+
       // New patients from the dashboard: ID is system-generated, document ID = PttID
       allow create: if can('patients.edit')
         && request.resource.data.keys().hasOnly([
              'PttID', 'First Name', 'Last Name', 'Patient Name', 'NameKey', 'Email', 'EmailKey',
-             'Mobile', 'PhoneKey', 'Address', 'Medicare Number', 'Medicare IRN', 'Medicare Expiry', 'DobKey', 'DOB', 'IdentityKey',
+             'Mobile', 'PhoneKey', 'Address', 'Street', 'Suburb', 'State', 'Postcode',
+             'Medicare Number', 'Medicare IRN', 'Medicare Expiry', 'DobKey', 'DOB', 'IdentityKey',
              'CreatedAt', 'CreatedBy', 'CreatedByUid', 'Source'])
         && request.resource.data.PttID == patientId
         && request.resource.data.PttID.matches('^PAT-[0-9]{13,}$')
         && request.resource.data['First Name'] is string && request.resource.data['First Name'].size() > 0
         && request.resource.data['Last Name'] is string && request.resource.data['Last Name'].size() > 0
         && okMedicare(request.resource.data)
+        && okAddress(request.resource.data)
         && request.resource.data.CreatedByUid == request.auth.uid
         && request.resource.data.CreatedAt == request.time;
 
@@ -1515,7 +1537,7 @@ match /inv_count_drafts/{id} {
         && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
              'First Name', 'Last Name', 'Patient Name', 'NameKey',
              'DOB', 'DobKey', 'IdentityKey',
-             'Email', 'EmailKey', 'Mobile', 'PhoneKey', 'Address',
+             'Email', 'EmailKey', 'Mobile', 'PhoneKey', 'Address', 'Street', 'Suburb', 'State', 'Postcode',
              'Medicare Number', 'Medicare IRN', 'Medicare Expiry',
              'UpdatedAt', 'UpdatedBy', 'UpdatedByUid'])
         && request.resource.data.UpdatedAt == request.time
@@ -1524,19 +1546,21 @@ match /inv_count_drafts/{id} {
         && request.resource.data['First Name'].size() > 0
         && request.resource.data['Last Name'] is string
         && request.resource.data['Last Name'].size() > 0
-        && okMedicareEdit();
+        && okMedicareEdit()
+        && okAddressEdit();
 
       // Merging duplicates: the kept record gains MergedIds; the others get MergedInto
       allow update: if can('patients.merge')
         && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
              'First Name', 'Last Name', 'Patient Name', 'NameKey',
              'DOB', 'DobKey', 'IdentityKey', 'Email', 'EmailKey', 'Mobile', 'PhoneKey', 'Address',
+             'Street', 'Suburb', 'State', 'Postcode',
              'Medicare Number', 'Medicare IRN', 'Medicare Expiry',
              'MergedIds', 'MergedNames', 'MergedInto', 'MergedAt', 'MergedBy', 'MergedByUid',
              'UpdatedAt', 'UpdatedBy', 'UpdatedByUid'])
-        && okMedicareEdit();
-    }
-    
+        && okMedicareEdit()
+        && okAddressEdit();
+    }    
     // Patient List index (built nightly by Apps Script)
     match /patient_index/{id} {
       allow read: if isStaff();

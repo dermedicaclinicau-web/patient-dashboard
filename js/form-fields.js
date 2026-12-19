@@ -831,6 +831,10 @@ export const PATIENT_PARTS = [
   ["mobile", "Mobile"],
   ["email", "Email"],
   ["address", "Address"],
+  ["street", "Street address"],
+  ["suburb", "Suburb"],
+  ["state", "State"],
+  ["postcode", "Postcode"],
   ["medicare", "Medicare number"],
   ["medicareIrn", "Medicare reference number"],
   ["medicareExp", "Medicare expiry"],
@@ -901,6 +905,10 @@ export const FILLS = {
   "patient.email": "Patient email",
   "patient.mobile": "Patient mobile",
   "patient.address": "Patient address",
+  "patient.street": "Patient street address",
+  "patient.suburb": "Patient suburb",
+  "patient.state": "Patient state",
+  "patient.postcode": "Patient postcode",
   "patient.medicare": "Patient Medicare number",
   "patient.medicareIrn": "Patient Medicare reference number",
   "patient.medicareExp": "Patient Medicare expiry",
@@ -913,6 +921,7 @@ export const FILLS = {
 };
 export const FILLS_FOR = {
   short_text: ["", "patient.name", "patient.firstName", "patient.lastName", "patient.email", "patient.mobile", "patient.address",
+    "patient.street", "patient.suburb", "patient.state", "patient.postcode",
     "patient.medicare", "patient.medicareIrn", "patient.medicareExp", "staff.name",
     "staff.providerNo", "staff.prescriberNo", "staff.ahpraNo", "staff.quals"],
   long_text: ["", "patient.address"],
@@ -1579,7 +1588,7 @@ export function renderField(f, ctx = {}) {
     }
     case "patient":
       return head + `<div class="fe-patient">${patientParts(f).map(([k, l]) =>
-        `<label${k === "address" ? ' class="is-wide"' : ""}><small>${l}</small><input class="fe-in" type="text" data-part="${k}"${inert} /></label>`).join("")}</div>` +
+        `<label${k === "address" || k === "street" ? ' class="is-wide"' : ""}><small>${l}</small><input class="fe-in" type="text" data-part="${k}"${inert} /></label>`).join("")}</div>` +
         (live ? "" : '<div class="fe-help fe-help-after">Filled in from the patient\'s record.</div>');
     case "text_block": {
       const body = textBlockHtml(f);
