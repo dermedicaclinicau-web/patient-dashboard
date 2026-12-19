@@ -28,7 +28,7 @@ import { mountAftercareField } from "./aftercare-field.js";
 import { mountPhotoField } from "./photo-field.js";
 import { mountConsumablesField, consumablesViewHtml } from "./consumables-field.js";
 import { consumeInTx, listUsageForSubmission } from "./inventory-api.js";
-import { listStaffDetails, staffDetailsFor } from "./staff-details.js";
+import { listStaffDetails, staffDetailsFor, storedStaffDetails } from "./staff-details.js";
 import { mountSpecialistField } from "./specialist-field.js";
 import { tagValues, collectTagNodes, applyTagNodes, fillTags, formFieldTags } from "./form-tags.js";
 import { mountRichTextField } from "./rich-field.js";
@@ -990,38 +990,52 @@ export async function mountFormFill(container, param, { staff, embedded = null }
   });
 
 
-    // Clinician details and the staff number fills: from Staff, loaded in the background. Never overwrites typing.
-  let staffList = [];
+  // Clinician details and the staff number fills: from Staff. Shown straight away from this device's last copy,
+  // then updated when the fresh list arrives. A box staff have typed in is never changed.
+  let staffList = storedStaffDetails() || [];
   const meDetails = () => staffDetailsFor(staffList, staff) || { id: "", name: (staff && staff.name) || "" };
-  const fillClin = (w, d, overwrite) => $all(w, "[data-cpart]").forEach((el) => {
-    if (overwrite || !el.value) el.value = (d && d[el.dataset.cpart]) || "";
-  });
+  // Fills a box if it's empty or still holds what was filled in automatically (staff haven't typed in it)
+  const autoSet = (el, v, overwrite) => {
+    const val = v || "";
+    const untouched = el.dataset.autofill !== undefined && el.value === el.dataset.autofill;
+    if (!overwrite && el.value && !untouched) return;
+    el.value = val;
+    el.dataset.autofill = val;
+  };
+  const fillClin = (w, d, overwrite) => $all(w, "[data-cpart]").forEach((el) => autoSet(el, d && d[el.dataset.cpart], overwrite));
+  const applyStaff = (list) => {
+    staffList = list;
+    const me = meDetails();
+    fields.forEach((f) => {
+      const w = wrap(f.id);
+      if (!w) return;
+      const sel = f.type === "clinician" ? w.querySelector("[data-clin-pick]") : null;
+      if (sel) {   // the clinician list, keeping the one chosen or saved (even if they've since been turned off)
+        const keep = sel.value;
+        const old = keep ? sel.querySelector(`option[value="${CSS.escape(keep)}"]`) : null;
+        sel.innerHTML = '<option value="">Choose a clinician</option>' + list.map((s) =>
+          `<option value="${esc(s.id)}">${esc(s.name)}${s.providerNo ? ` · ${esc(s.providerNo)}` : ""}</option>`).join("");
+        if (old && !list.some((s) => s.id === keep)) sel.appendChild(old);
+        sel.value = editing ? keep : keep || me.id || "";
+      }
+      if (editing) return;   // a saved record keeps exactly the details it was saved with
+      if (STAFF_FILLS.includes(f.fill)) {
+        const el = w.querySelector(".fe-in");
+        if (el) autoSet(el, me[f.fill.slice(6)], false);
+      }
+      if (f.type === "clinician") {
+        const picked = sel && sel.value && sel.value !== me.id ? list.find((s) => s.id === sel.value) : null;
+        fillClin(w, picked || me, false);
+      }
+    });
+  };
   fields.filter((f) => f.type === "clinician").forEach((f) => { const w = wrap(f.id); if (w) fillClin(w, meDetails(), false); });
   if (fields.some((f) => f.type === "clinician" || STAFF_FILLS.includes(f.fill))) {
+    if (staffList.length) applyStaff(staffList);   // straight away, from this device's last copy
     listStaffDetails()
       .then((list) => {
         if (!root.isConnected) return;
-        staffList = list;
-        const me = meDetails();
-        fields.forEach((f) => {
-          const w = wrap(f.id);
-          if (!w) return;
-          if (STAFF_FILLS.includes(f.fill)) {
-            const el = w.querySelector(".fe-in");
-            const v = me[f.fill.slice(6)];
-            if (el && !el.value && v) el.value = v;
-          }
-          if (f.type === "clinician") {
-            const sel = w.querySelector("[data-clin-pick]");
-            if (sel) {
-              const keep = sel.value;
-              sel.innerHTML = '<option value="">Choose a clinician</option>' + list.map((s) =>
-                `<option value="${esc(s.id)}">${esc(s.name)}${s.providerNo ? ` · ${esc(s.providerNo)}` : ""}</option>`).join("");
-              sel.value = keep || me.id || "";
-            }
-            fillClin(w, me, false);
-          }
-        });
+        applyStaff(list);   // the fresh list: updates anything that changed, unless staff typed in it
         refresh();
       })
       .catch((err) => console.warn("Staff details not loaded:", err));
