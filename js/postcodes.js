@@ -3,7 +3,7 @@
 // free community list at github.com/matthewproctor/australianpostcodes. It's only loaded when an address is edited.
 export const STATES = ["WA", "NSW", "VIC", "QLD", "SA", "TAS", "ACT", "NT"];
 export const HOME_STATE = "WA";   // the clinic's state: listed first, and used when no state is chosen
-const LIST_URL = new URL("./au-postcodes.json?v=1", import.meta.url);
+const LIST_URL = new URL("./au-postcodes.json?v=2", import.meta.url);
 
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 // "Mt Lawley" and "MOUNT LAWLEY" match; so do "Saint Kilda" and "St Kilda"
@@ -32,6 +32,7 @@ export function loadPostcodes() {
         byKey = new Map();
         byPc = new Map();
         out.forEach((r) => { add(byKey, r.k, r); add(byPc, r.pc, r); });
+        if (!out.length) throw new Error("au-postcodes.json is empty. Rebuild it from the postcode list.");
         rows = out;
         return rows;
       })
