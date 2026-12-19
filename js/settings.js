@@ -25,6 +25,8 @@ const TABS = [
   ["session", "Log-out times"],
   ["flows", "Email flows"],
   ["system-emails", "System emails"],
+  ["health", "Portal health"],
+];
 ];
 
 // Treatment plans: three sub-tabs (the last one used is remembered for this browser tab)
@@ -108,6 +110,15 @@ export function mountSettings(container, { param = "", staff = null } = {}) {
   else if (tab === "sod") mountSodSettings(body, { staff });
   else if (tab === "eod") mountEndOfDaySettings(body, { staff });
   else if (tab === "tabs") mountTabSettings(body, { staff });
+  else if (tab === "health") {
+    // Loaded only when opened, so a problem here never stops the other tabs
+    import("./portal-health.js")
+      .then((m) => { if (body.isConnected) m.mountPortalHealth(body, { staff }); })
+      .catch((err) => {
+        console.error("Portal health failed to load:", err);
+        if (body.isConnected) body.innerHTML = '<div class="state error"><strong>Portal health couldn\'t load</strong>Refresh and try again.</div>';
+      });
+  }
   else if (tab === "session") {
     // Loaded only when opened, so a problem here never stops the other tabs
     import("./session-settings.js")

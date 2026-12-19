@@ -1,3 +1,5 @@
+import { installErrorLog } from "./error-log.js";
+installErrorLog();
 import { loginWithPin, logout, watchAuth, updateStaffName, warmUpLogin } from "./auth.js";
 //import { mountPatientList, clearPatientCache } from "./patient-list.js";
 //import { mountCalendar } from "./calendar.js";
