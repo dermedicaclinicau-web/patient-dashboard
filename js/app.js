@@ -1,4 +1,4 @@
-import { installErrorLog } from "./error-log.js";
+import { installErrorLog, startErrorReports } from "./error-log.js";
 installErrorLog();
 import { loginWithPin, logout, watchAuth, updateStaffName, warmUpLogin } from "./auth.js";
 //import { mountPatientList, clearPatientCache } from "./patient-list.js";
@@ -666,3 +666,6 @@ watchAuth((staff) => {
   // New version deployed? Logged-in staff get a "Refresh" bar; the login screen refreshes itself.
   initUpdateCheck({ canAutoReload: () => !currentStaff });
 });
+
+// Portal health: send this device's errors to the server (tries again later if nobody is logged in yet)
+startErrorReports((errors, info) => callApi({ action: "portalHealth", op: "report", errors, ...info }));
