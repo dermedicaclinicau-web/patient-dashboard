@@ -13,6 +13,7 @@ import { escapeHtml as esc, showToast, formatDobLong, formatMobile } from "./uti
 import { confirmDialog } from "./dialog.js";
 import { rxProductList } from "./rx-products.js";
 import { can } from "./perms.js";
+import { createScanRead } from "./paper-scan-read.js";
 
 const pad = (n) => String(n).padStart(2, "0");
 const keyOf = (d) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
@@ -324,7 +325,8 @@ export function mountPaperRecords(container, { staff } = {}) {
     ].map(([k, l, n]) => `<button type="button" class="ppr-tab${st.tab === k ? " is-on" : ""}" role="tab"
       aria-selected="${st.tab === k}" data-tab="${k}">${esc(l)} <em>${esc(busy(n))}</em></button>`).join("");
   }
-
+  const readSumText = (r) => (r.none ? "no products written" : [r.ready && `${r.ready} ready`, r.check && `${r.check} to check`,
+    r.done && `${r.done} already recorded`].filter(Boolean).join(" · ") || "nothing to take off");
   function rowHtml(f) {
     const [label, tone] = STATUS[f.status] || STATUS.todo;
     const th = st.thumbs[f.id];
@@ -344,7 +346,10 @@ export function mountPaperRecords(container, { staff } = {}) {
         prodLine ? `<small class="ppr-extra ppr-prodline${f.productsDone ? "" : " is-warn"}">${esc(prodLine)}</small>` : ""}${
         isLinked(f) && f.status === "todo" ? `<small class="ppr-linked">On file: ${esc(linkText(f.linked[0]))}${
           f.linked.length > 1 ? ` (+${f.linked.length - 1} more)` : ""}</small>` : ""}${
-        f.dupOf && f.status === "todo" ? `<small class="ppr-linked is-dup">Same file as one already sorted: ${esc(dupText(f.dupOf))}</small>` : ""}</div>
+        f.dupOf && f.status === "todo" ? `<small class="ppr-linked is-dup">Same file as one already sorted: ${esc(dupText(f.dupOf))}</small>` : ""}${
+        f.status === "todo" && f.suggest && f.suggest.patientName ? `<small class="ppr-extra">ScanSnap: looks like ${esc(f.suggest.patientName)}${
+          f.suggest.recordDate ? ` · ${esc(niceDay(f.suggest.recordDate))}` : ""}</small>` : ""}${
+        f.status === "todo" && f.readSummary ? `<small class="ppr-extra">From the scan: ${esc(readSumText(f.readSummary))}</small>` : ""}</div>
       <span class="ppr-pill is-${f.dupOf && f.status === "todo" ? "warn" : isLinked(f) && f.status === "todo" ? "ok" : tone}">${esc(
         f.dupOf && f.status === "todo" ? "Possible duplicate" : isLinked(f) && f.status === "todo" ? "Already on file" : label)}</span>
       <button type="button" class="lh-btn" data-open="${esc(f.id)}">${f.status === "todo" || f.status === "help" ? "Enter" : "View"}</button>
@@ -536,7 +541,9 @@ export function mountPaperRecords(container, { staff } = {}) {
     const f = (st.files || []).find((x) => x.id === fileId);
     if (!f) return;
     warmPatients();
-    let chosen = f.patientId ? { id: f.patientId, name: f.patientName, meta: "" } : null;
+    const sug = f.status === "todo" && f.suggest ? f.suggest : null;   // from ScanSnap
+    let chosen = f.patientId ? { id: f.patientId, name: f.patientName, meta: "" }
+      : sug && sug.patientId ? { id: sug.patientId, name: sug.patientName, meta: "Suggested by ScanSnap: check it's them" } : null;
     let found = [], seq = 0, timer = 0, url = "", rot = 0, saving = false, isImage = false;
     const [label, tone] = STATUS[f.status] || STATUS.todo;
     const fresh = upQueue.includes(f.id);
@@ -573,7 +580,7 @@ export function mountPaperRecords(container, { staff } = {}) {
           <div class="lh-field"><span class="lh-label">Patient</span><div data-role="pt"></div></div>
           <div data-role="pvisits"></div>
           <label class="lh-field"><span class="lh-label">Date of treatment</span>
-            <input type="date" class="fe-input" name="date" max="${todayKey()}" value="${esc(f.recordDate || "")}" /></label>
+            <input type="date" class="fe-input" name="date" max="${todayKey()}" value="${esc(f.recordDate || (sug && sug.recordDate) || "")}" /></label>
           <label class="lh-field"><span class="lh-label">Clinician</span>
             <select class="fb-select" name="whoId"><option value="">Loading staff…</option></select>
             <input class="fe-input" name="who" maxlength="80" placeholder="Their name, as written on the paper" hidden />
@@ -751,6 +758,7 @@ export function mountPaperRecords(container, { staff } = {}) {
       if (note) note.textContent = sel && sel.value === OTHER
         ? "Someone not on the staff list: products used stay recorded under you."
         : "Products used (and their kit) are shown and recorded for this person. Choose them before entering products.";
+      if (sr && !f.productsDone) sr.attach(prodEl.querySelector('[data-role="scanread"]'));
     }
     function drawWho() {
       const sel = whoSel();
@@ -779,6 +787,9 @@ export function mountPaperRecords(container, { staff } = {}) {
       // Their visit that day on the Day Sheet says who it was with
       const v = chosen && (st.visits || []).find((x) => x.pid === chosen.id && x.date === dateIn.value);
       if (!whoSel().value && v && v.staff.length) setWho(v.staff);
+      // ScanSnap's guess, only when it's clearly one staff member
+      const sHit = !whoSel().value && sug ? (sug.staff || []).map(matchStaff).find(Boolean) : null;
+      if (sHit) { whoSel().value = sHit.id; syncWho(); }
     }).catch((ex) => {
       console.warn("Staff list not loaded:", ex);
       const sel = whoSel();
@@ -790,6 +801,7 @@ export function mountPaperRecords(container, { staff } = {}) {
     const cs = { formId: "", fields: [], loading: false, err: "", mode: "stock", force: {}, counted: {}, extra: [], owner: "" };
     const prodEl = document.createElement("div");
     prodEl.className = "ppr-cs-wrap";
+    let sr = null;   // "From the scan" (paper-scan-read.js), made further down
     let csSeq = 0, csTimer = 0, lastType = "";
     const csWraps = () => [...prodEl.querySelectorAll("[data-csf]")];
     const csPlanAll = () => (cs.mode === "none" ? [] : csWraps().flatMap((w) => (w.csPlan ? w.csPlan() : [])));
@@ -832,7 +844,11 @@ export function mountPaperRecords(container, { staff } = {}) {
         if (f.productsTaken) liveProducts();   // what the record says now, corrections included
         return;
       }
-      if (!cs.formId) { prodEl.innerHTML = ""; return; }
+      if (!cs.formId) {
+        prodEl.innerHTML = sr ? '<div data-role="scanread"></div>' : "";
+        if (sr) sr.attach(prodEl.querySelector('[data-role="scanread"]'));
+        return;
+      }
       if (cs.loading) { prodEl.innerHTML = '<div class="ppr-cs"><p class="bk-none">Loading the products on this form…</p></div>'; return; }
       if (cs.err) { prodEl.innerHTML = `<div class="ppr-cs"><p class="lh-error">${esc(cs.err)}</p></div>`; return; }
       if (!cs.fields.length) { prodEl.innerHTML = '<p class="fe-note ppr-cs-none">This form has no Products used, so stock isn\'t changed.</p>'; return; }
@@ -845,7 +861,7 @@ export function mountPaperRecords(container, { staff } = {}) {
         <p class="fe-note" data-role="cs-when"></p>
         <div class="ppr-cs-fields"${cs.mode === "none" ? " hidden" : ""}>${cs.fields.map((x) => `<div class="ppr-cs-field" data-csf="${esc(x.id)}">
           ${cs.fields.length > 1 && x.label ? `<span class="lh-label">${esc(x.label)}</span>` : ""}<div data-cs-host></div></div>`).join("")}
-          <div data-role="extra"></div></div>
+          <div data-role="extra"></div><div data-role="scanread"></div></div>
         <div data-role="cs-notes"></div>
       </div>`;
       cs.owner = ownerUid();
@@ -853,6 +869,7 @@ export function mountPaperRecords(container, { staff } = {}) {
         { staff, kitFor: kitOwner(), onChange: noteCsSoon }));
       noteCs();
       drawExtra();
+      if (sr) sr.attach(prodEl.querySelector('[data-role="scanread"]'));
     }
 
     // The usage record as it is now (the scan's saved summary doesn't change when it's corrected)
@@ -1112,7 +1129,15 @@ export function mountPaperRecords(container, { staff } = {}) {
       if (cs.mode === "none") return "";
       const m = csProblemAny();
       if (m) return m;
-      if (csPlanAll().length || cs.extra.length) {
+      if (sr) {
+        if (sr.pending()) return "The products from the scan are still being checked. Try again in a moment.";
+        const d = sr.dupes(csPlanAll().map((l) => l.productId));
+        if (d.length) {
+          return `${d.join(", ")} ${d.length === 1 ? "is" : "are"} entered in Products used and also ticked under From the scan. `
+            + "Untick one, so it isn't taken off twice.";
+        }
+      }
+      if (csPlanAll().length || cs.extra.length || (sr && sr.picks().length)) {
         if (!whoId()) return whoSel() && whoSel().value === OTHER
           ? "Products have to be recorded under someone on the staff list. Choose them, or if they've left, choose who's entering it."
           : "Choose who did the treatment, so the products are recorded under them.";
@@ -1139,8 +1164,9 @@ export function mountPaperRecords(container, { staff } = {}) {
       // Batches no longer in stock: a write-off becomes this usage, unexplained ones are saved short, the rest are noted
       if (cs.mode !== "none") {
         const fid = (cs.fields[0] && cs.fields[0].id) || "products";
-        cs.extra.forEach((x) => {
-          (beforeStock(date) || x.plan === "counted" || x.plan === "unknown" ? note : take).push(extraLine(x, fid));
+        [...cs.extra, ...(sr ? sr.picks() : [])].forEach((x) => {
+          (beforeStock(date) || x.plan === "counted" || x.plan === "unknown" || x.plan === "before" ? note : take)
+            .push(extraLine(x, fid));
         });
       }
       return { take, note };
@@ -1194,7 +1220,8 @@ export function mountPaperRecords(container, { staff } = {}) {
         }
       }
       const r = await callApi({ action: "paper", op: "products", fileId: f.id, clinicianId: whoId(),
-        taken: csSummary(split.take), noted: csSummary(split.note), none: cs.mode === "none" });
+        taken: csSummary(split.take), noted: csSummary(split.note), none: cs.mode === "none",
+        learn: sr && cs.mode !== "none" ? sr.learn() : [] });
       if (r.problem) throw new Error(r.problem);
       if (!r || r.ok !== true || r.status !== "products") throw new Error(notSaved(r));
       Object.assign(f, { productsDone: true, productsTaken: !!r.taken, products: r.products || [], productsAt: r.at || "",
@@ -1235,6 +1262,47 @@ export function mountPaperRecords(container, { staff } = {}) {
       } finally {
         saving = false;
       }
+    }
+
+    /* ---------- From the scan (paper-scan-read.js) ---------- */
+    const pickForm = (name) => {
+      const n = String(name || "").trim().toLowerCase();
+      return n && forms ? forms.find((x) => x.category === "treatment" && String(x.name).trim().toLowerCase() === n) || null : null;
+    };
+    if (!f.productsDone) {
+      sr = createScanRead({
+        fileId: f.id, staff, auto: !!f.readSummary,   // read by ScanSnap already: opens with the lines checked, no AI
+        h: { batchesEver, kitBatchesEver, whyEmpty, whyNotInKit, countsAfter, normBatch, productsOnce },
+        patientId: () => (chosen ? chosen.id : ""),
+        date: () => dateIn.value,
+        owner: kitOwner,
+        beforeStock,
+        // Fills only what's still empty: nothing staff chose is changed
+        onRead: (rd) => {
+          if (!rd || !dlg.isConnected || saving) return;
+          if (!dateIn.value && /^\d{4}-\d{2}-\d{2}$/.test(rd.date || "") && rd.date <= todayKey()) {
+            dateIn.value = rd.date;
+            drawPatientVisits();
+            noteCsSoon();
+          }
+          const who = whoSel();
+          if (who && !who.value && staffList.length) {
+            const hit = [rd.clinician, rd.clinicianRead].map(matchStaff).find(Boolean);
+            if (hit) { who.value = hit.id; syncWho(); }
+          }
+          if (ft.type === "treatment" && !ft.formId && !f.productsTaken) {
+            const t = pickForm(rd.form) || pickForm(rd.formRead);
+            if (t) { ft.formId = t.id; loadProducts(t.id); drawType(); }
+          }
+          const q = $('[data-role="q"]');
+          if (!chosen && rd.patientName && q && !q.value) {
+            q.value = rd.patientName;
+            q.dispatchEvent(new Event("input", { bubbles: true }));   // searches, so it's one tap to choose them
+          }
+        },
+        onChange: () => { err.hidden = true; },
+      });
+      drawProducts();   // puts the box in, ready for drawType to show
     }
     const byName = (a, b) => String(a.name).localeCompare(String(b.name));
 
@@ -1292,6 +1360,7 @@ export function mountPaperRecords(container, { staff } = {}) {
       $('[data-role="typebody"]').innerHTML = typeBody();
       const slot = $('[data-role="prod-slot"]');
       if (slot) slot.replaceWith(prodEl);   // the same element: what's been typed stays
+      if (sr && !f.productsDone) sr.attach(prodEl.querySelector('[data-role="scanread"]'));
       if (ft.type === "treatment" && lastType && lastType !== "treatment") drawProducts();   // back from another type
       lastType = ft.type;
     }
@@ -1519,7 +1588,7 @@ export function mountPaperRecords(container, { staff } = {}) {
         }
       }, 250);
     });
-    dateIn.addEventListener("change", () => { drawPatientVisits(); noteCsSoon(); });
+    dateIn.addEventListener("change", () => { drawPatientVisits(); noteCsSoon(); if (sr) sr.refresh(); });
 
     dlg.addEventListener("click", (e) => {
       const pick = e.target.closest("[data-pick]");
@@ -1527,6 +1596,7 @@ export function mountPaperRecords(container, { staff } = {}) {
         const p = found[Number(pick.dataset.pick)];
         chosen = { id: p.id, name: p.name, meta: [formatDobLong(p.dobKey), p.mobile && formatMobile(p.mobile)].filter(Boolean).join(" · ") };
         drawPt();
+        if (sr) sr.refresh();
         return;
       }
       const vd = e.target.closest("[data-vdate]");
@@ -1536,6 +1606,7 @@ export function mountPaperRecords(container, { staff } = {}) {
         if (v && whoSel() && !whoSel().value) setWho(v.staff);   // the clinician from the Day Sheet
         noteCsSoon();
         drawPatientVisits();
+        if (sr) sr.refresh();
         return;
       }
       const csm = e.target.closest("[data-csmode]");
@@ -1553,7 +1624,7 @@ export function mountPaperRecords(container, { staff } = {}) {
       if (act === "rx-add") { ft.rx.push({ product: "", custom: !rxList.length, name: "" }); drawType(); return; }
       if (act === "rx-x") { ft.rx.splice(Number(e.target.closest("[data-rx]").dataset.rx), 1); drawType(); return; }
       if (act === "next") { goNext(); return; }
-      if (act === "pt-change") { chosen = null; found = []; drawPt(); $('[data-role="q"]').focus(); return; }
+      if (act === "pt-change") { chosen = null; found = []; drawPt(); if (sr) sr.refresh(); $('[data-role="q"]').focus(); return; }
       if (act === "rotate") {
         rot = (rot + 90) % 360;
         const img = $('[data-role="img"]');
