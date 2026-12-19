@@ -19219,59 +19219,58 @@ summary > .rc-draft-pill { margin-left: auto; margin-right: 8px; }
 .ff-saved-dlg.is-draft .ff-saved-tick { background: #f59e0b; color: #fff; }
 .ff-saved-dlg.is-draft .ff-saved-kicker { color: #b45309; }
 
-/* ===== My dashboard → Treatment records ===== */
+/* ===== My dashboard → Treatment records (only on My dashboard, so Task Manager's .tr-* classes are untouched) ===== */
 .md-count.is-draft { background: #fef3c7; color: #92400e; }
-.tr-sum { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; margin-bottom: 12px; }
-.tr-stat { display: grid; grid-template-columns: auto 1fr; column-gap: 12px; align-items: center; text-align: left;
+.md .tr-sum { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; margin-bottom: 12px; }
+.md .tr-stat { display: grid; grid-template-columns: auto 1fr; column-gap: 12px; align-items: center; text-align: left;
   padding: 12px 14px; border-radius: 14px; border: 1.5px solid #e2e8f0; background: #fff; cursor: pointer;
   font: inherit; color: inherit; transition: border-color .15s, box-shadow .15s, transform .15s; }
-.tr-stat:hover { transform: translateY(-1px); box-shadow: 0 4px 14px rgba(15, 23, 42, .06); }
-.tr-stat strong { grid-row: span 2; font-size: 28px; line-height: 1; font-weight: 800; }
-.tr-stat span { font-weight: 700; font-size: 14px; }
-.tr-stat small { color: #64748b; font-size: 12px; }
-.tr-stat small.is-late { color: #b45309; font-weight: 600; }
-.tr-stat.is-drafts strong { color: #d97706; }
-.tr-stat.is-done strong { color: #059669; }
-.tr-stat.is-drafts.is-on { border-color: #f59e0b; background: #fffbeb; box-shadow: 0 0 0 3px rgba(245, 158, 11, .15); }
-.tr-stat.is-done.is-on { border-color: #10b981; background: #ecfdf5; box-shadow: 0 0 0 3px rgba(16, 185, 129, .15); }
-.tr-bar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-bottom: 10px; }
-.tr-kinds { display: flex; flex-wrap: wrap; gap: 6px; }
-.tr-chip { border: 1px solid #e2e8f0; background: #fff; border-radius: 999px; padding: 5px 11px;
-  font: inherit; font-size: 13px; cursor: pointer; color: #334155; }
-.tr-chip em { font-style: normal; color: #94a3b8; margin-left: 5px; }
-.tr-chip[aria-pressed="true"] { background: #0f766e; border-color: #0f766e; color: #fff; }
-.tr-chip[aria-pressed="true"] em { color: #ccfbf1; }
-.tr-day { width: auto; padding: 5px 8px; }
-.tr-q { flex: 1 1 220px; min-width: 180px; }
-.tr-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }
-.tr-row { display: flex; gap: 12px; align-items: center; padding: 10px 12px; border-radius: 12px;
+.md .tr-stat:hover { transform: translateY(-1px); box-shadow: 0 4px 14px rgba(15, 23, 42, .06); }
+.md .tr-stat strong { grid-row: span 2; font-size: 28px; line-height: 1; font-weight: 800; }
+.md .tr-stat span { font-weight: 700; font-size: 14px; }
+.md .tr-stat small { color: #64748b; font-size: 12px; }
+.md .tr-stat small.is-late { color: #b45309; font-weight: 600; }
+.md .tr-stat.is-drafts strong { color: #d97706; }
+.md .tr-stat.is-done strong { color: #059669; }
+.md .tr-stat.is-drafts.is-on { border-color: #f59e0b; background: #fffbeb; box-shadow: 0 0 0 3px rgba(245, 158, 11, .15); }
+.md .tr-stat.is-done.is-on { border-color: #10b981; background: #ecfdf5; box-shadow: 0 0 0 3px rgba(16, 185, 129, .15); }
+.md .tr-bar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-bottom: 10px; }
+.md .tr-kinds { display: flex; flex-wrap: wrap; gap: 6px; }
+.md .tr-chip { border: 1px solid #e2e8f0; background: #fff; border-radius: 999px; padding: 5px 11px;
+  font: inherit; font-size: 13px; font-weight: 500; cursor: pointer; color: #334155; }
+.md .tr-chip em { font-style: normal; color: #94a3b8; margin-left: 5px; }
+.md .tr-chip[aria-pressed="true"] { background: #0f766e; border-color: #0f766e; color: #fff; }
+.md .tr-chip[aria-pressed="true"] em { color: #ccfbf1; }
+.md .tr-day { width: auto; padding: 5px 8px; }
+.md .tr-q { flex: 1 1 220px; min-width: 180px; font-size: inherit; font-weight: 400; }
+.md .tr-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }
+.md .tr-row { display: flex; gap: 12px; align-items: center; padding: 10px 12px; border-radius: 12px;
   border: 1px solid #e2e8f0; background: #fff; }
-.tr-row.is-draft { border: 1.5px dashed #f59e0b; background: #fffdf5; }
-.tr-row.is-draft.is-old { border-color: #d97706; background: #fff7ed; }
-.tr-ic { flex: none; width: 34px; height: 34px; border-radius: 10px; display: grid; place-items: center; }
-.tr-ic svg { width: 18px; height: 18px; }
-.tr-row.is-draft .tr-ic { background: #fef3c7; color: #b45309; }
-.tr-row.is-done .tr-ic { background: #d1fae5; color: #047857; }
-.tr-main { flex: 1; min-width: 0; }
-.tr-top { display: flex; flex-wrap: wrap; gap: 2px 10px; align-items: baseline; }
-.tr-top strong { font-size: 14px; }
-.tr-top a, .tr-top span { color: #0f766e; font-weight: 600; font-size: 13px; }
-.tr-meta { display: flex; flex-wrap: wrap; gap: 4px 10px; align-items: center; margin-top: 4px; color: #64748b; font-size: 12px; }
-.tr-prog { display: inline-block; width: 60px; height: 6px; border-radius: 999px; background: #fde68a; overflow: hidden; }
-.tr-prog i { display: block; height: 100%; background: #d97706; border-radius: inherit; }
-.tr-age { background: #ffedd5; color: #9a3412; border-radius: 999px; padding: 1px 8px; font-weight: 700; }
-.tr-tag { background: #f1f5f9; color: #475569; border-radius: 999px; padding: 1px 8px; }
-.tr-acts { flex: none; display: flex; gap: 6px; align-items: center; }
-.tr-del svg { width: 16px; height: 16px; }
-.tr-empty { text-align: center; padding: 18px 10px; color: #64748b; margin: 0; }
-.tr-foot { margin: 10px 0 0; color: #94a3b8; font-size: 12px; display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
-.tr-foot button { border: 0; background: none; color: #0f766e; font: inherit; font-weight: 600; cursor: pointer; padding: 0; }
+.md .tr-row.is-draft { border: 1.5px dashed #f59e0b; background: #fffdf5; }
+.md .tr-row.is-draft.is-old { border-color: #d97706; background: #fff7ed; }
+.md .tr-ic { flex: none; width: 34px; height: 34px; border-radius: 10px; display: grid; place-items: center; }
+.md .tr-ic svg { width: 18px; height: 18px; }
+.md .tr-row.is-draft .tr-ic { background: #fef3c7; color: #b45309; }
+.md .tr-row.is-done .tr-ic { background: #d1fae5; color: #047857; }
+.md .tr-main { flex: 1; min-width: 0; }
+.md .tr-top { display: flex; flex-wrap: wrap; gap: 2px 10px; align-items: baseline; }
+.md .tr-top strong { font-size: 14px; }
+.md .tr-top a, .md .tr-top span { color: #0f766e; font-weight: 600; font-size: 13px; }
+.md .tr-meta { display: flex; flex-wrap: wrap; gap: 4px 10px; align-items: center; margin-top: 4px; color: #64748b; font-size: 12px; }
+.md .tr-prog { display: inline-block; width: 60px; height: 6px; border-radius: 999px; background: #fde68a; overflow: hidden; }
+.md .tr-prog i { display: block; height: 100%; background: #d97706; border-radius: inherit; }
+.md .tr-age { background: #ffedd5; color: #9a3412; border-radius: 999px; padding: 1px 8px; font-weight: 700; }
+.md .tr-tag { background: #f1f5f9; color: #475569; border-radius: 999px; padding: 1px 8px; }
+.md .tr-acts { flex: none; display: flex; gap: 6px; align-items: center; }
+.md .tr-del svg { width: 16px; height: 16px; }
+.md .tr-empty { text-align: center; padding: 18px 10px; color: #64748b; margin: 0; }
+.md .tr-foot { margin: 10px 0 0; color: #94a3b8; font-size: 12px; display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.md .tr-foot button { border: 0; background: none; color: #0f766e; font: inherit; font-weight: 600; cursor: pointer; padding: 0; }
 @media (max-width: 640px) {
-  .tr-row { flex-wrap: wrap; }
-  .tr-acts { width: 100%; justify-content: flex-end; }
-  .tr-stat strong { font-size: 24px; }
+  .md .tr-row { flex-wrap: wrap; }
+  .md .tr-acts { width: 100%; justify-content: flex-end; }
+  .md .tr-stat strong { font-size: 24px; }
 }
-
 /* Patient address: suburb / postcode choices under the boxes */
 .addr-pick{border:1px solid #d6dee0;background:#fff;border-radius:999px;padding:2px 10px;margin:2px 4px 2px 0;font:inherit;font-size:12.5px;cursor:pointer;color:#0f5f57}
 .addr-pick:hover{border-color:currentColor;background:#f2faf8}
