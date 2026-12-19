@@ -213,6 +213,7 @@ async function whyNotInKit(p, owner, batch, expiry, units, date) {
 }
 // One of these as a products-used line (the same shape the products field gives consumeInTx)
 function extraLine(x, fid) {
+  if (x.line) return { ...x.line, fid, extra: x };   // already a full line (machine cartridges from the scan)
   if (x.kit) {   // from a kit: kitUid says whose (the clinician's, or a colleague's)
     return {
       fid, productId: x.p.id, name: x.p.name, kind: "kit", unit: x.p.doseUnit, doseUnit: x.p.doseUnit, dosePer: 0,
@@ -1369,6 +1370,11 @@ export function mountPaperRecords(container, { staff } = {}) {
       // Filed as a treatment record before: that form, so its products can be saved
       if (ft.type === "treatment" && !ft.formId && f.filedKind === "treatment" && f.filedTitle) {
         const hit = forms.find((x) => x.category === "treatment" && x.name === f.filedTitle);
+        if (hit) { ft.formId = hit.id; loadProducts(hit.id); }
+      }
+      // ScanSnap's guess at which treatment record it is
+      if (ft.type === "treatment" && !ft.formId && !f.productsTaken && sug && sug.form) {
+        const hit = pickForm(sug.form);
         if (hit) { ft.formId = hit.id; loadProducts(hit.id); }
       }
       if (f.productsDone) drawProducts();

@@ -3,13 +3,21 @@
 // same shape (cs.extra), so ticked lines are taken off by the same saveCs as the rest: once per scan, dated the
 // treatment day, counts corrected. Nothing in this file changes stock.
 import { callApi } from "./appointments.js";
-import { isKitProduct, isSharedProduct, isMachineProduct } from "./inventory-api.js";
+import { isKitProduct, isSharedProduct, isMachineProduct, listOpenContainers, getPlaces, batchName } from "./inventory-api.js";
 import { escapeHtml as esc } from "./utils.js";
 import { can } from "./perms.js";
 
 const unitKey = (s) => String(s || "").toLowerCase().replace(/[^a-z]/g, "").replace(/(es|s)$/, "");
 const sameUnit = (a, b) => !!unitKey(a) && unitKey(a) === unitKey(b);
 const r1 = (n) => Math.round((Number(n) || 0) * 10) / 10;
+const r2 = (n) => Math.round((Number(n) || 0) * 100) / 100;
+const say = (t) => t.charAt(0).toUpperCase() + t.slice(1);
+// A Firestore time, Date or ISO string → "2026-12-17" (Perth, the browser's time)
+const dateKeyOf = (d) => {
+  const x = d && typeof d.toDate === "function" ? d.toDate() : d instanceof Date ? d : d ? new Date(d) : null;
+  if (!x || isNaN(x)) return "";
+  return `${x.getFullYear()}-${String(x.getMonth() + 1).padStart(2, "0")}-${String(x.getDate()).padStart(2, "0")}`;
+};
 const fullDay = (e) => (/^\d{4}-\d{2}-\d{2}$/.test(e || "") ? e : "");
 const niceDay = (k) => {
   const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(k || "");
@@ -29,7 +37,11 @@ export function createScanRead(o) {
   const ownerUid = () => (owner() || { uid: o.staff.uid }).uid;
   const prodOf = (id) => (s.prods || []).find((p) => p.id === id) || null;
   const changed = () => { if (o.onChange) o.onChange(); };
-
+  // Machine cartridges: what's fitted now, and the machines' names (read once per scan read)
+  let openJob = null, placeJob = null;
+  const openOnce = () => openJob || (openJob = listOpenContainers().catch((e) => { openJob = null; throw e; }));
+  const placesOnce = () => placeJob || (placeJob = getPlaces().catch(() => []));
+  const machineName = async (p) => ((await placesOnce()).find((x) => x.id === p.machine) || {}).name || "the machine";
   /* ---------- One line against stock → { status, why, x, tick, qty } ---------- */
   async function resolve(l) {
     if (l.srv === "done") return { status: "done", why: l.srvWhy || "Already recorded for this visit." };
@@ -38,8 +50,9 @@ export function createScanRead(o) {
       return { status: "check", why: l.pid ? "That product isn't active any more. Choose another."
         : "Not matched to a product. Choose it below, or enter it in Products used above." };
     }
-    if (l.counterStart !== null && l.counterStart !== undefined) {
-      return { status: "check", why: `Machine cartridge: counter ${l.counterStart} → ${l.counterEnd} = ${l.amount} shots. Enter it in Products used above.` };
+    if (isMachineProduct(p) && p.machine) return resolveMachine(l, p);
+    if (l.counterStart != null) {
+      return { status: "check", why: `A counter was read (${l.counterStart} → ${l.counterEnd}), but ${p.name} isn't fitted to a machine. Choose the cartridge, or enter it in Products used above.` };
     }
     const kit = isKitProduct(p);
     if (!kit && (p.usage !== "storage" || isSharedProduct(p) || isMachineProduct(p))) {
@@ -145,6 +158,56 @@ export function createScanRead(o) {
       x: { ...w, p, qty, lot: { id: w.ref || "", loc: "kit", batch: w.batch, expiry: w.expiry, qty: 0 } } };
   }
 
+  // A machine cartridge: the shots come off the one that was on the machine that day.
+  // A new one is never fitted for a past treatment.
+  async function resolveMachine(l, p) {
+    const date = o.date();
+    if (!date) return { status: "wait", why: "Choose the date of treatment first." };
+    const unit = p.doseUnit || "shots";
+    const shots = Math.round(l.qtyEdit !== null ? Number(l.qtyEdit) : Number(l.amount));
+    if (!(shots > 0)) return { status: "check", why: `No ${unit} written. Type how many were used.` };
+    if (l.qtyEdit === null && l.counterStart == null && l.unit && !sameUnit(l.unit, unit)) {
+      return { status: "check", qty: shots, why: `Written as ${l.amount} ${l.unit}. Type how many ${unit} were used.` };
+    }
+    const mName = await machineName(p);
+    const line = (c) => ({
+      productId: p.id, name: p.name, kind: "machine", unit, stockUnit: p.stockUnit, doseUnit: unit, dosePer: p.dosePer,
+      batchLabel: batchName(p), loc: "shelf", block: false, machine: p.machine, machineName: mName,
+      rows: [{ amount: shots, openIds: c ? [c.id] : [], lots: [] }],
+    });
+    const counter = l.counterStart != null ? `counter ${l.counterStart} → ${l.counterEnd}: ` : "";
+    if (o.beforeStock(date)) {
+      return { status: "ready", tick: true, qty: shots, why: "Before the portal's stock started: noted on the record only.",
+        x: { p, qty: shots, plan: "before", line: line(null) } };
+    }
+    const leftOf = (c) => r2(Math.max(0, (Number(c.size) || Number(p.dosePer) || 0) - (Number(c.used) || 0)));
+    const fitted = (await openOnce()).filter((c) => c.productId === p.id && c.kind === "machine" && c.place === p.machine);
+    if (!fitted.length) {
+      return { status: "check", qty: shots,
+        why: `Nothing is fitted to ${mName} on the portal, so there's nothing to take the ${unit} off. Ask an Admin to check ${mName} in Inventory.` };
+    }
+    // Only the one that was already on the machine that day
+    const then = fitted.filter((c) => { const k = dateKeyOf(c.openedAt); return !k || k <= date; })
+      .sort((a, b) => leftOf(b) - leftOf(a));
+    if (!then.length) {
+      return { status: "ready", tick: true, qty: shots, x: { p, qty: shots, plan: "counted", line: line(null) },
+        why: say(`${counter}the ${p.stockUnit} on ${mName} now was fitted on ${niceDay(dateKeyOf(fitted[0].openedAt))}, after this treatment. `
+          + "The one used that day is already finished, so it's noted on the record only.") };
+    }
+    const c = then[0];
+    const left = leftOf(c);
+    const tag = `${p.stockUnit} on ${mName}${c.batch ? ` (${c.batch})` : ""}`;
+    if (left < shots) {
+      return { status: "check", tick: false, qty: shots, x: { p, qty: shots, plan: "short", line: line(c) },
+        why: say(`${counter}only ${left} ${unit} left on the ${tag} on the portal. Check the counter. Tick it to take what's there; the rest is saved short.`) };
+    }
+    const end = Number(l.counterEnd);
+    const hint = l.counterStart != null && l.counterEnd != null && Number.isFinite(end) && Number(l.counterStart) > end
+      ? ` After this, the portal has ${r2(left - shots)} ${unit} left on it. The paper says ${end} were left after this treatment.` : "";
+    return { status: "ready", tick: true, qty: shots, x: { p, qty: shots, plan: "ok", line: line(c) },
+      why: say(`${counter}${shots} ${unit} off the ${tag}.${hint}`) };
+  }
+
   function applyRes(l, r) {
     Object.assign(l, { status: r.status, why: r.why || "", x: r.x || null, qty: r.qty !== undefined ? r.qty : l.qty });
     l.take = !!l.x && (l.touched ? l.take : !!r.tick);
@@ -186,6 +249,7 @@ export function createScanRead(o) {
     const my = ++s.seq;
     s.state = "loading";
     s.err = "";
+    openJob = null;
     draw();
     try {
       const r = await callApi({ action: "paper", op: "readProducts", fileId: o.fileId,
@@ -249,9 +313,10 @@ export function createScanRead(o) {
   function row(l, i) {
     const p = prodOf(l.pid);
     const kit = !!p && isKitProduct(p);
+    const mc = !!p && isMachineProduct(p);
     const bits = [l.batch && `Batch ${l.batch}`, l.expiry && `Exp ${l.expiry}`,
       l.amount !== null && l.amount !== undefined && `${l.amount}${l.unit ? ` ${l.unit}` : ""}`].filter(Boolean).join(" · ");
-    const showQty = !!p && l.status !== "done" && (l.counterStart === null || l.counterStart === undefined);
+    const showQty = !!p && l.status !== "done";
     const qtyVal = l.qtyEdit !== null ? l.qtyEdit : l.qty !== null ? l.qty : l.amount !== null && l.amount !== undefined ? l.amount : "";
     return `<li class="ppr-sr-row is-${TONE[l.status] || "warn"}">
       <input type="checkbox" class="ppr-sr-tick" data-srtake="${i}" aria-label="Take ${esc(p ? p.name : l.text)} off stock"${
@@ -263,7 +328,7 @@ export function createScanRead(o) {
         ${l.why ? `<small class="ppr-sr-why">${esc(l.why)}</small>` : ""}
         ${l.status !== "done" ? `<div class="ppr-sr-tools">
           ${showQty ? `<label class="ppr-sr-qty"><input type="number" class="fe-input" min="0" step="${kit ? "0.5" : "1"}"
-            inputmode="decimal" data-srqty="${i}" value="${esc(qtyVal)}" /> ${esc(kit ? p.doseUnit : p.stockUnit)}</label>` : ""}
+            inputmode="decimal" data-srqty="${i}" value="${esc(qtyVal)}" /> ${esc(kit || mc ? p.doseUnit : p.stockUnit)}</label>` : ""}
           <select class="fb-select" data-srprod="${i}" aria-label="Product">${prodOptions(l.pid)}</select></div>` : ""}
       </div></li>`;
   }
