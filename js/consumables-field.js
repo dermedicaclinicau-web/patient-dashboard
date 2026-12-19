@@ -11,7 +11,7 @@ import {
   listProducts, listAllLots, listKits, listOpenContainers, isKitProduct, isSharedProduct, openState, kitUnits,
   plural, unitPlural, fefo, lotId, INV_CATEGORIES, batchName, batchText, createRequest, suggestOrder, openContainer,
   expiryState, listReleases, myUid, getPlaces, orderedPlaces, getMyLastPlace, setMyLastPlace,
-  isMachineProduct, machineLeft,
+  isMachineProduct, machineLeft, getTopUpLevels,
 } from "./inventory-api.js";
 import { takeFromShelfDialog, borrowDialog, jtReleaseDialog } from "./inventory-kits.js";
 import { isInjector, isAdmin, can } from "./perms.js";
@@ -64,8 +64,9 @@ function loadStock(force = false, kitUid = "") {
       : listKits({ mine: true });
     stockJob = Promise.all([listProducts(), listAllLots(), kitsJob.catch(() => []),
       listOpenContainers().catch(() => []), listReleases().catch(() => []), getPlaces().catch(() => []),
-      getMyLastPlace().catch(() => "")])
-      .then(([products, lots, kits, open, rels, places, lastPlace]) => ({ products, lots, kits, open, rels, places, lastPlace }));
+      getMyLastPlace().catch(() => ""), getTopUpLevels().catch(() => ({}))])
+      .then(([products, lots, kits, open, rels, places, lastPlace, levels]) =>
+        ({ products, lots, kits, open, rels, places, lastPlace, levels: levels || {} }));
     stockJob.catch(() => { stockJob = null; });
   }
   return stockJob;
@@ -250,26 +251,42 @@ export function mountConsumablesField(w, f, { staff, kitFor = null, onChange = (
     if (last && ok(last)) return [last, "remembered"];
     return ["", "main"];
   }
-  // Machine consumables always come from their own machine, so they don't need the picker
-  const nonKit = (l) => { const p = rawProduct(l); return !!p && !isKitProduct(p) && !machine(p); };
-  const showWhere = () => activePlaces().length > 0 && (lines.some(nonKit) || f.allowExtra !== false);
+   // The rooms and machines that keep a product: one holds (or held) a batch of it, or has a top-up level for it
+  function keptIn(p) {
+    const out = new Set(stock.lots.filter((x) => x.productId === p.id && x.loc === "shelf" && x.place).map((x) => x.place));
+    Object.entries((stock.levels || {})[p.id] || {}).forEach(([pl, n]) => { if (Number(n) > 0) out.add(pl); });
+    return out;
+  }
+  // "Taken from" only matters for a Shelf product that's kept in a room or machine.
+  // Kit products (e.g. Xeomin), opened vials, machine consumables and JT storage never use it.
+  const usesPlace = (l) => {
+    const p = productOf(l);
+    return !!p && l.loc === "shelf" && !isKit(p) && !vial(p) && keptIn(p).size > 0;
+  };
+  const placeLines = () => (stock ? lines.filter(usesPlace) : []);
   function whereHtml() {
-    if (!stock || !showWhere()) return "";
-    const list = orderedPlaces(activePlaces());
+    const pl = placeLines();
+    if (!pl.length) return "";
+    // Only the places that keep these products (and the one chosen now)
+    const kept = new Set(pl.flatMap((l) => [...keptIn(productOf(l))]));
+    const list = orderedPlaces(activePlaces().filter((x) => kept.has(x.id) || x.id === here));
+    if (!list.length) return "";
     const opt = (x) => `<option value="${esc(x.id)}"${x.id === here ? " selected" : ""}>${esc(x.kind === "machine" && x.room
       ? `${x.name} (${placeNameOf(x.room)})` : x.name)}</option>`;
     const a = list.filter((x) => x.kind === "room" || x.kind === "machine");
     const b = list.filter((x) => x.kind !== "room" && x.kind !== "machine");
+    const names = pl.map(nameOf);
+    const forWhat = `For ${names.slice(0, 3).join(", ")}${names.length > 3 ? ` and ${names.length - 3} more` : ""}`;
     const note = { form: "Set by this form", remembered: "Where you last worked" }[hereSrc] || "";
     return `<div class="cs-where">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 10c0 6-8 12-8 12s-8-6-8-12a8 8 0 0 1 16 0z"/><circle cx="12" cy="10" r="3"/></svg>
       <label class="cs-where-lbl"><span>Taken from</span>
-        <select class="fe-in" data-cs-place aria-label="Where this treatment is">
+        <select class="fe-in" data-cs-place aria-label="Which room the products come from">
           <option value=""${!here ? " selected" : ""}>Main shelf</option>
           ${a.length ? `<optgroup label="Rooms and machines">${a.map(opt).join("")}</optgroup>` : ""}
           ${b.length ? `<optgroup label="Other places">${b.map(opt).join("")}</optgroup>` : ""}
         </select></label>
-      ${note ? `<small>${esc(note)}</small>` : ""}</div>`;
+      <small>${esc([forWhat, note].filter(Boolean).join(" · "))}</small></div>`;
   }
   // A new place: each Shelf line works out its batches again (linked amounts are split again from the new place)
   function setPlace(id, src) {
@@ -561,7 +578,7 @@ export function mountConsumablesField(w, f, { staff, kitFor = null, onChange = (
   // A room or machine was chosen, but some of this comes from somewhere else
   function placeNote(l) {
     const p = productOf(l);
-    if (!p || !here || l.loc !== "shelf" || isKit(p) || vial(p) || shared(p)) return "";
+    if (!p || !here || !usesPlace(l) || shared(p)) return "";   // only products kept in a room
     const src = sources(l);
     const off = l.rows.filter((r) => num(r.amount) > 0).map((r) => src.find((s) => s.ref === r.ref)).filter((s) => s && s.tier !== 0);
     if (!off.length) return "";
@@ -1534,7 +1551,7 @@ export function mountConsumablesField(w, f, { staff, kitFor = null, onChange = (
       unit: kit ? p.doseUnit : p.stockUnit, doseUnit: kit || dosed(p) ? p.doseUnit : "",
       dosePer: dosed(p) ? p.dosePer : 0, batchLabel: batchName(p),
       loc: kit ? "kit" : l.loc, block: f.ifShort === "block", rows,
-      ...(!kit && l.loc === "shelf" && here ? { wantPlace: here, wantName: placeNameOf(here) } : {}),
+      ...(here && usesPlace(l) ? { wantPlace: here, wantName: placeNameOf(here) } : {}),   // only products kept in a room
       ...(kit ? { kitUid: kitUid || me } : {}),
     };
   }).filter(Boolean));
